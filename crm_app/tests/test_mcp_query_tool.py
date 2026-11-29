@@ -91,6 +91,8 @@ def data():
         company=resort, contract_number='HK-CT-QUERY-2', status='Sent',
         start_date=date(2026, 2, 1), end_date=date(2027, 1, 31),
         value=Decimal('500.00'), total_value=Decimal('500.00'), currency='USD',
+        bmasia_contact_name='Pat Example', bmasia_contact_title='Account Manager',
+        bmasia_contact_email='pat@example.test',
     )
     Contract.objects.create(
         company=resort, contract_number='HK-CT-QUERY-3', status='Active',
@@ -148,7 +150,8 @@ def test_newly_published_fields_are_in_the_schema():
                     'receives_seasonal_emails', 'receives_payment_emails', 'receives_quarterly_emails',
                     'receives_soundtrack_alerts', 'receives_quote_emails', 'receives_contract_emails',
                     'receives_invoice_emails'},
-        'contract': {'tax_rate', 'tax_amount', 'discount_percentage'},
+        'contract': {'tax_rate', 'tax_amount', 'discount_percentage',
+                     'bmasia_contact_name', 'bmasia_contact_title', 'bmasia_contact_email'},
         'invoice': {'issue_date', 'discount_amount'},
         'opportunity': {'expected_value'},
         'quote': {'contact', 'tax_amount', 'discount_amount', 'sent_date'},
@@ -186,6 +189,26 @@ def test_pdf_guidance_on_document_collections():
 def test_match_on_contract_status(data):
     rows = run_query('contract', [{'$match': {'status': 'Sent'}}, {'$project': {'contract_number': 1}}])
     assert rows == [{'contract_number': 'HK-CT-QUERY-2'}]
+
+
+def test_query_contract_bmasia_contact(data):
+    """Read-backs can check the BMAsia contact a create stored (it prints on the contract PDF)."""
+    rows = run_query('contract', [
+        {'$match': {'bmasia_contact_email': 'pat@example.test'}},
+        {'$project': {'contract_number': 1, 'bmasia_contact_name': 1, 'bmasia_contact_title': 1,
+                      'bmasia_contact_email': 1}},
+    ])
+    assert rows == [{
+        'contract_number': 'HK-CT-QUERY-2',
+        'bmasia_contact_name': 'Pat Example',
+        'bmasia_contact_title': 'Account Manager',
+        'bmasia_contact_email': 'pat@example.test',
+    }]
+    blank = run_query('contract', [
+        {'$match': {'bmasia_contact_email': ''}}, {'$sort': {'contract_number': 1}},
+        {'$project': {'contract_number': 1}},
+    ])
+    assert blank == [{'contract_number': 'HK-CT-QUERY-3'}, {'contract_number': 'TH-CT-QUERY-1'}]
 
 
 def test_query_quote_send_bookkeeping(data):

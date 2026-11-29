@@ -306,6 +306,7 @@ class ContractQuery(_CaseInsensitiveFilters, ModelQueryToolset):
         'property_name', 'show_zone_pricing_detail', 'price_per_zone',
         'customer_signatory_name', 'customer_signatory_title', 'additional_customer_signatories',
         'bmasia_signatory_name', 'bmasia_signatory_title',
+        'bmasia_contact_name', 'bmasia_contact_title', 'bmasia_contact_email',
         'customer_contact_name', 'customer_contact_title', 'customer_contact_email',
         'created_at', 'updated_at',
     ]
