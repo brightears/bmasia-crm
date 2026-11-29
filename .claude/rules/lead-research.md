@@ -74,8 +74,8 @@ lead has a published email, creates an opportunity (`stage=Contacted`,
 `lead_source='AI Research'`, value = zones x 290 or 400), a follow-up task, and
 then calls `ProspectEnrollmentService.auto_enroll_new_opportunity` after commit.
 Without an email the task asks staff to find the decision maker and no sequence
-starts. Approve/reject need a person on the website (`WritesOnWebsite`); API
-tokens and agents may read the queue only.
+starts. Approve/reject need a person on the website (`WritesOnWebsite`); agents
+may read, submit leads and record outreach (see below), never review.
 
 ## Running on the Claude subscription (preferred, Norbert 29 Nov 2026)
 
