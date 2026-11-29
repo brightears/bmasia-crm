@@ -314,3 +314,28 @@ def test_approve_after_outreach_elsewhere_starts_no_sequence():
     assert not ProspectEnrollment.objects.exists()
     lead.refresh_from_db()
     assert Task.objects.get(related_opportunity=lead.opportunity).title.startswith("Check earlier outreach")
+
+
+def test_imported_gmail_ledger_and_partner_groups_block_leads(tmp_path):
+    ledger = tmp_path / "ledger.csv"
+    ledger.write_text(
+        "time,kind,key,email,company,draft_id,note\n"
+        "2026-10-02T03:00:00Z,sent,kopi.example.com,gm@kopi.example.com,Kopi Corner,d1,\n"
+        "2026-10-03T03:00:00Z,checked,other.example.com,,Other,,\n",
+        encoding="utf-8")
+    call_command("import_outreach_suppression", ledger=str(ledger))
+    call_command("import_outreach_suppression", names="Marriott, Accor", reason="partner group")
+    call_command("import_outreach_suppression", ledger=str(ledger))  # re-run adds nothing
+    from crm_app.models import OutreachSuppression
+    assert OutreachSuppression.objects.count() == 3
+
+    leads = [
+        _lead_input(),
+        _lead_input(venue_name="Kopi Corner Thonglor", website="https://kopi.example.com"),
+        _lead_input(venue_name="Courtyard Phuket", brand_or_group="Marriott International"),
+        _lead_input(venue_name="Other Place", website="https://other.example.com"),
+    ]
+    run = svc.LeadResearchService(client=_client_recording(leads)).run(max_leads=10)
+    assert set(ResearchLead.objects.values_list("venue_name", flat=True)) == {
+        "Riverside Grand Bangkok", "Other Place"}
+    assert {venue for venue, _ in run.overlaps} == {"Kopi Corner Thonglor", "Courtyard Phuket"}

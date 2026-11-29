@@ -21,6 +21,7 @@ from crm_app.models import (
     EmailLog,
     LeadResearchRun,
     Opportunity,
+    OutreachSuppression,
     ResearchLead,
     Task,
 )
@@ -198,19 +199,56 @@ def lead_domains(contact_email="", website=""):
     return {d for d in domains if d and d not in FREE_MAIL_DOMAINS}
 
 
-def contact_overlap(contact_email="", website="", include_companies=True):
+def _name_grams(names):
+    """Every run of whole words in the normalised names, so 'marriott' matches 'w hotel marriott'."""
+    grams = set()
+    for name in names:
+        words = normalise_name(name).split()
+        for i in range(len(words)):
+            for j in range(i + 1, min(len(words), i + 6) + 1):
+                grams.add(" ".join(words[i:j]))
+    grams.discard("")
+    return grams
+
+
+def suppression_hit(email="", domains=(), names=()):
+    """Return the reason a lead is on the outreach suppression list, or ''."""
+    from django.db.models import Q
+    query = Q()
+    if email:
+        query |= Q(email__iexact=email)
+    if domains:
+        query |= Q(domain__in=list(domains))
+    grams = _name_grams(names)
+    if grams:
+        query |= Q(normalised_name__in=list(grams))
+    if not query:
+        return ""
+    row = OutreachSuppression.objects.filter(query).first()
+    if row is None:
+        return ""
+    what = row.email or row.domain or row.company_name
+    return f"{what} is on the outreach list ({row.source}{': ' + row.reason if row.reason else ''})"
+
+
+def contact_overlap(contact_email="", website="", include_companies=True, names=()):
     """Say why a lead was already reached through the CRM, or return '' if it was not.
 
     Checks the lead's email and company domain against CRM contacts, company
     websites and emails, and every email the CRM has logged (sequences,
-    campaigns, manual sends). Mail sent from someone's own Gmail outside the
-    CRM is not visible here; the review page links a Gmail Sent search for that.
+    campaigns, manual sends), plus the imported OutreachSuppression rows: the
+    Gmail outreach ledger (sent outside the CRM) and excluded partner groups,
+    matched by venue or brand name. The review page adds a Gmail Sent search
+    link for anything sent after the last import.
     include_companies=False limits it to people actually emailed or on file, so a
     research run doesn't drop a new property just because its chain is a client.
     """
     from django.db.models import Q
     email = (contact_email or "").strip().lower()
     domains = lead_domains(email, website)
+    suppressed = suppression_hit(email, domains, names)
+    if suppressed:
+        return suppressed
     if email:
         if Contact.objects.filter(email__iexact=email).exists():
             return f"{email} is already a CRM contact"
@@ -415,7 +453,8 @@ class LeadResearchService:
                 # Already being worked in the CRM.
                 dupes += 1
                 continue
-            overlap = contact_overlap(fields["contact_email"], fields["website"], include_companies=False)
+            overlap = contact_overlap(fields["contact_email"], fields["website"], include_companies=False,
+                                      names=(fields["venue_name"], fields["brand_or_group"]))
             if overlap:
                 # Someone at this company has already been contacted; don't propose it twice.
                 self.overlaps.append((fields["venue_name"], overlap))
@@ -457,7 +496,7 @@ def approve_lead(lead, user, service_type=None, owner=None):
     owner = owner or user
     # Checked before this approval adds its own contact. If someone there was already
     # emailed, the lead is still recorded but no sequence starts, so nobody gets a second cold email.
-    overlap = contact_overlap(lead.contact_email, lead.website)
+    overlap = contact_overlap(lead.contact_email, lead.website, names=(lead.venue_name, lead.brand_or_group))
     company = lead.matched_company
     if company is None:
         company = Company.objects.create(

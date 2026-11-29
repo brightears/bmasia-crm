@@ -3030,7 +3030,7 @@ class ResearchLeadSerializer(serializers.ModelSerializer):
         if obj.status != 'new':
             return ''
         from crm_app.services.lead_research_service import contact_overlap
-        return contact_overlap(obj.contact_email, obj.website)
+        return contact_overlap(obj.contact_email, obj.website, names=(obj.venue_name, obj.brand_or_group))
 
     def get_gmail_domains(self, obj):
         from crm_app.services.lead_research_service import lead_domains

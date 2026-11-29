@@ -5945,3 +5945,26 @@ class ResearchLead(TimestampedModel):
 
     def __str__(self):
         return f"{self.venue_name} ({self.get_segment_display()}, {self.status})"
+
+
+class OutreachSuppression(TimestampedModel):
+    """A company, domain or address that outreach outside the CRM already reached or excludes.
+
+    Norbert's Beat Breeze mailouts are sent from his own Gmail by a separate project
+    whose ledger never reaches the CRM. Rows here are imported from that ledger and
+    its exclusion lists (`import_outreach_suppression`) so lead research never
+    proposes, and approval never sequences, someone who was already pitched.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    domain = models.CharField(max_length=255, blank=True, db_index=True)
+    email = models.CharField(max_length=254, blank=True, db_index=True)
+    company_name = models.CharField(max_length=255, blank=True)
+    normalised_name = models.CharField(max_length=255, blank=True, db_index=True)
+    source = models.CharField(max_length=100, help_text="Where the row came from, e.g. 'growth-ledger'")
+    reason = models.CharField(max_length=255, blank=True, help_text="e.g. 'sent 2026-10-02' or 'partner group'")
+
+    class Meta:
+        ordering = ['domain', 'company_name']
+
+    def __str__(self):
+        return self.domain or self.email or self.company_name

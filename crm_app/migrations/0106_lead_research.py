@@ -253,4 +253,19 @@ class Migration(migrations.Migration):
                 fields=["status", "-score"], name="crm_app_res_status_a94242_idx"
             ),
         ),
-    ]
+            migrations.CreateModel(
+            name="OutreachSuppression",
+            fields=[
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
+                ("domain", models.CharField(blank=True, db_index=True, max_length=255)),
+                ("email", models.CharField(blank=True, db_index=True, max_length=254)),
+                ("company_name", models.CharField(blank=True, max_length=255)),
+                ("normalised_name", models.CharField(blank=True, db_index=True, max_length=255)),
+                ("source", models.CharField(help_text="Where the row came from, e.g. 'growth-ledger'", max_length=100)),
+                ("reason", models.CharField(blank=True, help_text="e.g. 'sent 2026-10-02' or 'partner group'", max_length=255)),
+            ],
+            options={"ordering": ["domain", "company_name"]},
+        ),
+]

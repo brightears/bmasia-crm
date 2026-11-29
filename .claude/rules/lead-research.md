@@ -30,21 +30,42 @@ and nothing is emailed by the routine.
 
 ## Not contacting anyone twice
 
-Norbert also runs Beat Breeze mailouts from his own Gmail (norbert@bmasiamusic.com)
-through a separate Claude project. Those sends never reach the CRM, so:
+Norbert's Beat Breeze mailouts are sent from his own Gmail by the separate
+"Beat Breeze Growth" / "BMAsia Sales" projects on his Mac. Their records
+(`outreach/ledger.csv`, `data/outreach-audit/contacted-domains.txt`,
+`data/state/SEND-LOG.jsonl`, the partner-group exclusion lists) never reach the CRM, so:
 
-- `contact_overlap()` checks a lead's email and company domain (email domain and
-  website host, free-mail domains ignored) against CRM contacts, `EmailLog`
-  recipients and, for review/approval, company websites and emails.
-- A run skips leads whose email or domain was already emailed or is on a CRM
-  contact (counted in `duplicates_skipped`, listed by the command). A company
-  website match alone only warns, so a new property of a client chain is still shown.
+- `OutreachSuppression` rows hold that outside outreach. Load them with
+  `python manage.py import_outreach_suppression --ledger ledger.csv`
+  (sent/draft/bounced rows), `--domains-file`, `--emails-file`, and
+  `--names "Hilton, Accor, Minor Hotels, Centara, Ascott, Marriott, IHG" --reason "partner group"`.
+  Re-running is safe; `--dry-run` only counts. Rows are visible in Django admin.
+- `contact_overlap()` checks a lead's email, company domain (email domain and website
+  host, free-mail ignored) and venue/brand name against those rows, then CRM contacts,
+  `EmailLog` recipients and, for review/approval, company websites and emails.
+- A run skips leads that hit the suppression list, an emailed address/domain or a CRM
+  contact (counted in `duplicates_skipped`, listed by the command). A company website
+  match alone only warns, so a new property of a client chain is still shown.
 - The review page shows the warning live and a "Check Gmail Sent" link
-  (`in:sent to:(domains)`) for the Gmail campaign, which the CRM cannot see.
-- Approving a lead with an overlap records it but starts no sequence; the task
-  says to check the earlier emails first.
-- Gap: the Gmail campaign should log its sends to the CRM (or a suppression list)
-  for this to be automatic; until then the Gmail check is the reviewer's.
+  (`in:sent to:(domains)`) for anything sent after the last import.
+- Approving a lead with an overlap records it but starts no sequence; the task says
+  to check the earlier emails first.
+- Gap: the import is manual. The Growth project should push new sends to the CRM
+  (or the import should run on a schedule) for this to stay current.
+
+## Email quality (Norbert, 29 Nov 2026)
+
+Prospect emails (`ai_service.generate_prospect_email`) follow
+`crm_app/services/outreach_brief.py`:
+- Leads with `lead_source='AI Research'` are researched first: Opus 5.5 with up to 5
+  web searches on the receiver, then only the final email is kept.
+- Every prospect email leads with what only BMAsia offers (fully licensed library with
+  Epidemic Sound included, brand music, AI Radio, Music Director; early access: live
+  sensor-driven soundscapes, room volume sensor, healthcare programmes), chosen for the
+  receiver. The list is examples, not a menu. Standard features (scheduling etc.) may
+  support, never lead.
+- The no-ai-slop rules (Norbert's `~/.claude/skills/no-ai-slop`) are in the brief, and a
+  draft matching `SLOP_PATTERNS` gets one rewrite pass. Drafts still wait in AI Email Drafts.
 
 ## Approving a lead
 
