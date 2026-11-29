@@ -129,6 +129,10 @@ PRINCIPALS = {
         },
         note='leads + pipeline incl. Won/Lost; companies with Active/Sent contracts stay Cira-only',
     ),
+    # Scout: Norbert's scheduled Mac sessions (weekly lead research, win-back drafting).
+    # It only proposes (research leads, inbox items) and records outreach; a person
+    # reviews everything on the website. One shared token, ~/.config/bmasia-crm/agent-token.
+    'scout': Principal(name='scout', note="Norbert's Mac sales sessions; proposals and outreach records only"),
     # Retired agent whose Admin token is still live: every write is a violation.
     'ruby': Principal(name='ruby', retired=True, note='retired agent; token to be revoked'),
 }

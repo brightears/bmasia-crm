@@ -60,7 +60,8 @@ Follow `~/.claude/skills/no-ai-slop/SKILL.md` and `references/bmasia.md`, and
 - Record each draft in `~/Projects/Beat Breeze Growth/outreach/ledger.csv` the way the Growth
   desk's outreach guard expects (kind `draft`, via `outreach_guard.py register-draft <id> <email>`),
   so the Growth desk never pitches it again.
-- When a CRM agent token is configured, also `POST /api/v1/research-leads/submit/` with the
+- When a CRM agent token is configured (`scout`, read at run time from
+  `~/.config/bmasia-crm/agent-token`; never print it), also `POST /api/v1/research-leads/submit/` with the
   leads plus `email_subject` / `email_body_html`, so they appear on the CRM review page.
 - Write a short report (kept leads with score and verdict, dropped leads with the reason,
   drafts created) to `/Users/benorbe/BMAsia CRM/lead-research/reports/<date>.md`.

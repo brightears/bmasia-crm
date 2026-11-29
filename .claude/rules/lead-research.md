@@ -91,6 +91,9 @@ path above stays in the code, switched off, as a backup.
   `{"leads": [record_lead fields + email_subject + email_body_html]}`. The CRM cleans,
   dedupes and checks the do-not-contact list again, and returns saved and skipped leads.
   Any active agent in `agent_policy` may submit (`LEAD_PROPOSAL_COLLECTIONS`).
+  The Mac sessions use the `scout` principal (propose and record outreach only), minted with
+  `python manage.py mint_agent_tokens --agent scout` and kept in `~/.config/bmasia-crm/agent-token`
+  (chmod 600) on the Mac, shared with the win-back task.
 - A person reviews each lead with its email on `/research-leads` (Edit email, Approve,
   Reject). Approving a lead that has a drafted email starts no CRM sequence; the task
   says to send it from Gmail. Edits are plain text, so links become "text (url)".

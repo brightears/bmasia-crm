@@ -409,3 +409,11 @@ def test_agent_records_the_send_and_later_runs_see_it():
     assert EmailLog.objects.filter(to_email="gm@riverside.example.com", status="sent").exists()
     assert svc.contact_overlap("other@riverside.example.com", "")
     assert agent_client.post(f"/api/v1/research-leads/{lead.id}/approve/").status_code == 403
+
+
+def test_scout_may_only_propose():
+    from crm_app import agent_policy as policy
+    scout = policy.principal_for_username("scout")
+    assert policy.evaluate(scout, policy.CREATE, "researchlead", ["venue_name"])[0] == []
+    assert policy.evaluate(scout, policy.CREATE, "company", ["name"])[0]
+    assert policy.evaluate(scout, policy.UPDATE, "contact", ["notes"])[0]
