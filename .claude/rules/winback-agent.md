@@ -26,7 +26,7 @@ session reads replies (`session-feedback`, its own classification, deduped on Me
 
 | Piece | Where |
 |------|-------|
-| Models | `WinBackCandidate`, `ChurnInsightReport` (`crm_app/models.py`, migration `0106_winback`) |
+| Models | `WinBackCandidate`, `ChurnInsightReport` (`crm_app/models.py`, migration `0107_winback`) |
 | Logic | `crm_app/services/winback_service.py` |
 | API | `crm_app/winback_views.py`: `/api/v1/winback-candidates/` (`scan`, `queue`, `draft`, `research`, `submit-draft`, `approve-for-gmail`, `approve`, `record-outreach`, `session-feedback`, `skip`, `feedback`, `outcome`, `summary`) and `/api/v1/churn-insights/` (`inputs`, `submit`, `generate`) |
 | What to pitch | `crm_app/services/writing/winback_playbook.md`: differentiators (all sold as available, Mia the Music Agent first), pricing and sensor-pilot rules. Edit it to change the pitch; the queue serves it to the session |

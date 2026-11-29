@@ -746,6 +746,9 @@ ACTION_RULES = {
     ('winback-candidates', 'session_feedback'): 'rule: one candidate, records a reply',
     ('churn-insights', 'generate'): 'rule: creates one report',
     ('churn-insights', 'submit'): 'rule: creates one report from the Mac session',
+    ('research-leads', 'approve'): 'rule: one lead, a person', ('research-leads', 'reject'): 'rule: one lead, a person',
+    ('research-leads', 'submit'): 'rule: agents propose, a person reviews',
+    ('research-leads', 'record_outreach'): 'rule: one approved lead',
     # support
     ('tickets', 'add_comment'): 'rule: one ticket', ('tickets', 'assign'): 'rule: one ticket',
     ('kb/articles', 'add_attachment'): 'rule: one article', ('kb/articles', 'link_to_ticket'): 'rule: one link',

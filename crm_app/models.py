@@ -713,6 +713,7 @@ class Opportunity(TimestampedModel):
         ('Partner', 'Partner'),
         ('Direct Mail', 'Direct Mail'),
         ('Webinar', 'Webinar'),
+        ('AI Research', 'AI Research'),
         ('Other', 'Other'),
     ]
 
@@ -6010,3 +6011,132 @@ class ChurnInsightReport(TimestampedModel):
 
     def __str__(self):
         return f"Churn insights {self.created_at:%Y-%m-%d} ({self.product or 'all'})"
+
+
+class LeadResearchRun(TimestampedModel):
+    """One run of the weekly lead-research routine (Claude + web search).
+
+    A run only proposes leads. Nothing it finds becomes a company, contact or
+    opportunity, and nothing is emailed, until a person approves the lead.
+    """
+    STATUS_CHOICES = [
+        ('running', 'Running'),
+        ('completed', 'Completed'),
+        ('failed', 'Failed'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='running')
+    segments = models.JSONField(default=list, blank=True, help_text="Segments searched, e.g. ['hotel', 'retail', 'qsr']")
+    countries = models.JSONField(default=list, blank=True)
+    model = models.CharField(max_length=100, blank=True)
+    leads_proposed = models.IntegerField(default=0)
+    leads_saved = models.IntegerField(default=0)
+    duplicates_skipped = models.IntegerField(default=0)
+    web_searches = models.IntegerField(default=0)
+    input_tokens = models.IntegerField(default=0)
+    output_tokens = models.IntegerField(default=0)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_message = models.TextField(blank=True)
+    triggered_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='lead_research_runs')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Lead research {self.created_at:%Y-%m-%d} ({self.status}, {self.leads_saved} leads)"
+
+
+class ResearchLead(TimestampedModel):
+    """A venue opening or expansion found by the research routine, waiting for review."""
+    SEGMENT_CHOICES = [
+        ('hotel', 'Hotel / Resort'),
+        ('retail', 'Retail'),
+        ('qsr', 'Quick Service Restaurant'),
+        ('fnb', 'Restaurant / Bar / Cafe'),
+        ('other', 'Other'),
+    ]
+    STATUS_CHOICES = [
+        ('new', 'New'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+    ]
+    PRODUCT_CHOICES = [
+        ('beatbreeze', 'Beat Breeze'),
+        ('soundtrack', 'Soundtrack'),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    run = models.ForeignKey(LeadResearchRun, on_delete=models.SET_NULL, null=True, blank=True, related_name='leads')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='new', db_index=True)
+
+    venue_name = models.CharField(max_length=255)
+    brand_or_group = models.CharField(max_length=255, blank=True)
+    segment = models.CharField(max_length=20, choices=SEGMENT_CHOICES, default='other')
+    country = models.CharField(max_length=100, blank=True)
+    city = models.CharField(max_length=100, blank=True)
+    opening_timeframe = models.CharField(max_length=100, blank=True, help_text="As reported, e.g. 'Q2 2027' or 'opened Nov 2026'")
+    signal = models.TextField(help_text="What happened: opening, rebrand, renovation, new outlets")
+    source_urls = models.JSONField(default=list, blank=True)
+    website = models.URLField(blank=True)
+    estimated_zones = models.IntegerField(null=True, blank=True)
+    suggested_product = models.CharField(max_length=20, choices=PRODUCT_CHOICES, default='beatbreeze')
+    fit_reason = models.TextField(blank=True)
+    decision_maker_name = models.CharField(max_length=255, blank=True)
+    decision_maker_title = models.CharField(max_length=255, blank=True)
+    contact_email = models.EmailField(blank=True, help_text="Only a publicly listed business address")
+    personal_hook = models.TextField(blank=True, help_text="A specific detail to open the outreach with")
+    score = models.IntegerField(default=0, help_text="Fit score 0-100 from the research model")
+    dedupe_key = models.CharField(max_length=255, db_index=True)
+
+    matched_company = models.ForeignKey('Company', on_delete=models.SET_NULL, null=True, blank=True, related_name='research_leads')
+    opportunity = models.ForeignKey('Opportunity', on_delete=models.SET_NULL, null=True, blank=True, related_name='research_leads')
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_research_leads')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.CharField(max_length=255, blank=True)
+
+    # Leads from the subscription session on Norbert's Mac arrive with a first
+    # email drafted there; it is reviewed with the lead and sent from his Gmail.
+    OUTREACH_CHOICES = [
+        ('', 'Not started'),
+        ('gmail_draft', 'Draft in Gmail'),
+        ('sent', 'Sent'),
+    ]
+    submitted_via = models.CharField(max_length=30, default='api', help_text="'api' (CRM cron) or the submitting agent")
+    email_subject = models.CharField(max_length=500, blank=True)
+    email_body_html = models.TextField(blank=True)
+    outreach_status = models.CharField(max_length=20, choices=OUTREACH_CHOICES, default='', blank=True)
+    outreach_at = models.DateTimeField(null=True, blank=True)
+    gmail_message_id = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ['-score', '-created_at']
+        indexes = [
+            models.Index(fields=['status', '-score']),
+        ]
+
+    def __str__(self):
+        return f"{self.venue_name} ({self.get_segment_display()}, {self.status})"
+
+
+class OutreachSuppression(TimestampedModel):
+    """A company, domain or address that outreach outside the CRM already reached or excludes.
+
+    Norbert's Beat Breeze mailouts are sent from his own Gmail by a separate project
+    whose ledger never reaches the CRM. Rows here are imported from that ledger and
+    its exclusion lists (`import_outreach_suppression`) so lead research never
+    proposes, and approval never sequences, someone who was already pitched.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    domain = models.CharField(max_length=255, blank=True, db_index=True)
+    email = models.CharField(max_length=254, blank=True, db_index=True)
+    company_name = models.CharField(max_length=255, blank=True)
+    normalised_name = models.CharField(max_length=255, blank=True, db_index=True)
+    source = models.CharField(max_length=100, help_text="Where the row came from, e.g. 'growth-ledger'")
+    reason = models.CharField(max_length=255, blank=True, help_text="e.g. 'sent 2026-10-02' or 'partner group'")
+
+    class Meta:
+        ordering = ['domain', 'company_name']
+
+    def __str__(self):
+        return self.domain or self.email or self.company_name

@@ -77,6 +77,7 @@ export const MENU_PATH_MODULE: Record<string, PageModule> = {
   '/tasks': 'tasks',
   '/ai-drafts': 'opportunities',
   '/win-back': 'win-back',
+  '/research-leads': 'prospect-sequences',
   '/targets': 'targets',
   '/invoices': 'invoices',
   '/revenue': 'finance-reports',

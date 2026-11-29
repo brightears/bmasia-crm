@@ -14,7 +14,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("crm_app", "0105_care_touch"),
+        ("crm_app", "0106_lead_research"),
     ]
 
     operations = [

@@ -60,6 +60,7 @@ import NeedsFixing from './pages/NeedsFixing';
 import ProspectSequences from './pages/ProspectSequences';
 import AIEmailDrafts from './pages/AIEmailDrafts';
 import WinBack from './pages/WinBack';
+import ResearchLeads from './pages/ResearchLeads';
 // import LoadingSkeleton from './components/LoadingSkeleton';
 import NotFoundPage from './pages/NotFound';
 import ReviewQueue from './pages/review/ReviewQueue';
@@ -218,6 +219,14 @@ function App() {
           element={
             <ProtectedRoute requiredModule="win-back">
               <WinBack />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/research-leads"
+          element={
+            <ProtectedRoute requiredModule="prospect-sequences">
+              <ResearchLeads />
             </ProtectedRoute>
           }
         />

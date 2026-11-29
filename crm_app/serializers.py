@@ -22,7 +22,8 @@ from .models import (
     ContractServiceLocation,
     EmailLog,
     ProspectSequence, ProspectSequenceStep, ProspectEnrollment, ProspectStepExecution,
-    ProspectReply, AIEmailDraft
+    ProspectReply, AIEmailDraft,
+    LeadResearchRun, ResearchLead,
 )
 
 
@@ -2998,3 +2999,56 @@ class AIEmailDraftSerializer(serializers.ModelSerializer):
 
     def get_step_number(self, obj):
         return obj.execution.step.step_number
+
+
+class ResearchLeadSerializer(serializers.ModelSerializer):
+    """Read-only view of a proposed lead; review happens through the approve/reject actions."""
+
+    segment_display = serializers.CharField(source='get_segment_display', read_only=True)
+    suggested_product_display = serializers.CharField(source='get_suggested_product_display', read_only=True)
+    matched_company_name = serializers.CharField(source='matched_company.name', read_only=True, default=None)
+    opportunity_name = serializers.CharField(source='opportunity.name', read_only=True, default=None)
+    reviewed_by_name = serializers.SerializerMethodField()
+    contact_overlap = serializers.SerializerMethodField()
+    gmail_domains = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ResearchLead
+        fields = [
+            'id', 'run', 'status', 'venue_name', 'brand_or_group', 'segment', 'segment_display',
+            'country', 'city', 'opening_timeframe', 'signal', 'source_urls', 'website',
+            'estimated_zones', 'suggested_product', 'suggested_product_display', 'fit_reason',
+            'decision_maker_name', 'decision_maker_title', 'contact_email', 'personal_hook',
+            'score', 'matched_company', 'matched_company_name', 'opportunity', 'opportunity_name',
+            'reviewed_by', 'reviewed_by_name', 'reviewed_at', 'rejection_reason',
+            'contact_overlap', 'gmail_domains', 'submitted_via', 'email_subject', 'email_body_html',
+            'outreach_status', 'outreach_at', 'gmail_message_id', 'created_at', 'updated_at',
+        ]
+        read_only_fields = fields
+
+    def get_contact_overlap(self, obj):
+        # Checked live, so a lead stored before someone emailed the company still warns.
+        if obj.status != 'new':
+            return ''
+        from crm_app.services.lead_research_service import contact_overlap
+        return contact_overlap(obj.contact_email, obj.website, names=(obj.venue_name, obj.brand_or_group))
+
+    def get_gmail_domains(self, obj):
+        from crm_app.services.lead_research_service import lead_domains
+        return sorted(lead_domains(obj.contact_email, obj.website))
+
+    def get_reviewed_by_name(self, obj):
+        if not obj.reviewed_by:
+            return None
+        return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
+
+
+class LeadResearchRunSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = LeadResearchRun
+        fields = [
+            'id', 'status', 'segments', 'countries', 'model', 'leads_proposed', 'leads_saved',
+            'duplicates_skipped', 'web_searches', 'input_tokens', 'output_tokens',
+            'finished_at', 'error_message', 'created_at',
+        ]
+        read_only_fields = fields

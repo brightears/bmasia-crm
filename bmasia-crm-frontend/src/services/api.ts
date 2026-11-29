@@ -13,7 +13,8 @@ import {
   PLStatement, PLComparative, PLTrendData,
   EmailLogEntry,
   CareTouch,
-  WinBackCandidate, WinBackPage, WinBackSummary, ChurnInsightReport
+  WinBackCandidate, WinBackPage, WinBackSummary, ChurnInsightReport,
+  ResearchLead
 } from '../types';
 import { authApi } from './authService';
 import { TimelinePage, TimelineQuery, timelineParams } from '../components/timeline/timelineModel';
@@ -1870,6 +1871,27 @@ class ApiService {
 
   async generateChurnInsights(data: { product: string; window_days: number }): Promise<ChurnInsightReport> {
     const response = await authApi.post('/churn-insights/generate/', data);
+    return response.data;
+  }
+
+  // AI lead research (weekly routine proposes leads; a person approves them)
+  async getResearchLeads(params?: Record<string, string | number>): Promise<{ results: ResearchLead[]; count: number } | ResearchLead[]> {
+    const response = await authApi.get('/research-leads/', { params });
+    return response.data;
+  }
+
+  async approveResearchLead(id: string, data?: { service_type?: 'beatbreeze' | 'soundtrack'; email_subject?: string; email_body_html?: string }): Promise<ResearchLead & { sequence_enrollment_requested: boolean }> {
+    const response = await authApi.post(`/research-leads/${id}/approve/`, data || {});
+    return response.data;
+  }
+
+  async rejectResearchLead(id: string, reason?: string): Promise<ResearchLead> {
+    const response = await authApi.post(`/research-leads/${id}/reject/`, { reason: reason || '' });
+    return response.data;
+  }
+
+  async getResearchLeadPendingCount(): Promise<{ count: number }> {
+    const response = await authApi.get('/research-leads/pending_count/');
     return response.data;
   }
 

@@ -105,6 +105,8 @@ router.register(r'prospect-replies', views.ProspectReplyViewSet, basename='prosp
 router.register(r'ai-email-drafts', views.AIEmailDraftViewSet, basename='ai-email-draft')
 router.register(r'winback-candidates', WinBackCandidateViewSet, basename='winback-candidate')
 router.register(r'churn-insights', ChurnInsightReportViewSet, basename='churn-insight')
+router.register(r'research-leads', views.ResearchLeadViewSet, basename='research-lead')
+router.register(r'lead-research-runs', views.LeadResearchRunViewSet, basename='lead-research-run')
 
 # The API URLs are now determined automatically by the router.
 urlpatterns = [
