@@ -268,4 +268,34 @@ class Migration(migrations.Migration):
             ],
             options={"ordering": ["domain", "company_name"]},
         ),
+        migrations.AddField(
+            model_name="researchlead",
+            name="submitted_via",
+            field=models.CharField(default="api", help_text="'api' (CRM cron) or the submitting agent", max_length=30),
+        ),
+        migrations.AddField(
+            model_name="researchlead",
+            name="email_subject",
+            field=models.CharField(blank=True, max_length=500),
+        ),
+        migrations.AddField(
+            model_name="researchlead",
+            name="email_body_html",
+            field=models.TextField(blank=True),
+        ),
+        migrations.AddField(
+            model_name="researchlead",
+            name="outreach_status",
+            field=models.CharField(blank=True, choices=[("", "Not started"), ("gmail_draft", "Draft in Gmail"), ("sent", "Sent")], default="", max_length=20),
+        ),
+        migrations.AddField(
+            model_name="researchlead",
+            name="outreach_at",
+            field=models.DateTimeField(blank=True, null=True),
+        ),
+        migrations.AddField(
+            model_name="researchlead",
+            name="gmail_message_id",
+            field=models.CharField(blank=True, max_length=255),
+        ),
 ]

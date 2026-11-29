@@ -1884,6 +1884,12 @@ export interface ResearchLead {
   rejection_reason: string;
   contact_overlap: string;
   gmail_domains: string[];
+  submitted_via: string;
+  email_subject: string;
+  email_body_html: string;
+  outreach_status: '' | 'gmail_draft' | 'sent';
+  outreach_at: string | null;
+  gmail_message_id: string;
   created_at: string;
   updated_at: string;
 }

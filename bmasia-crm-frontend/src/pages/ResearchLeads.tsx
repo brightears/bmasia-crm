@@ -58,6 +58,29 @@ function gmailSentSearch(domains: string[]): string {
   return `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(query)}`;
 }
 
+// Drafted emails arrive as simple HTML (<p>, <br>, <a>). They are shown and edited as
+// plain text, never injected as HTML, and turned back into paragraphs on save.
+function htmlToText(html: string): string {
+  const withBreaks = html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>\s*/gi, '\n\n')
+    .replace(/<a\s[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gi, '$2 ($1)');
+  const doc = new DOMParser().parseFromString(withBreaks, 'text/html');
+  return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function textToHtml(text: string): string {
+  return text
+    .trim()
+    .split(/\n{2,}/)
+    .map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+}
+
 function hostname(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -76,6 +99,10 @@ const ResearchLeads: React.FC = () => {
   const [products, setProducts] = useState<Record<string, ResearchLead['suggested_product']>>({});
   const [rejecting, setRejecting] = useState<ResearchLead | null>(null);
   const [rejectReason, setRejectReason] = useState(REJECT_REASONS[0]);
+  const [emailEdits, setEmailEdits] = useState<Record<string, { subject: string; body: string }>>({});
+  const [editing, setEditing] = useState<ResearchLead | null>(null);
+  const [editSubject, setEditSubject] = useState('');
+  const [editBody, setEditBody] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -101,9 +128,16 @@ const ResearchLeads: React.FC = () => {
     setBusyId(lead.id);
     try {
       const product = products[lead.id] || lead.suggested_product;
-      const result = await ApiService.approveResearchLead(lead.id, { service_type: product });
+      const edit = emailEdits[lead.id];
+      const result = await ApiService.approveResearchLead(lead.id, {
+        service_type: product,
+        ...(edit ? { email_subject: edit.subject, email_body_html: textToHtml(edit.body) } : {}),
+      });
+      const hasDraft = Boolean(lead.email_subject && lead.email_body_html && lead.contact_email);
       setToast(
-        result.sequence_enrollment_requested
+        hasDraft && !lead.contact_overlap
+          ? `${lead.venue_name} added. Its approved email goes out from Gmail.`
+          : result.sequence_enrollment_requested
           ? `${lead.venue_name} added. Its first outreach email will wait in AI email drafts for your approval.`
           : lead.contact_overlap
           ? `${lead.venue_name} added without a sequence, because it was already contacted.`
@@ -194,6 +228,17 @@ const ResearchLeads: React.FC = () => {
                   {' · '}
                   {lead.contact_email || 'no public email'}
                 </Typography>
+                {lead.email_subject && (
+                  <Box sx={{ mt: 1.5, p: 1.5, bgcolor: 'action.hover', borderRadius: 1 }}>
+                    <Typography variant="body2"><strong>First email:</strong> {emailEdits[lead.id]?.subject || lead.email_subject}</Typography>
+                    <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', mt: 0.5 }}>
+                      {emailEdits[lead.id]?.body || htmlToText(lead.email_body_html)}
+                    </Typography>
+                    {lead.outreach_status && (
+                      <Chip size="small" sx={{ mt: 1 }} label={lead.outreach_status === 'sent' ? 'Sent' : 'Draft in Gmail'} />
+                    )}
+                  </Box>
+                )}
                 {lead.contact_overlap && lead.status === 'new' && (
                   <Alert severity="warning" sx={{ mt: 1 }}>
                     Already known: {lead.contact_overlap}. Approving records it but starts no sequence.
@@ -258,6 +303,19 @@ const ResearchLeads: React.FC = () => {
                   >
                     Approve
                   </Button>
+                  {lead.email_subject && (
+                    <Button
+                      color="inherit"
+                      disabled={busyId === lead.id}
+                      onClick={() => {
+                        setEditSubject(emailEdits[lead.id]?.subject || lead.email_subject);
+                        setEditBody(emailEdits[lead.id]?.body || htmlToText(lead.email_body_html));
+                        setEditing(lead);
+                      }}
+                    >
+                      Edit email
+                    </Button>
+                  )}
                   <Button
                     color="inherit"
                     startIcon={<Cancel />}
@@ -296,6 +354,34 @@ const ResearchLeads: React.FC = () => {
           <Button onClick={() => setRejecting(null)}>Cancel</Button>
           <Button color="error" variant="contained" onClick={confirmReject} disabled={busyId === rejecting?.id}>
             Reject
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(editing)} onClose={() => setEditing(null)} fullWidth maxWidth="md">
+        <DialogTitle>First email to {editing?.venue_name}</DialogTitle>
+        <DialogContent>
+          <TextField fullWidth label="Subject" value={editSubject} onChange={(e) => setEditSubject(e.target.value)} sx={{ mt: 1 }} />
+          <TextField
+            fullWidth
+            multiline
+            minRows={10}
+            label="Email"
+            value={editBody}
+            onChange={(e) => setEditBody(e.target.value)}
+            sx={{ mt: 2 }}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setEditing(null)}>Cancel</Button>
+          <Button
+            variant="contained"
+            onClick={() => {
+              if (editing) setEmailEdits((m) => ({ ...m, [editing.id]: { subject: editSubject, body: editBody } }));
+              setEditing(null);
+            }}
+          >
+            Keep changes
           </Button>
         </DialogActions>
       </Dialog>

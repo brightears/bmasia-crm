@@ -77,6 +77,28 @@ Without an email the task asks staff to find the decision maker and no sequence
 starts. Approve/reject need a person on the website (`WritesOnWebsite`); API
 tokens and agents may read the queue only.
 
+## Running on the Claude subscription (preferred, Norbert 29 Nov 2026)
+
+The live research runs as a weekly local Claude session on Norbert's Mac (his
+subscription, no API tokens), like his Beat Breeze Growth setup. The CRM API
+path above stays in the code, switched off, as a backup.
+
+- The session researches leads, checks them against the Growth ledger, the Sales send
+  log, contacted domains, the partner groups and Gmail Sent, researches each receiver,
+  and drafts the first email with the no-ai-slop skill and `outreach_brief.py`.
+- It posts them to `POST /api/v1/research-leads/submit/` with an agent token:
+  `{"leads": [record_lead fields + email_subject + email_body_html]}`. The CRM cleans,
+  dedupes and checks the do-not-contact list again, and returns saved and skipped leads.
+  Any active agent in `agent_policy` may submit (`LEAD_PROPOSAL_COLLECTIONS`).
+- A person reviews each lead with its email on `/research-leads` (Edit email, Approve,
+  Reject). Approving a lead that has a drafted email starts no CRM sequence; the task
+  says to send it from Gmail. Edits are plain text, so links become "text (url)".
+- After approval the session makes the Gmail draft or sends it (by the Growth project's
+  send rules) and calls `POST /api/v1/research-leads/<id>/record_outreach/` with
+  `{"state": "gmail_draft" | "sent", "message_id": ...}`. "sent" writes an `EmailLog`, so the
+  CRM's do-not-contact check sees it.
+- Agents can never approve or reject.
+
 ## Switches and rollout
 
 - `LEAD_RESEARCH_ENABLED` (default off). With it off the command exits at once;

@@ -1808,7 +1808,7 @@ class ApiService {
     return response.data;
   }
 
-  async approveResearchLead(id: string, data?: { service_type?: 'beatbreeze' | 'soundtrack' }): Promise<ResearchLead & { sequence_enrollment_requested: boolean }> {
+  async approveResearchLead(id: string, data?: { service_type?: 'beatbreeze' | 'soundtrack'; email_subject?: string; email_body_html?: string }): Promise<ResearchLead & { sequence_enrollment_requested: boolean }> {
     const response = await authApi.post(`/research-leads/${id}/approve/`, data || {});
     return response.data;
   }

@@ -109,3 +109,16 @@ class PersonForConfigurationWrites(permissions.BasePermission):
         if is_website_person(request):
             return True
         return agent_may_write(request, getattr(view, 'agent_write_collection', None), request.method)
+
+
+class AgentOrPersonMayProposeLeads(permissions.BasePermission):
+    """Proposing research leads (and noting their outreach) is open to a person on the website
+    and to agents whose policy lets them create 'researchlead'. Reviews are not."""
+
+    message = {'error': 'Only a person on the CRM website or an agent allowed to propose leads may do this.',
+               'code': 'not_for_this_token'}
+
+    def has_permission(self, request, view):
+        if request.method in permissions.SAFE_METHODS or is_website_person(request):
+            return True
+        return agent_may_write(request, 'researchlead', 'POST')

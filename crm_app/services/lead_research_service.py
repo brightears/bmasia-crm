@@ -313,6 +313,8 @@ def _clean_lead(raw):
         "contact_email": email[:254],
         "personal_hook": raw.get("personal_hook") or "",
         "score": max(0, min(100, score)),
+        "email_subject": (raw.get("email_subject") or "").strip()[:500],
+        "email_body_html": (raw.get("email_body_html") or "").strip()[:20000],
     }
 
 
@@ -435,7 +437,7 @@ class LeadResearchService:
             messages.append({"role": "user", "content": results})
         return proposed
 
-    def _store(self, run, proposed, dry_run):
+    def _store(self, run, proposed, dry_run, submitted_via="api"):
         since = timezone.now() - timedelta(days=DEDUPE_WINDOW_DAYS)
         saved, dupes, seen = [], 0, set()
         self.overlaps = []
@@ -460,11 +462,75 @@ class LeadResearchService:
                 self.overlaps.append((fields["venue_name"], overlap))
                 dupes += 1
                 continue
-            lead = ResearchLead(run=None if dry_run else run, dedupe_key=key, matched_company=company, **fields)
+            lead = ResearchLead(run=None if dry_run else run, dedupe_key=key, matched_company=company,
+                                submitted_via=submitted_via, **fields)
             if not dry_run:
                 lead.save()
             saved.append(lead)
         return saved, dupes
+
+
+MAX_SUBMITTED_LEADS = 40
+
+
+def submit_leads(raw_leads, user, label="subscription"):
+    """Store leads researched elsewhere (the weekly Claude session on Norbert's Mac).
+
+    Same cleaning, dedupe and do-not-contact checks as a CRM run, recorded as a
+    LeadResearchRun. Nothing is created beyond ResearchLead rows; a person still
+    approves each one. Returns the run (with .overlaps for skipped leads).
+    """
+    if not isinstance(raw_leads, list) or not raw_leads:
+        raise ValueError("leads must be a non-empty list")
+    if len(raw_leads) > MAX_SUBMITTED_LEADS:
+        raise ValueError(f"at most {MAX_SUBMITTED_LEADS} leads per submission")
+    via = (getattr(user, "username", "") or label)[:30]
+    run = LeadResearchRun.objects.create(
+        status="running", model=f"{label}:{via}"[:100], triggered_by=user,
+        segments=sorted({str(r.get("segment", "")) for r in raw_leads if isinstance(r, dict)}),
+        countries=sorted({str(r.get("country", "")) for r in raw_leads if isinstance(r, dict)}),
+    )
+    service = LeadResearchService(client=False)
+    proposed = [r for r in raw_leads if isinstance(r, dict)]
+    saved, dupes = service._store(run, proposed, dry_run=False, submitted_via=via)
+    run.leads_proposed = len(proposed)
+    run.leads_saved = len(saved)
+    run.duplicates_skipped = dupes
+    run.status = "completed"
+    run.finished_at = timezone.now()
+    run.save()
+    run.overlaps = list(service.overlaps)
+    run.saved_leads = saved
+    return run
+
+
+def record_outreach(lead, user, state, message_id=""):
+    """Note that an approved lead's email is now a Gmail draft, or was sent.
+
+    'sent' also writes an EmailLog row, so later runs and other CRM outreach see
+    that this address was contacted.
+    """
+    if lead.status != "approved":
+        raise ValueError("Only approved leads can have outreach recorded")
+    if state not in ("gmail_draft", "sent"):
+        raise ValueError("state must be gmail_draft or sent")
+    if lead.outreach_status == "sent":
+        raise ValueError("This lead's email is already recorded as sent")
+    lead.outreach_status = state
+    lead.outreach_at = timezone.now()
+    if message_id:
+        lead.gmail_message_id = str(message_id)[:255]
+    lead.save(update_fields=["outreach_status", "outreach_at", "gmail_message_id", "updated_at"])
+    if state == "sent" and lead.contact_email and lead.matched_company_id:
+        contact = Contact.objects.filter(company_id=lead.matched_company_id,
+                                         email__iexact=lead.contact_email).first()
+        EmailLog.objects.create(
+            company_id=lead.matched_company_id, contact=contact, email_type="manual",
+            from_email=getattr(user, "email", "") or getattr(settings, "DEFAULT_FROM_EMAIL", ""),
+            to_email=lead.contact_email, subject=lead.email_subject[:200] or lead.venue_name[:200],
+            body_html=lead.email_body_html, body_text="", status="sent", sent_at=timezone.now(),
+        )
+    return lead
 
 
 def _unique_company_name(base):
@@ -479,7 +545,7 @@ def _unique_company_name(base):
 
 
 @transaction.atomic
-def approve_lead(lead, user, service_type=None, owner=None):
+def approve_lead(lead, user, service_type=None, owner=None, email_subject=None, email_body_html=None):
     """Turn a reviewed lead into CRM records and enter it into the prospect sequences.
 
     Creates (or reuses) the company, adds the contact only when the lead has a
@@ -494,6 +560,11 @@ def approve_lead(lead, user, service_type=None, owner=None):
 
     product = service_type or lead.suggested_product
     owner = owner or user
+    if email_subject is not None:
+        lead.email_subject = email_subject.strip()[:500]
+    if email_body_html is not None:
+        lead.email_body_html = email_body_html.strip()[:20000]
+    has_draft = bool(lead.email_subject and lead.email_body_html and lead.contact_email)
     # Checked before this approval adds its own contact. If someone there was already
     # emailed, the lead is still recorded but no sequence starts, so nobody gets a second cold email.
     overlap = contact_overlap(lead.contact_email, lead.website, names=(lead.venue_name, lead.brand_or_group))
@@ -546,6 +617,10 @@ def approve_lead(lead, user, service_type=None, owner=None):
         title = f"Check earlier outreach to {company.name}"
         note = (f"Already known: {overlap}. No sequence was started; check the earlier emails "
                 "(CRM and Gmail Sent) and who owns this account before reaching out.")
+    elif has_draft:
+        title = f"Send the approved first email to {company.name}"
+        note = ("The first email was drafted with this lead and approved with it. It goes out from "
+                "Gmail; no CRM sequence was started.")
     elif needs_contact:
         title = f"Find the decision maker at {company.name}"
         note = ("No published email was found, so no sequence was started. "
@@ -573,7 +648,7 @@ def approve_lead(lead, user, service_type=None, owner=None):
     lead.save()
 
     enrolled = 0
-    if not needs_contact and not overlap:
+    if not needs_contact and not overlap and not has_draft:
         from crm_app.services.prospect_enrollment_service import ProspectEnrollmentService
         transaction.on_commit(lambda: ProspectEnrollmentService.auto_enroll_new_opportunity(opportunity))
         enrolled = 1

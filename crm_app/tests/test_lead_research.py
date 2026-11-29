@@ -339,3 +339,73 @@ def test_imported_gmail_ledger_and_partner_groups_block_leads(tmp_path):
     assert set(ResearchLead.objects.values_list("venue_name", flat=True)) == {
         "Riverside Grand Bangkok", "Other Place"}
     assert {venue for venue, _ in run.overlaps} == {"Kopi Corner Thonglor", "Courtyard Phuket"}
+
+
+# --- leads researched on the subscription session ------------------------------------------
+
+def _with_email(**overrides):
+    return _lead_input(contact_email="gm@riverside.example.com",
+                       email_subject="Music for the rooftop bar",
+                       email_body_html="<p>Dear Khun Somchai,</p><p>Your rooftop bar opens in Q2.</p>", **overrides)
+
+
+def test_agent_submits_leads_and_known_ones_are_skipped():
+    from crm_app.models import OutreachSuppression
+    OutreachSuppression.objects.create(domain="kopi.example.com", source="growth-ledger", reason="sent")
+    agent = _person(username="lyra")
+    response = _token(agent).post("/api/v1/research-leads/submit/", {"leads": [
+        _with_email(),
+        _lead_input(venue_name="Kopi Corner", website="https://kopi.example.com"),
+        {"venue_name": "No source"},
+    ]}, format="json")
+
+    assert response.status_code == 201, response.content
+    body = response.json()
+    assert [lead["venue_name"] for lead in body["saved"]] == ["Riverside Grand Bangkok"]
+    assert body["skipped"][0]["venue_name"] == "Kopi Corner"
+    lead = ResearchLead.objects.get()
+    assert lead.submitted_via == "lyra" and lead.status == "new"
+    assert lead.email_subject == "Music for the rooftop bar"
+    assert LeadResearchRun.objects.get().leads_saved == 1
+
+
+def test_plain_api_tokens_cannot_submit():
+    response = _token(_person(username="someone")).post(
+        "/api/v1/research-leads/submit/", {"leads": [_lead_input()]}, format="json")
+    assert response.status_code == 403
+    assert not ResearchLead.objects.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_approving_a_drafted_lead_starts_no_api_sequence_and_keeps_edits():
+    sequence = ProspectSequence.objects.create(name="New lead", trigger_type="new_opportunity")
+    ProspectSequenceStep.objects.create(sequence=sequence, step_number=1, action_type="ai_email")
+    lead = _stored_lead(contact_email="gm@riverside.example.com", email_subject="Hello",
+                        email_body_html="<p>Draft</p>")
+    response = _website(_person()).post(f"/api/v1/research-leads/{lead.id}/approve/",
+                                        {"email_subject": "Rooftop music", "email_body_html": "<p>Edited</p>"},
+                                        format="json")
+    assert response.status_code == 200, response.content
+    assert not ProspectEnrollment.objects.exists()
+    lead.refresh_from_db()
+    assert lead.email_subject == "Rooftop music" and lead.email_body_html == "<p>Edited</p>"
+    assert Task.objects.get(related_opportunity=lead.opportunity).title.startswith("Send the approved first email")
+
+
+def test_agent_records_the_send_and_later_runs_see_it():
+    from crm_app.models import EmailLog
+    lead = _stored_lead(contact_email="gm@riverside.example.com", email_subject="Hi", email_body_html="<p>x</p>")
+    agent_client = _token(_person(username="lyra"))
+    assert agent_client.post(f"/api/v1/research-leads/{lead.id}/record_outreach/",
+                             {"state": "sent"}, format="json").status_code == 400  # not approved yet
+    svc.approve_lead(lead, _person(username="reviewer"))
+
+    response = agent_client.post(f"/api/v1/research-leads/{lead.id}/record_outreach/",
+                                 {"state": "sent", "message_id": "abc"}, format="json")
+
+    assert response.status_code == 200, response.content
+    lead.refresh_from_db()
+    assert lead.outreach_status == "sent" and lead.gmail_message_id == "abc"
+    assert EmailLog.objects.filter(to_email="gm@riverside.example.com", status="sent").exists()
+    assert svc.contact_overlap("other@riverside.example.com", "")
+    assert agent_client.post(f"/api/v1/research-leads/{lead.id}/approve/").status_code == 403

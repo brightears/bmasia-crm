@@ -13962,6 +13962,44 @@ class ResearchLeadViewSet(viewsets.ReadOnlyModelViewSet):
     ordering_fields = ['score', 'created_at']
     ordering = ['-score', '-created_at']
 
+    # Agents (the weekly subscription session) may propose leads and record outreach;
+    # approve and reject stay with a person on the website.
+    AGENT_ACTIONS = frozenset({'submit', 'record_outreach'})
+
+    def get_permissions(self):
+        if getattr(self, 'action', None) in self.AGENT_ACTIONS:
+            from .request_policy import AgentOrPersonMayProposeLeads
+            return [IsAuthenticated(), IsSalesOrAdmin(), AgentOrPersonMayProposeLeads()]
+        return super().get_permissions()
+
+    @action(detail=False, methods=['post'])
+    def submit(self, request):
+        """Queue leads researched outside the CRM. Body: {"leads": [record_lead objects
+        plus optional email_subject / email_body_html]}. Returns saved and skipped."""
+        from .services.lead_research_service import submit_leads
+        try:
+            run = submit_leads(request.data.get('leads'), request.user)
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'run': str(run.id),
+            'saved': ResearchLeadSerializer(run.saved_leads, many=True).data,
+            'skipped': [{'venue_name': venue, 'reason': reason} for venue, reason in run.overlaps],
+            'duplicates_skipped': run.duplicates_skipped,
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def record_outreach(self, request, pk=None):
+        """Body: {"state": "gmail_draft" | "sent", "message_id": "..."} for an approved lead."""
+        from .services.lead_research_service import record_outreach
+        lead = self.get_object()
+        try:
+            lead = record_outreach(lead, request.user, request.data.get('state', ''),
+                                   request.data.get('message_id', ''))
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ResearchLeadSerializer(lead).data)
+
     @action(detail=True, methods=['post'])
     def approve(self, request, pk=None):
         from .services.lead_research_service import approve_lead
@@ -13970,8 +14008,12 @@ class ResearchLeadViewSet(viewsets.ReadOnlyModelViewSet):
         if service_type not in (None, 'beatbreeze', 'soundtrack'):
             return Response({'error': 'service_type must be beatbreeze or soundtrack'},
                             status=status.HTTP_400_BAD_REQUEST)
+        edits = {}
+        for field in ('email_subject', 'email_body_html'):
+            if isinstance(request.data.get(field), str):
+                edits[field] = request.data[field]
         try:
-            lead, enrolled = approve_lead(lead, request.user, service_type=service_type)
+            lead, enrolled = approve_lead(lead, request.user, service_type=service_type, **edits)
         except ValueError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         data = dict(ResearchLeadSerializer(lead).data)

@@ -5937,6 +5937,20 @@ class ResearchLead(TimestampedModel):
     reviewed_at = models.DateTimeField(null=True, blank=True)
     rejection_reason = models.CharField(max_length=255, blank=True)
 
+    # Leads from the subscription session on Norbert's Mac arrive with a first
+    # email drafted there; it is reviewed with the lead and sent from his Gmail.
+    OUTREACH_CHOICES = [
+        ('', 'Not started'),
+        ('gmail_draft', 'Draft in Gmail'),
+        ('sent', 'Sent'),
+    ]
+    submitted_via = models.CharField(max_length=30, default='api', help_text="'api' (CRM cron) or the submitting agent")
+    email_subject = models.CharField(max_length=500, blank=True)
+    email_body_html = models.TextField(blank=True)
+    outreach_status = models.CharField(max_length=20, choices=OUTREACH_CHOICES, default='', blank=True)
+    outreach_at = models.DateTimeField(null=True, blank=True)
+    gmail_message_id = models.CharField(max_length=255, blank=True)
+
     class Meta:
         ordering = ['-score', '-created_at']
         indexes = [

@@ -3021,7 +3021,8 @@ class ResearchLeadSerializer(serializers.ModelSerializer):
             'decision_maker_name', 'decision_maker_title', 'contact_email', 'personal_hook',
             'score', 'matched_company', 'matched_company_name', 'opportunity', 'opportunity_name',
             'reviewed_by', 'reviewed_by_name', 'reviewed_at', 'rejection_reason',
-            'contact_overlap', 'gmail_domains', 'created_at', 'updated_at',
+            'contact_overlap', 'gmail_domains', 'submitted_via', 'email_subject', 'email_body_html',
+            'outreach_status', 'outreach_at', 'gmail_message_id', 'created_at', 'updated_at',
         ]
         read_only_fields = fields
 
