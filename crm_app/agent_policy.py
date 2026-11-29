@@ -147,9 +147,14 @@ INBOX_COLLECTIONS = frozenset({'activity', 'changeproposal'})
 # leads for the review queue and note that an approved lead's email became a Gmail
 # draft or was sent. Approving or rejecting a lead stays with a person on the website.
 LEAD_PROPOSAL_COLLECTIONS = frozenset({'researchlead'})
+# Win-back session (winback-candidates scan / queue / submit_draft / record_outreach /
+# session_feedback, churn-insights inputs / submit): an agent may hand in drafts and report
+# Gmail drafts, sends and replies. Approving, sending and skipping stay with a person.
+WINBACK_AGENT_COLLECTIONS = frozenset({'winbackcandidate'})
 PRINCIPALS = {
     key: principal if principal.retired else replace(
-        principal, create={**{name: Rule() for name in INBOX_COLLECTIONS | LEAD_PROPOSAL_COLLECTIONS},
+        principal, create={**{name: Rule() for name in INBOX_COLLECTIONS | LEAD_PROPOSAL_COLLECTIONS
+                                                   | WINBACK_AGENT_COLLECTIONS},
                            **principal.create},
     )
     for key, principal in PRINCIPALS.items()
