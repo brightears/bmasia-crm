@@ -129,6 +129,10 @@ PRINCIPALS = {
         },
         note='leads + pipeline incl. Won/Lost; companies with Active/Sent contracts stay Cira-only',
     ),
+    # Scout: Norbert's scheduled Mac sessions (weekly lead research, win-back drafting).
+    # It only proposes (research leads, inbox items) and records outreach; a person
+    # reviews everything on the website. One shared token, ~/.config/bmasia-crm/agent-token.
+    'scout': Principal(name='scout', note="Norbert's Mac sales sessions; proposals and outreach records only"),
     # Retired agent whose Admin token is still live: every write is a violation.
     'ruby': Principal(name='ruby', retired=True, note='retired agent; token to be revoked'),
 }
@@ -139,9 +143,14 @@ PRINCIPALS = {
 # changes a CRM record. list_proposals is a read and is not gated. Deciding on a
 # proposal is not an agent verb: the review endpoints refuse every agent account.
 INBOX_COLLECTIONS = frozenset({'activity', 'changeproposal'})
+# Lead research (research-leads submit / record_outreach): an agent may propose new
+# leads for the review queue and note that an approved lead's email became a Gmail
+# draft or was sent. Approving or rejecting a lead stays with a person on the website.
+LEAD_PROPOSAL_COLLECTIONS = frozenset({'researchlead'})
 PRINCIPALS = {
     key: principal if principal.retired else replace(
-        principal, create={**{name: Rule() for name in INBOX_COLLECTIONS}, **principal.create},
+        principal, create={**{name: Rule() for name in INBOX_COLLECTIONS | LEAD_PROPOSAL_COLLECTIONS},
+                           **principal.create},
     )
     for key, principal in PRINCIPALS.items()
 }

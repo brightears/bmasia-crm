@@ -346,7 +346,7 @@ class Command(BaseCommand):
         """Build variable context for template rendering"""
         return {
             'contact_name': contact.name if contact else '',
-            'contact_first_name': contact.first_name if contact else '',
+            'contact_first_name': (contact.name.split() or [''])[0] if contact else '',
             'contact_title': contact.title or '',
             'company_name': company.name if company else '',
             'opportunity_stage': opportunity.stage if opportunity else '',

@@ -17,6 +17,7 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 from .models import (
+    OutreachSuppression,
     User, Company, Contact, Note, Task, TaskComment, AuditLog, AgentRequest,
     Opportunity, OpportunityActivity, Contract, ContractLineItem, Invoice, InvoiceLineItem, Zone, ContractZone,
     EmailTemplate, EmailLog, EmailCampaign, CampaignRecipient, DocumentAttachment,
@@ -4249,3 +4250,11 @@ class ReneCiraRequestAdmin(_ReneSuperuserAdmin):
 
     def has_change_permission(self, request, obj=None):
         return False
+
+
+@admin.register(OutreachSuppression)
+class OutreachSuppressionAdmin(admin.ModelAdmin):
+    """Outreach done outside the CRM; lead research skips anything listed here."""
+    list_display = ('domain', 'email', 'company_name', 'source', 'reason', 'created_at')
+    list_filter = ('source',)
+    search_fields = ('domain', 'email', 'company_name')

@@ -9,6 +9,8 @@ import re
 from django.conf import settings
 from django.utils import timezone
 
+from crm_app.services.outreach_brief import PROSPECT_BRIEF, RESEARCHED_BRIEF, slop_hits
+
 logger = logging.getLogger(__name__)
 
 # Try to import anthropic — graceful fallback if not installed
@@ -25,6 +27,10 @@ except ImportError:
 # Haiku: subject lines only (short, simple task)
 MODEL_CONTENT = "claude-sonnet-4-6"  # For email body, replies
 MODEL_SIMPLE = "claude-haiku-4-5-20251001"  # For subject lines
+# Leads found by AI lead research get a researched first email: Opus searches the
+# receiver on the web before writing (override with OUTREACH_RESEARCH_MODEL).
+MODEL_RESEARCHED = "claude-opus-5-5"
+RESEARCH_SEARCHES = 5
 
 SYSTEM_PROMPT = """You are a professional sales email writer for BMAsia (est. 2002), a leading commercial music solutions provider serving 2,100+ zones across Asia-Pacific.
 
@@ -42,7 +48,7 @@ BMAsia has 23+ years of expertise in commercial music solutions. Trusted by Acco
 - Best for: venues wanting popular/mainstream music, self-service control, Spotify integration, iOS support, API integrations
 
 ### Beat Breeze — Essential / Value Tier
-- 30,000+ royalty-free tracks curated for commercial use (chill-out, lounge, house, jazz, acoustic, world music)
+- Royalty-free catalogue with Epidemic Sound included in every plan, plus original music made for the brand
 - ALL licenses included — copyright AND public performance. Zero additional fees or paperwork
 - Fully managed by BMAsia's music design team. Offline-capable
 - Key features: custom AI music production (exclusive brand tracks), unlimited redesigns, scheduling, messaging, hardware diagnostics
@@ -55,7 +61,8 @@ Clients can use SYB for some zones and Beat Breeze for others. Common: SYB for b
 
 ## PRICING (what you CAN share)
 - SYB Essential: $380/zone/year (USD) — includes full managed service
-- Beat Breeze: $260–$290/zone/year (USD) — includes ALL licenses + managed service
+- Beat Breeze: $15/zone/month or $150/zone/year (USD) — includes ALL licenses (Epidemic Sound included, no extra charge) + managed service
+- Beat Breeze for several hundred zones: lower per-zone pricing exists, but never quote a number; the team prices it
 - Thai clients: quoted in THB
 - Pricing is per zone (one independent music stream/area). A venue may have multiple zones
 - Volume pricing available for larger deployments (escalate to team for specifics)
@@ -145,16 +152,22 @@ class AIEmailService:
             # Build context for the AI
             prompt = self._build_prompt(opportunity, contact, step, context or {})
 
-            response = self.client.messages.create(
-                model=MODEL_CONTENT,
-                max_tokens=1500,
-                system=SYSTEM_PROMPT,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ]
-            )
-
-            body_html = response.content[0].text.strip()
+            researched = getattr(opportunity, 'lead_source', '') == 'AI Research'
+            if researched:
+                system = f"{SYSTEM_PROMPT}\n{RESEARCHED_BRIEF}"
+                body_html = self._write_researched(system, prompt)
+            else:
+                system = f"{SYSTEM_PROMPT}\n{PROSPECT_BRIEF}"
+                response = self.client.messages.create(
+                    model=MODEL_CONTENT,
+                    max_tokens=1500,
+                    system=system,
+                    messages=[
+                        {"role": "user", "content": prompt}
+                    ]
+                )
+                body_html = response.content[0].text.strip()
+            body_html = self._remove_slop(system, body_html)
 
             # Clean up any markdown code blocks if accidentally included
             body_html = re.sub(r'^```html\s*', '', body_html)
@@ -172,6 +185,50 @@ class AIEmailService:
             logger.error(f"AI email generation failed for opportunity {opportunity.id}: {e}")
             return None
 
+    def _write_researched(self, system, prompt):
+        """Search the receiver on the web, then write; returns only the final email HTML."""
+        model = getattr(settings, 'OUTREACH_RESEARCH_MODEL', '') or MODEL_RESEARCHED
+        messages = [{"role": "user", "content": prompt + (
+            "\n\nFirst research this receiver and venue with web search. Then reply with ONLY the "
+            "final email HTML, no notes about your research.")}]
+        tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": RESEARCH_SEARCHES}]
+        for _ in range(4):
+            response = self.client.messages.create(
+                model=model, max_tokens=4000, system=system, tools=tools, messages=messages,
+            )
+            if response.stop_reason != "pause_turn":
+                break
+            messages = messages + [{"role": "assistant", "content": response.content}]
+        # Keep only the text written after the last search result.
+        texts = []
+        for block in response.content:
+            if getattr(block, "type", "") in ("server_tool_use", "web_search_tool_result"):
+                texts = []
+            elif getattr(block, "type", "") == "text":
+                texts.append(block.text)
+        return "".join(texts).strip()
+
+    def _remove_slop(self, system, body_html):
+        """One rewrite pass when the draft contains phrases that read as AI slop."""
+        hits = slop_hits(body_html)
+        if not hits or not body_html:
+            return body_html
+        try:
+            response = self.client.messages.create(
+                model=MODEL_CONTENT,
+                max_tokens=1500,
+                system=system,
+                messages=[{"role": "user", "content": (
+                    "Rewrite this email so it keeps every fact and the ask but drops the phrases that "
+                    f"read as AI slop (matched: {', '.join(hits)}). Follow the NO AI SLOP rules. "
+                    "Return ONLY the email HTML.\n\n" + body_html)}],
+            )
+            rewritten = response.content[0].text.strip()
+            return rewritten or body_html
+        except Exception as e:
+            logger.error(f"Slop rewrite failed: {e}")
+            return body_html
+
     def _generate_subject(self, opportunity, contact, step, context):
         """Generate email subject line using Claude"""
         try:
@@ -182,7 +239,7 @@ class AIEmailService:
             prompt = f"""Generate a short, compelling email subject line (max 60 characters) for this sales email:
 
 Company: {company_name}
-Contact: {contact.first_name} {contact.last_name}
+Contact: {contact.name}
 Industry: {opportunity.company.industry if opportunity.company and opportunity.company.industry else 'Business'}
 Step {step_num} of {total_steps} in the sequence.
 Sequence: {step.sequence.name}
@@ -213,7 +270,7 @@ Return ONLY the subject line text, nothing else. Do not include "Subject:" prefi
             f"Write a sales follow-up email for the following prospect:",
             f"",
             f"## Prospect Information",
-            f"- Contact Name: {contact.first_name} {contact.last_name}",
+            f"- Contact Name: {contact.name}",
             f"- Title: {contact.title or 'N/A'}",
             f"- Company: {company.name if company else 'N/A'}",
         ]
@@ -237,7 +294,7 @@ Return ONLY the subject line text, nothing else. Do not include "Subject:" prefi
         if hasattr(opportunity, 'service') and opportunity.service:
             parts.append(f"- Service/Product Interest: {opportunity.service}")
         if opportunity.notes:
-            parts.append(f"- Notes: {opportunity.notes[:500]}")
+            parts.append(f"- Notes: {opportunity.notes[:1500]}")
         if opportunity.pain_points:
             parts.append(f"- Pain Points: {opportunity.pain_points[:500]}")
         if opportunity.decision_criteria:
@@ -310,11 +367,11 @@ Body: {original_email.get('body', 'N/A')[:1000]}
 
 ## Context:
 - Company: {company.name if company else 'N/A'}
-- Contact: {contact.first_name} {contact.last_name}
+- Contact: {contact.name}
 - Opportunity Stage: {opportunity.stage}
 - Notes: {opportunity.notes[:500] if opportunity.notes else 'None'}
 
-Write a helpful, professional reply using your product knowledge. You may share standard pricing (SYB $380/zone/year, Beat Breeze $260-290/zone/year) and explain what's included. If asked for discounts, highlight included value and offer to connect with the team for tailored packages. Never commit to specific discounts or rates below standard."""
+Write a helpful, professional reply using your product knowledge. You may share standard pricing (SYB $380/zone/year, Beat Breeze $15/zone/month or $150/zone/year, Epidemic Sound included) and explain what's included. If asked for discounts, highlight included value and offer to connect with the team for tailored packages. Never commit to specific discounts or rates below standard."""
 
             response = self.client.messages.create(
                 model=MODEL_CONTENT,
