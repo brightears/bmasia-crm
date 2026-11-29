@@ -28,6 +28,24 @@ and nothing is emailed by the routine.
 - Dedupe: normalised venue name + city against leads from the last 180 days,
   and venues whose company already has an active opportunity are skipped.
 
+## Not contacting anyone twice
+
+Norbert also runs Beat Breeze mailouts from his own Gmail (norbert@bmasiamusic.com)
+through a separate Claude project. Those sends never reach the CRM, so:
+
+- `contact_overlap()` checks a lead's email and company domain (email domain and
+  website host, free-mail domains ignored) against CRM contacts, `EmailLog`
+  recipients and, for review/approval, company websites and emails.
+- A run skips leads whose email or domain was already emailed or is on a CRM
+  contact (counted in `duplicates_skipped`, listed by the command). A company
+  website match alone only warns, so a new property of a client chain is still shown.
+- The review page shows the warning live and a "Check Gmail Sent" link
+  (`in:sent to:(domains)`) for the Gmail campaign, which the CRM cannot see.
+- Approving a lead with an overlap records it but starts no sequence; the task
+  says to check the earlier emails first.
+- Gap: the Gmail campaign should log its sends to the CRM (or a suppression list)
+  for this to be automatic; until then the Gmail check is the reviewer's.
+
 ## Approving a lead
 
 `approve_lead()` creates (or reuses) the company, adds a contact only when the

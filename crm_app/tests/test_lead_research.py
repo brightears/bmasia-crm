@@ -258,3 +258,59 @@ def test_approve_reuses_an_existing_company_with_the_same_name():
     lead.refresh_from_db()
     assert lead.matched_company == existing
     assert Company.objects.count() == 1
+
+
+# --- not contacting anyone twice ------------------------------------------------------------
+
+def test_run_skips_leads_whose_people_were_already_emailed():
+    from crm_app.models import EmailLog
+    EmailLog.objects.create(company=Company.objects.create(name="Mail log owner"), email_type="sequence", from_email="norbert@example.com",
+                            to_email="gm@kopi.example.com", subject="Hello", body_html="", body_text="")
+    company = Company.objects.create(name="Lantern Group")
+    Contact.objects.create(company=company, name="Ann", email="ann@lantern.example.com")
+    leads = [
+        _lead_input(),
+        _lead_input(venue_name="Kopi Corner", contact_email="sales@kopi.example.com"),
+        _lead_input(venue_name="Lantern House", website="https://www.lantern.example.com/house"),
+    ]
+    run = svc.LeadResearchService(client=_client_recording(leads)).run(max_leads=10)
+
+    assert list(ResearchLead.objects.values_list("venue_name", flat=True)) == ["Riverside Grand Bangkok"]
+    assert run.duplicates_skipped == 2
+    assert {venue for venue, _ in run.overlaps} == {"Kopi Corner", "Lantern House"}
+
+
+def test_company_domain_alone_warns_but_does_not_drop_the_lead():
+    Company.objects.create(name="Riverside Hospitality", website="https://riverside.example.com")
+    svc.LeadResearchService(client=_client_recording([_lead_input()])).run()
+    lead = ResearchLead.objects.get()
+    data = _website(_person()).get("/api/v1/research-leads/").json()
+    row = (data["results"] if isinstance(data, dict) else data)[0]
+    assert row["id"] == str(lead.id)
+    assert "riverside.example.com" in row["contact_overlap"]
+    assert row["gmail_domains"] == ["riverside.example.com"]
+
+
+def test_free_mail_domains_are_not_treated_as_a_company():
+    company = Company.objects.create(name="Someone")
+    Contact.objects.create(company=company, name="Bob", email="bob@gmail.com")
+    assert svc.contact_overlap("owner@gmail.com", "") == ""
+
+
+@pytest.mark.django_db(transaction=True)
+def test_approve_after_outreach_elsewhere_starts_no_sequence():
+    from crm_app.models import EmailLog
+    user = _person()
+    sequence = ProspectSequence.objects.create(name="New lead", trigger_type="new_opportunity")
+    ProspectSequenceStep.objects.create(sequence=sequence, step_number=1, action_type="ai_email")
+    lead = _stored_lead(contact_email="sales@riverside.example.com")
+    EmailLog.objects.create(company=Company.objects.create(name="Mail log owner"), email_type="sequence", from_email="norbert@example.com",
+                            to_email="sales@riverside.example.com", subject="Hi", body_html="", body_text="")
+
+    response = _website(user).post(f"/api/v1/research-leads/{lead.id}/approve/", {}, format="json")
+
+    assert response.status_code == 200, response.content
+    assert response.json()["sequence_enrollment_requested"] is False
+    assert not ProspectEnrollment.objects.exists()
+    lead.refresh_from_db()
+    assert Task.objects.get(related_opportunity=lead.opportunity).title.startswith("Check earlier outreach")

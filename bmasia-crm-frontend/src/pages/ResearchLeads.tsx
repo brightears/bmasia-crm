@@ -51,6 +51,13 @@ function scoreColor(score: number): 'success' | 'warning' | 'default' {
   return 'default';
 }
 
+// Mail sent from a personal Gmail (e.g. other outreach campaigns) never reaches the CRM,
+// so the reviewer checks Sent there before approving.
+function gmailSentSearch(domains: string[]): string {
+  const query = `in:sent to:(${domains.join(' OR ')})`;
+  return `https://mail.google.com/mail/u/0/#search/${encodeURIComponent(query)}`;
+}
+
 function hostname(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -98,6 +105,8 @@ const ResearchLeads: React.FC = () => {
       setToast(
         result.sequence_enrollment_requested
           ? `${lead.venue_name} added. Its first outreach email will wait in AI email drafts for your approval.`
+          : lead.contact_overlap
+          ? `${lead.venue_name} added without a sequence, because it was already contacted.`
           : `${lead.venue_name} added with a task to find the decision maker (no public email was found).`
       );
       await load();
@@ -185,6 +194,11 @@ const ResearchLeads: React.FC = () => {
                   {' · '}
                   {lead.contact_email || 'no public email'}
                 </Typography>
+                {lead.contact_overlap && lead.status === 'new' && (
+                  <Alert severity="warning" sx={{ mt: 1 }}>
+                    Already known: {lead.contact_overlap}. Approving records it but starts no sequence.
+                  </Alert>
+                )}
                 {lead.matched_company_name && lead.status === 'new' && (
                   <Alert severity="info" sx={{ mt: 1 }}>
                     Matches existing company {lead.matched_company_name}; approving adds an opportunity there.
@@ -198,6 +212,11 @@ const ResearchLeads: React.FC = () => {
                   ))}
                   {lead.website && (
                     <Link href={lead.website} target="_blank" rel="noopener noreferrer" variant="body2">Website</Link>
+                  )}
+                  {lead.status === 'new' && lead.gmail_domains.length > 0 && (
+                    <Link href={gmailSentSearch(lead.gmail_domains)} target="_blank" rel="noopener noreferrer" variant="body2">
+                      Check Gmail Sent
+                    </Link>
                   )}
                 </Stack>
                 {lead.status === 'approved' && lead.opportunity && (

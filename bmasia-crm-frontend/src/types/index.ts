@@ -1882,6 +1882,8 @@ export interface ResearchLead {
   reviewed_by_name: string | null;
   reviewed_at: string | null;
   rejection_reason: string;
+  contact_overlap: string;
+  gmail_domains: string[];
   created_at: string;
   updated_at: string;
 }

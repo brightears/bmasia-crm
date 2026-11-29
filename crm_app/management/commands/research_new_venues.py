@@ -58,6 +58,8 @@ class Command(BaseCommand):
             f'{run.duplicates_skipped} already known, {run.web_searches} searches, '
             f'{run.input_tokens} input / {run.output_tokens} output tokens.'
         )
+        for venue, reason in getattr(run, 'overlaps', []):
+            self.stdout.write(f'  skipped {venue}: {reason}')
         for lead in run.dry_run_leads:
             self.stdout.write(
                 f'- [{lead.score}] {lead.venue_name} ({lead.segment}, {lead.city}, {lead.country}): '

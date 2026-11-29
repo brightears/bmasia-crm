@@ -18,6 +18,7 @@ from django.utils import timezone
 from crm_app.models import (
     Company,
     Contact,
+    EmailLog,
     LeadResearchRun,
     Opportunity,
     ResearchLead,
@@ -173,6 +174,60 @@ def find_matching_company(venue_name, brand_or_group=""):
     return None
 
 
+# Shared mailbox domains say nothing about which company an address belongs to.
+FREE_MAIL_DOMAINS = {
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.th", "hotmail.com", "outlook.com",
+    "live.com", "icloud.com", "me.com", "msn.com", "aol.com", "proton.me", "protonmail.com",
+}
+
+
+def _host(url):
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "") if url else ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def lead_domains(contact_email="", website=""):
+    """Company domains a lead can be recognised by (its email domain and website host)."""
+    domains = set()
+    if contact_email and "@" in contact_email:
+        domains.add(contact_email.rsplit("@", 1)[1].lower())
+    host = _host(website).lower()
+    if host:
+        domains.add(host)
+    return {d for d in domains if d and d not in FREE_MAIL_DOMAINS}
+
+
+def contact_overlap(contact_email="", website="", include_companies=True):
+    """Say why a lead was already reached through the CRM, or return '' if it was not.
+
+    Checks the lead's email and company domain against CRM contacts, company
+    websites and emails, and every email the CRM has logged (sequences,
+    campaigns, manual sends). Mail sent from someone's own Gmail outside the
+    CRM is not visible here; the review page links a Gmail Sent search for that.
+    include_companies=False limits it to people actually emailed or on file, so a
+    research run doesn't drop a new property just because its chain is a client.
+    """
+    from django.db.models import Q
+    email = (contact_email or "").strip().lower()
+    domains = lead_domains(email, website)
+    if email:
+        if Contact.objects.filter(email__iexact=email).exists():
+            return f"{email} is already a CRM contact"
+        if EmailLog.objects.filter(to_email__iexact=email).exists():
+            return f"the CRM has already emailed {email}"
+    for domain in sorted(domains):
+        at = f"@{domain}"
+        if Contact.objects.filter(email__iendswith=at).exists():
+            return f"the CRM already has a contact at {domain}"
+        if include_companies and Company.objects.filter(
+                Q(website__icontains=domain) | Q(email__iendswith=at)).exists():
+            return f"a CRM company already uses {domain}"
+        if EmailLog.objects.filter(to_email__iendswith=at).exists():
+            return f"the CRM has already emailed someone at {domain}"
+    return ""
+
+
 def _exclude_list(limit=150):
     """Names Claude should skip: recent proposals plus the newest companies in the CRM."""
     since = timezone.now() - timedelta(days=DEDUPE_WINDOW_DAYS)
@@ -275,6 +330,7 @@ class LeadResearchService:
         run.status = "completed"
         run.finished_at = timezone.now()
         run.dry_run_leads = saved if dry_run else []
+        run.overlaps = list(self.overlaps)
         if not dry_run:
             run.save()
         return run
@@ -284,6 +340,7 @@ class LeadResearchService:
         run.error_message = message
         run.finished_at = timezone.now()
         run.dry_run_leads = []
+        run.overlaps = []
         if not dry_run:
             run.save()
         return run
@@ -343,6 +400,7 @@ class LeadResearchService:
     def _store(self, run, proposed, dry_run):
         since = timezone.now() - timedelta(days=DEDUPE_WINDOW_DAYS)
         saved, dupes, seen = [], 0, set()
+        self.overlaps = []
         for raw in proposed:
             fields = _clean_lead(raw)
             if fields is None:
@@ -355,6 +413,12 @@ class LeadResearchService:
             company = find_matching_company(fields["venue_name"], fields["brand_or_group"])
             if company is not None and company.opportunities.filter(is_active=True).exists():
                 # Already being worked in the CRM.
+                dupes += 1
+                continue
+            overlap = contact_overlap(fields["contact_email"], fields["website"], include_companies=False)
+            if overlap:
+                # Someone at this company has already been contacted; don't propose it twice.
+                self.overlaps.append((fields["venue_name"], overlap))
                 dupes += 1
                 continue
             lead = ResearchLead(run=None if dry_run else run, dedupe_key=key, matched_company=company, **fields)
@@ -391,6 +455,9 @@ def approve_lead(lead, user, service_type=None, owner=None):
 
     product = service_type or lead.suggested_product
     owner = owner or user
+    # Checked before this approval adds its own contact. If someone there was already
+    # emailed, the lead is still recorded but no sequence starts, so nobody gets a second cold email.
+    overlap = contact_overlap(lead.contact_email, lead.website)
     company = lead.matched_company
     if company is None:
         company = Company.objects.create(
@@ -436,17 +503,22 @@ def approve_lead(lead, user, service_type=None, owner=None):
     )
 
     needs_contact = not lead.contact_email
+    if overlap:
+        title = f"Check earlier outreach to {company.name}"
+        note = (f"Already known: {overlap}. No sequence was started; check the earlier emails "
+                "(CRM and Gmail Sent) and who owns this account before reaching out.")
+    elif needs_contact:
+        title = f"Find the decision maker at {company.name}"
+        note = ("No published email was found, so no sequence was started. "
+                "Add a contact, then enroll them in a prospect sequence.")
+    else:
+        title, note = f"Follow up with {company.name}", ""
     Task.objects.create(
         company=company,
         assigned_to=owner,
         created_by=user,
-        title=(f"Find the decision maker at {company.name}" if needs_contact
-               else f"Follow up with {company.name}"),
-        description=(
-            f"AI research lead: {lead.signal}\nHook: {lead.personal_hook}\n"
-            + ("No published email was found, so no sequence was started. "
-               "Add a contact, then enroll them in a prospect sequence." if needs_contact else "")
-        ),
+        title=title,
+        description=f"AI research lead: {lead.signal}\nHook: {lead.personal_hook}\n{note}",
         priority="Medium",
         status="To Do",
         task_type="Follow-up",
@@ -462,7 +534,7 @@ def approve_lead(lead, user, service_type=None, owner=None):
     lead.save()
 
     enrolled = 0
-    if not needs_contact:
+    if not needs_contact and not overlap:
         from crm_app.services.prospect_enrollment_service import ProspectEnrollmentService
         transaction.on_commit(lambda: ProspectEnrollmentService.auto_enroll_new_opportunity(opportunity))
         enrolled = 1
