@@ -451,9 +451,9 @@ def test_an_account_holding_an_api_token_is_an_agent(company):
 
 
 def test_extra_agent_usernames_setting(settings, company):
-    helper = _user('scout', 'Admin', 'Scout', 'Helper')
+    helper = _user('pathfinder', 'Admin', 'Path', 'Helper')
     assert timeline.is_agent_account(helper) is False
-    settings.AGENT_INBOX_AGENT_USERNAMES = ['scout']
+    settings.AGENT_INBOX_AGENT_USERNAMES = ['pathfinder']
     assert timeline.is_agent_account(helper) is True
     assert timeline.actor_for_user(helper)['kind'] == 'agent'
 
