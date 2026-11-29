@@ -13,7 +13,8 @@ approves anything and never changes a CRM record except through `submit`.
 ## 1. Find leads (aim for 8-12 kept, quality over count)
 
 Use the qualification rules and Beat Breeze guidance in `SYSTEM_PROMPT` of
-`crm_app/services/lead_research_service.py` (BMAsia CRM repo, latest main):
+`crm_app/services/lead_research_service.py` (BMAsia CRM repo at `/Users/benorbe/BMAsia CRM`;
+read with `git show`, from main if present, else the PR branch; never check out a branch):
 - Hotels/resorts 50+ rooms, 3-star+, opening or reopening within 12 months or in the
   last 6 months, rebrands, major renovations.
 - Fashion/lifestyle retail: market entries, flagships, chains adding 5+ stores.
@@ -26,7 +27,10 @@ Use the qualification rules and Beat Breeze guidance in `SYSTEM_PROMPT` of
 
 ## 2. Never contact anyone twice (drop the lead on any hit, and list why)
 
-1. `~/Projects/Beat Breeze Growth/outreach/ledger.csv` (domain, email or company).
+1. `~/Projects/Beat Breeze Growth/outreach/ledger.csv` (domain, email or company). The Growth
+   guard hook only runs inside the Growth folder, so call its script directly:
+   `outreach_guard.py checked <domain>` and `list <domain>` before each draft (drop on a draft or
+   send in the last 90 days).
 2. `~/Projects/Beat Breeze Growth/lists/*.csv` and `briefs/`.
 3. `~/Projects/BMAsia Sales/data/outreach-audit/contacted-domains.txt`,
    `data/state/SEND-LOG.jsonl`, `data/state/TARGET-UNIVERSE.md`.
@@ -47,17 +51,19 @@ Follow `~/.claude/skills/no-ai-slop/SKILL.md` and `references/bmasia.md`, and
   with Norbert's confirmation).
 - Recipient's language and register where it isn't English (Thai for Thai SMEs).
 - Short closing with "Norbert". No signature block: Gmail adds his own.
+- No links in email bodies (Growth desk rule, 6 Nov 2026).
 
 ## 4. Save, never send
 
 - Create one Gmail draft per lead that has a published email, in norbert@bmasiamusic.com
   (HTML, `include_signature: true`). Never call send.
 - Record each draft in `~/Projects/Beat Breeze Growth/outreach/ledger.csv` the way the Growth
-  desk's outreach guard expects (kind `draft`), so the Growth desk never pitches it again.
+  desk's outreach guard expects (kind `draft`, via `outreach_guard.py register-draft <id> <email>`),
+  so the Growth desk never pitches it again.
 - When a CRM agent token is configured, also `POST /api/v1/research-leads/submit/` with the
   leads plus `email_subject` / `email_body_html`, so they appear on the CRM review page.
 - Write a short report (kept leads with score and verdict, dropped leads with the reason,
-  drafts created) to `~/Projects/BMAsia CRM/lead-research/reports/<date>.md`.
+  drafts created) to `/Users/benorbe/BMAsia CRM/lead-research/reports/<date>.md`.
 
 If the Mac was asleep at 08:00, run at the next opportunity the same day. If Gmail or a
 data file is unreachable, stop and write that in the report instead of drafting.
