@@ -61,7 +61,8 @@ Clients can use SYB for some zones and Beat Breeze for others. Common: SYB for b
 
 ## PRICING (what you CAN share)
 - SYB Essential: $380/zone/year (USD) — includes full managed service
-- Beat Breeze: $260–$290/zone/year (USD) — includes ALL licenses + managed service
+- Beat Breeze: $15/zone/month or $150/zone/year (USD) — includes ALL licenses (Epidemic Sound included, no extra charge) + managed service
+- Beat Breeze for several hundred zones: lower per-zone pricing exists, but never quote a number; the team prices it
 - Thai clients: quoted in THB
 - Pricing is per zone (one independent music stream/area). A venue may have multiple zones
 - Volume pricing available for larger deployments (escalate to team for specifics)
@@ -370,7 +371,7 @@ Body: {original_email.get('body', 'N/A')[:1000]}
 - Opportunity Stage: {opportunity.stage}
 - Notes: {opportunity.notes[:500] if opportunity.notes else 'None'}
 
-Write a helpful, professional reply using your product knowledge. You may share standard pricing (SYB $380/zone/year, Beat Breeze $260-290/zone/year) and explain what's included. If asked for discounts, highlight included value and offer to connect with the team for tailored packages. Never commit to specific discounts or rates below standard."""
+Write a helpful, professional reply using your product knowledge. You may share standard pricing (SYB $380/zone/year, Beat Breeze $15/zone/month or $150/zone/year, Epidemic Sound included) and explain what's included. If asked for discounts, highlight included value and offer to connect with the team for tailored packages. Never commit to specific discounts or rates below standard."""
 
             response = self.client.messages.create(
                 model=MODEL_CONTENT,

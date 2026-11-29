@@ -590,7 +590,7 @@ def approve_lead(lead, user, service_type=None, owner=None, email_subject=None, 
             is_primary=not Contact.objects.filter(company=company, is_primary=True).exists(),
         )
 
-    price = 290 if product == "beatbreeze" else 400
+    price = 150 if product == "beatbreeze" else 400  # Beat Breeze retail $150/zone/year
     zones = lead.estimated_zones or 1
     sources = "\n".join(lead.source_urls)
     opportunity = Opportunity.objects.create(

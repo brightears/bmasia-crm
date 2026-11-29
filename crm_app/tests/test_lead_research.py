@@ -189,7 +189,7 @@ def test_approve_without_email_creates_company_opportunity_and_task_but_no_enrol
     assert not Contact.objects.filter(company=company).exists()
     opp = lead.opportunity
     assert opp.lead_source == "AI Research" and opp.service_type == "beatbreeze"
-    assert opp.expected_value == 290 * 6
+    assert opp.expected_value == 150 * 6
     assert Task.objects.get(related_opportunity=opp).title.startswith("Find the decision maker")
     assert not ProspectEnrollment.objects.exists()
 

@@ -71,7 +71,7 @@ Prospect emails (`ai_service.generate_prospect_email`) follow
 
 `approve_lead()` creates (or reuses) the company, adds a contact only when the
 lead has a published email, creates an opportunity (`stage=Contacted`,
-`lead_source='AI Research'`, value = zones x 290 or 400), a follow-up task, and
+`lead_source='AI Research'`, value = zones x 150 (Beat Breeze $150/zone/yr) or 400), a follow-up task, and
 then calls `ProspectEnrollmentService.auto_enroll_new_opportunity` after commit.
 Without an email the task asks staff to find the decision maker and no sequence
 starts. Approve/reject need a person on the website (`WritesOnWebsite`); agents

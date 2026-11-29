@@ -37,9 +37,16 @@ Early access (sell as a pilot or launch partner slot, never promise a date):
   wellness, lobbies and healthcare.
 - Room sound and volume sensor: a small room microphone that reads how loud the room is
   and lets the music respond, so the lobby is never too loud at breakfast or too quiet at
-  the bar at 9 pm.
+  the bar at 9 pm. Offer the sensor as a pilot ONLY to prospects with potential for several
+  hundred zones (Norbert can hand-carry it to Asian hubs such as Kuala Lumpur, Hong Kong or
+  Singapore). For a venue with one or two zones it is something they buy, so don't offer it
+  as a free pilot.
 - Healthcare and wellbeing programmes: timed calming programmes for clinic waiting rooms,
   hospitals and spa treatments.
+
+Pricing (Norbert, 29 Nov 2026): Beat Breeze retail is USD 15 per zone per month or USD 150 per
+zone per year, Epidemic Sound included at no extra charge. Lower pricing exists only for clients
+with several hundred zones; never quote a discount or a number below retail in an email.
 
 Standard features every supplier offers (scheduling, playlists, dayparting, a dashboard,
 multi-zone control, explicit filters, app control, support hours) are never the main pitch.
