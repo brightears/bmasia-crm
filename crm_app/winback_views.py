@@ -34,7 +34,8 @@ class WinBackCandidateSerializer(serializers.ModelSerializer):
             'id', 'company', 'company_name', 'company_industry', 'company_country',
             'contact', 'contact_name', 'contact_email', 'churned_contract', 'contract_number',
             'product', 'product_display', 'churned_on', 'churn_signal', 'zones', 'annual_value', 'currency',
-            'status', 'status_display', 'offer', 'draft_subject', 'draft_body_html', 'personalisation_notes',
+            'status', 'status_display', 'research_brief', 'research_sources', 'researched_at',
+            'offer', 'pitch_angle', 'quality_flags', 'draft_subject', 'draft_body_html', 'personalisation_notes',
             'drafted_at', 'ai_model', 'final_subject', 'final_body_html', 'reviewer', 'reviewer_name',
             'reviewed_at', 'sent_at', 'send_error', 'feedback_text', 'feedback_source', 'feedback_received_at',
             'churn_reason', 'churn_reason_display', 'churn_reason_detail', 'sentiment', 'win_back_likelihood',
@@ -119,14 +120,25 @@ class WinBackCandidateViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
 
     @action(detail=True, methods=['post'])
     def draft(self, request, pk=None):
-        """Ask Claude for a personalised draft. Waits for review; sends nothing."""
+        """Research the customer, draft with Claude, edit with the no-ai-slop skill. Sends nothing."""
         candidate = self.get_object()
         try:
             winback_service.draft_email(
                 candidate,
                 offer=request.data.get('offer') or None,
                 instructions=request.data.get('instructions') or '',
+                refresh_research=str(request.data.get('refresh_research', '')).lower() in ('1', 'true', 'yes'),
             )
+        except WinBackError as exc:
+            return _error(exc)
+        return Response(WinBackCandidateSerializer(candidate).data)
+
+    @action(detail=True, methods=['post'])
+    def research(self, request, pk=None):
+        """Research the customer again (web search plus CRM history). Sends nothing."""
+        candidate = self.get_object()
+        try:
+            winback_service.research_customer(candidate)
         except WinBackError as exc:
             return _error(exc)
         return Response(WinBackCandidateSerializer(candidate).data)

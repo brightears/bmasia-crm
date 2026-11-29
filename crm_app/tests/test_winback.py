@@ -1,6 +1,7 @@
 """Win-back agent: churn detection, human-only sending, feedback and insights.
 
-Claude is never called: ``winback_service._ask_claude`` is patched in every test that drafts.
+Claude is never called: ``winback_service._ask_claude`` is patched in every test that
+drafts, and the web-search research call is patched for the whole module.
 """
 from datetime import date, timedelta
 from decimal import Decimal
@@ -49,7 +50,35 @@ def make_churned(name='Sunset Spa', **kw):
 
 DRAFT = {'subject': 'We miss you at Sunset Spa',
          'body_html': '<p>Dear Ann,</p><script>alert(1)</script><p onclick="x()">Hello</p><a href="x">link</a>',
-         'personalisation_notes': 'Used 2 zones and spa industry.'}
+         'personalisation_notes': 'Used 2 zones and spa industry.',
+         'pain_points': ['Promotions change weekly'], 'pitch_angle': 'AI Radio for their weekly promos.'}
+
+REAL_RESEARCH = winback_service._ask_claude_research
+RESEARCH = ('Current status: open, new branch in Phuket (source).', [{'title': 'News', 'url': 'https://n.example/a'}],
+            'claude-opus-5-5')
+
+
+@pytest.fixture(autouse=True)
+def no_web_research():
+    with mock.patch.object(winback_service, '_ask_claude_research', return_value=RESEARCH) as research:
+        yield research
+
+
+def fake_claude(draft=DRAFT, polished=None):
+    """Stand-in for _ask_claude: answers the draft call and the anti-slop edit call."""
+    calls = []
+
+    def answer(system, prompt, schema, **kwargs):
+        calls.append((system, prompt, schema))
+        if schema is winback_service._POLISH_SCHEMA:
+            if polished is not None:
+                return polished(len(calls)), 'claude-opus-5-5'
+            body = prompt.split('<email>\n', 1)[1].rsplit('\n</email>', 1)[0]
+            return {'subject': draft['subject'], 'body_html': body, 'what_changed': 'Cut filler.'}, 'claude-opus-5-5'
+        return draft, 'claude-opus-5-5'
+
+    answer.calls = calls
+    return answer
 
 
 # ------------------------------------------------------------------ detection
@@ -112,19 +141,123 @@ def test_unsubscribed_contact_is_not_picked():
 
 # --------------------------------------------------------------------- drafting
 
-@mock.patch.object(winback_service, '_ask_claude', return_value=(DRAFT, 'claude-opus-5-5'))
-def test_draft_waits_for_review_and_sends_nothing(ask):
+def test_draft_waits_for_review_and_sends_nothing(no_web_research):
     make_churned()
     candidate = winback_service.scan(today=TODAY)['created'][0]
-    winback_service.draft_email(candidate)
+    ask = fake_claude()
+    with mock.patch.object(winback_service, '_ask_claude', side_effect=ask):
+        winback_service.draft_email(candidate)
     candidate.refresh_from_db()
     assert candidate.status == 'pending_review'
     assert candidate.offer == winback_service.default_offer()
     assert '<script' not in candidate.draft_body_html and 'onclick' not in candidate.draft_body_html
     assert '<a' not in candidate.draft_body_html
     assert EmailLog.objects.count() == 0
-    prompt = ask.call_args.args[1]
-    assert 'Sunset Spa' in prompt and '2 months free' in prompt
+    assert no_web_research.call_count == 1
+    assert candidate.research_brief.startswith('Current status')
+    assert candidate.research_sources[0]['url'] == 'https://n.example/a'
+    assert 'AI Radio' in candidate.pitch_angle and 'Promotions change weekly' in candidate.pitch_angle
+    (draft_system, draft_prompt, _), (polish_system, polish_prompt, _) = ask.calls
+    assert 'Sunset Spa' in draft_prompt and '2 months free' in draft_prompt
+    assert 'new branch in Phuket' in draft_prompt  # the research reaches the writer
+    assert 'AI Radio' in draft_system and 'Volume sensor' in draft_system  # the playbook
+    assert 'Never make them the pitch' in draft_system
+    assert 'No AI slop' in polish_system and 'No AI slop eval' in polish_system  # the skill and its eval
+    assert 'Dear Ann' in polish_prompt
+    assert 'Anti-slop edit: Cut filler.' in candidate.personalisation_notes
+
+
+def test_fresh_research_is_reused_and_can_be_refreshed(no_web_research):
+    make_churned()
+    candidate = winback_service.scan(today=TODAY)['created'][0]
+    with mock.patch.object(winback_service, '_ask_claude', side_effect=fake_claude()):
+        winback_service.draft_email(candidate)
+        winback_service.draft_email(candidate)
+        assert no_web_research.call_count == 1
+        winback_service.draft_email(candidate, refresh_research=True)
+    assert no_web_research.call_count == 2
+
+
+def test_failed_research_does_not_block_the_draft(no_web_research):
+    no_web_research.side_effect = WinBackError('search down')
+    make_churned()
+    candidate = winback_service.scan(today=TODAY)['created'][0]
+    ask = fake_claude()
+    with mock.patch.object(winback_service, '_ask_claude', side_effect=ask):
+        winback_service.draft_email(candidate)
+    assert candidate.status == 'pending_review'
+    assert 'No research available' in ask.calls[0][1]
+
+
+def test_slop_left_after_the_edit_gets_a_second_pass_then_is_flagged():
+    make_churned()
+    candidate = winback_service.scan(today=TODAY)['created'][0]
+    sloppy = {**DRAFT, 'body_html': '<p>Dear Ann,</p><p>We would love to elevate your guest journey \u2014 truly.</p>'}
+
+    def polished(n):
+        # first edit leaves the slop, second fixes the dash but keeps "elevate"
+        if n == 2:
+            return {'subject': 'Sunset Spa', 'body_html': sloppy['body_html'], 'what_changed': 'x'}
+        return {'subject': 'Sunset Spa', 'body_html': '<p>Dear Ann,</p><p>We would love to elevate it.</p>',
+                'what_changed': 'y'}
+
+    ask = fake_claude(draft=sloppy, polished=polished)
+    with mock.patch.object(winback_service, '_ask_claude', side_effect=ask):
+        winback_service.draft_email(candidate)
+    assert len(ask.calls) == 3
+    assert 'em dash' in ask.calls[2][1] and 'elevate' in ask.calls[2][1]
+    assert candidate.quality_flags == ['slop word "elevate"']
+
+
+def test_slop_lint():
+    assert winback_service.slop_lint('Hi', '<p>Thanks, Ann. Can we talk on Tuesday?</p>') == []
+    flags = winback_service.slop_lint(
+        'Unlock more', "<p>I hope this email finds you well. It's not just music but a journey \u2014 wow!!</p>")
+    assert 'slop word "unlock"' in flags and 'em dash' in flags
+    assert 'slop phrase "i hope this email finds you"' in flags
+    assert any(f.startswith('binary contrast') for f in flags)
+    assert 'more than one exclamation mark' in flags
+
+
+def test_research_collects_sources_and_resumes_paused_turns(settings):
+    settings.ANTHROPIC_API_KEY = 'test'
+    paused = mock.Mock(stop_reason='pause_turn', content=[mock.Mock(type='server_tool_use')])
+    done = mock.Mock(stop_reason='end_turn', model='claude-opus-5-5', content=[
+        mock.Mock(type='web_search_tool_result', content=[mock.Mock(url='https://a.example', title='A')]),
+        mock.Mock(type='text', text='Current status: open.', citations=[mock.Mock(url='https://b.example', title='B')]),
+        mock.Mock(type='web_search_tool_result', content=mock.Mock(error_code='max_uses_exceeded')),
+    ])
+    client = mock.Mock()
+    client.beta.messages.create.side_effect = [paused, done]
+    with mock.patch.object(winback_service, '_client', return_value=client):
+        text, sources, model = REAL_RESEARCH(winback_service._RESEARCH_SYSTEM, 'Research X')
+    assert text == 'Current status: open.'
+    assert [s['url'] for s in sources] == ['https://a.example', 'https://b.example']
+    second = client.beta.messages.create.call_args_list[1].kwargs
+    assert second['messages'][1] == {'role': 'assistant', 'content': paused.content}
+    assert second['tools'][0]['type'] == 'web_search_20260209'
+
+
+def test_context_includes_history_but_not_private_text():
+    from crm_app.models import Opportunity, Ticket
+    company, contact, _ = make_churned()
+    Ticket.objects.create(company=company, subject='Lobby player offline again', description='SECRET wifi password',
+                          category='technical', priority='high', status='closed')
+    Opportunity.objects.create(company=company, name='Renewal 2026', stage='Lost', competitors='Spotify Business',
+                               pain_points='Weekly promotions need new announcements', notes='PRIVATE deal note')
+    candidate = winback_service.scan(today=TODAY)['created'][0]
+    context = str(winback_service.build_context(candidate))
+    assert 'Lobby player offline again' in context and 'Weekly promotions' in context and 'Spotify' in context
+    assert 'SECRET' not in context and 'PRIVATE' not in context
+
+
+def test_research_endpoint_stores_brief(no_web_research):
+    make_churned()
+    candidate = winback_service.scan(today=TODAY)['created'][0]
+    response = api_for(UserFactory(role='Sales')).post(f'/api/v1/winback-candidates/{candidate.pk}/research/')
+    assert response.status_code == 200, response.content
+    assert response.data['research_brief'].startswith('Current status')
+    assert EmailLog.objects.count() == 0
 
 
 def test_context_leaves_out_notes():
@@ -150,7 +283,7 @@ def api_for(user, token=False):
 def pending():
     make_churned()
     candidate = winback_service.scan(today=TODAY)['created'][0]
-    with mock.patch.object(winback_service, '_ask_claude', return_value=(DRAFT, 'claude-opus-5-5')):
+    with mock.patch.object(winback_service, '_ask_claude', side_effect=fake_claude()):
         winback_service.draft_email(candidate)
     return candidate
 

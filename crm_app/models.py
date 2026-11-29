@@ -5918,8 +5918,15 @@ class WinBackCandidate(TimestampedModel):
 
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='identified', db_index=True)
 
+    # Research on the customer before drafting (web search plus CRM history)
+    research_brief = models.TextField(blank=True, help_text="Claude's research on the customer, written before drafting")
+    research_sources = models.JSONField(default=list, blank=True, help_text='Web pages the research used: [{title, url}]')
+    researched_at = models.DateTimeField(null=True, blank=True)
+
     # Claude's draft and the reviewer's version
     offer = models.CharField(max_length=500, blank=True, help_text='Offer the draft was asked to make')
+    pitch_angle = models.TextField(blank=True, help_text='Which pain points and differentiators the draft leads with, and why')
+    quality_flags = models.JSONField(default=list, blank=True, help_text='Writing problems still found after the anti-slop edit')
     draft_subject = models.CharField(max_length=500, blank=True)
     draft_body_html = models.TextField(blank=True)
     personalisation_notes = models.TextField(blank=True, help_text="Claude's note on what it personalised and why")

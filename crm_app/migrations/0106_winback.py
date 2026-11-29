@@ -120,6 +120,22 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
+                    "research_brief",
+                    models.TextField(
+                        blank=True,
+                        help_text="Claude's research on the customer, written before drafting",
+                    ),
+                ),
+                (
+                    "research_sources",
+                    models.JSONField(
+                        blank=True,
+                        default=list,
+                        help_text="Web pages the research used: [{title, url}]",
+                    ),
+                ),
+                ("researched_at", models.DateTimeField(blank=True, null=True)),
+                (
                     "offer",
                     models.CharField(
                         blank=True,
@@ -134,6 +150,21 @@ class Migration(migrations.Migration):
                     models.TextField(
                         blank=True,
                         help_text="Claude's note on what it personalised and why",
+                    ),
+                ),
+                (
+                    "pitch_angle",
+                    models.TextField(
+                        blank=True,
+                        help_text="Which pain points and differentiators the draft leads with, and why",
+                    ),
+                ),
+                (
+                    "quality_flags",
+                    models.JSONField(
+                        blank=True,
+                        default=list,
+                        help_text="Writing problems still found after the anti-slop edit",
                     ),
                 ),
                 ("drafted_at", models.DateTimeField(blank=True, null=True)),

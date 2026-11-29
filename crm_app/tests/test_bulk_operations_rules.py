@@ -735,6 +735,7 @@ ACTION_RULES = {
     # Win-back: scan creates candidates; approve sends one email and needs a person on the website.
     ('winback-candidates', 'scan'): 'rule: creates candidates, sends nothing',
     ('winback-candidates', 'draft'): 'rule: one candidate, sends nothing',
+    ('winback-candidates', 'research'): 'rule: one candidate, sends nothing',
     ('winback-candidates', 'approve'): 'rule: one candidate, person on the website',
     ('winback-candidates', 'skip'): 'rule: one candidate',
     ('winback-candidates', 'feedback'): 'rule: one candidate',

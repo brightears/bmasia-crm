@@ -1902,7 +1902,12 @@ export interface WinBackCandidate {
   currency: string;
   status: WinBackStatus;
   status_display: string;
+  research_brief: string;
+  research_sources: { title: string; url: string }[];
+  researched_at: string | null;
   offer: string;
+  pitch_angle: string;
+  quality_flags: string[];
   draft_subject: string;
   draft_body_html: string;
   personalisation_notes: string;

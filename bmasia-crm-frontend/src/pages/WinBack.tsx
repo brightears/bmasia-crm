@@ -4,12 +4,15 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
+  Link,
   MenuItem,
   Paper,
   Snackbar,
@@ -81,6 +84,7 @@ const WinBack: React.FC = () => {
   const [draftFor, setDraftFor] = useState<WinBackCandidate | null>(null);
   const [offer, setOffer] = useState('');
   const [instructions, setInstructions] = useState('');
+  const [freshResearch, setFreshResearch] = useState(false);
 
   const [reviewFor, setReviewFor] = useState<WinBackCandidate | null>(null);
   const [subject, setSubject] = useState('');
@@ -145,13 +149,16 @@ const WinBack: React.FC = () => {
     setDraftFor(c);
     setOffer(c.offer || summary?.default_offer || '');
     setInstructions('');
+    setFreshResearch(false);
   };
 
   const doDraft = async () => {
     if (!draftFor) return;
     setBusy(true);
     try {
-      const updated = await ApiService.draftWinBack(draftFor.id, { offer, instructions });
+      const updated = await ApiService.draftWinBack(draftFor.id, {
+        offer, instructions, refresh_research: freshResearch,
+      });
       setDraftFor(null);
       openReview(updated);
       await load();
@@ -363,6 +370,17 @@ const WinBack: React.FC = () => {
           <TextField label="Anything else Claude should know (optional)" value={instructions}
             onChange={(e) => setInstructions(e.target.value)} fullWidth multiline minRows={2} margin="normal"
             placeholder="e.g. They renovated in June; the GM changed." />
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+            Claude first researches the customer on the web and in the CRM, writes to their likely pain points
+            with the differentiators that fit, then edits the email with the no-ai-slop skill. This takes up
+            to two minutes. Nothing is sent.
+          </Typography>
+          {draftFor?.researched_at && (
+            <FormControlLabel
+              control={<Checkbox checked={freshResearch} onChange={(e) => setFreshResearch(e.target.checked)} />}
+              label={`Research again (last researched ${new Date(draftFor.researched_at).toLocaleDateString()})`}
+            />
+          )}
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDraftFor(null)} disabled={busy}>Cancel</Button>
@@ -380,8 +398,36 @@ const WinBack: React.FC = () => {
           <Typography variant="body2" sx={{ mb: 1 }}>
             To <strong>{reviewFor?.contact_name}</strong> &lt;{reviewFor?.contact_email}&gt; at {reviewFor?.company_name}
           </Typography>
+          {!!reviewFor?.quality_flags?.length && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              Still reads a bit like AI: {reviewFor.quality_flags.join(', ')}. Fix these before sending.
+            </Alert>
+          )}
+          {reviewFor?.pitch_angle && (
+            <Alert severity="info" icon={false} sx={{ mb: 1, whiteSpace: 'pre-line' }}>
+              <strong>Angle:</strong> {reviewFor.pitch_angle}
+            </Alert>
+          )}
           {reviewFor?.personalisation_notes && (
-            <Alert severity="info" sx={{ mb: 2 }}>{reviewFor.personalisation_notes}</Alert>
+            <Alert severity="info" sx={{ mb: 1, whiteSpace: 'pre-line' }}>{reviewFor.personalisation_notes}</Alert>
+          )}
+          {reviewFor?.research_brief && (
+            <Box component="details" sx={{ mb: 2 }}>
+              <Typography component="summary" variant="body2" sx={{ cursor: 'pointer', fontWeight: 500 }}>
+                Research on {reviewFor.company_name}
+                {reviewFor.researched_at ? ` (${new Date(reviewFor.researched_at).toLocaleDateString()})` : ''}
+              </Typography>
+              <Typography variant="body2" sx={{ whiteSpace: 'pre-line', mt: 1 }}>{reviewFor.research_brief}</Typography>
+              {reviewFor.research_sources?.length > 0 && (
+                <Stack spacing={0.5} sx={{ mt: 1 }}>
+                  {reviewFor.research_sources.map((src) => (
+                    <Link key={src.url} href={src.url} target="_blank" rel="noopener noreferrer" variant="caption">
+                      {src.title}
+                    </Link>
+                  ))}
+                </Stack>
+              )}
+            </Box>
           )}
           {reviewFor?.send_error && <Alert severity="error" sx={{ mb: 2 }}>{reviewFor.send_error}</Alert>}
           <TextField label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} fullWidth

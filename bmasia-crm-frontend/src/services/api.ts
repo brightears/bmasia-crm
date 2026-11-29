@@ -1818,8 +1818,17 @@ class ApiService {
     return response.data;
   }
 
-  async draftWinBack(id: string, data: { offer?: string; instructions?: string }): Promise<WinBackCandidate> {
-    const response = await authApi.post(`/winback-candidates/${id}/draft/`, data);
+  async draftWinBack(
+    id: string,
+    data: { offer?: string; instructions?: string; refresh_research?: boolean },
+  ): Promise<WinBackCandidate> {
+    // Research, draft and the anti-slop edit are three Claude calls; allow them time.
+    const response = await authApi.post(`/winback-candidates/${id}/draft/`, data, { timeout: 240000 });
+    return response.data;
+  }
+
+  async researchWinBack(id: string): Promise<WinBackCandidate> {
+    const response = await authApi.post(`/winback-candidates/${id}/research/`, {}, { timeout: 180000 });
     return response.data;
   }
 
