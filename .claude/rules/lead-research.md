@@ -60,9 +60,10 @@ Prospect emails (`ai_service.generate_prospect_email`) follow
 - Leads with `lead_source='AI Research'` are researched first: Opus 5.5 with up to 5
   web searches on the receiver, then only the final email is kept.
 - Every prospect email leads with what only BMAsia offers (fully licensed library with
-  Epidemic Sound included, brand music, AI Radio, Music Director; early access: live
-  sensor-driven soundscapes, room volume sensor, healthcare programmes), chosen for the
-  receiver. The list is examples, not a menu. Standard features (scheduling etc.) may
+  Epidemic Sound included, brand music, AI Radio, Mia the Music Agent, sensor-driven
+  soundscapes, healthcare programmes; all sold as available, the volume sensor pilot only for
+  prospects with several hundred zones), chosen for the receiver. Floor price USD 8/zone/month,
+  USD 7 only at 1,000+ zones, lower only with Norbert's confirmation. The list is examples, not a menu. Standard features (scheduling etc.) may
   support, never lead.
 - The no-ai-slop rules (Norbert's `~/.claude/skills/no-ai-slop`) are in the brief, and a
   draft matching `SLOP_PATTERNS` gets one rewrite pass. Drafts still wait in AI Email Drafts.

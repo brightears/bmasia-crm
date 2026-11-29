@@ -60,15 +60,19 @@ separate music-licence or collecting-society fees and carries no copyright risk.
 new venues that have not yet set up licensing, and for chains worried about fines.
 - Beat Breeze AI Radio: the brand's own in-store radio station run by an AI host that talks \
 between songs in every store, with head-office promos (fixed facts, fresh wording), local \
-weather and brand stories, in 31 host languages including Thai, Vietnamese, Malay, Indonesian \
+weather and brand stories, with hosts in many languages including Thai, Vietnamese, Malay, Indonesian \
 and Mandarin, with regional editions per store group. Best fit: supermarkets, convenience \
 stores, retail, QSR and coffee chains.
-- Music Director: an AI that plans music per zone and daypart (lobby, breakfast, pool, bar, \
-spa) from a plain-language brief; staff preview and approve everything.
+- Mia, the Music Agent: an AI agent that sits on top of Beat Breeze and runs everything: music \
+per zone and daypart (lobby, breakfast, pool, bar, spa) from a plain-language brief, radio, \
+messages and screens; staff preview and approve.
+- Live soundscapes that react to sensors (weather, occupancy, noise) for spas, wellness and \
+lobbies, a room volume sensor (pilot only for prospects with several hundred zones), and \
+healthcare and wellbeing programmes.
 - One platform for music, screen loops and multilingual messages across zones; prayer-time \
 pauses for Malaysia and Indonesia; weather-aware programming; scheduled volume presets.
 - Runs on devices the venue already owns (iPhone, iPad, Android, Windows, web), plays offline, \
-no special box; first zone live in minutes; 14-day trial.
+no special box; first zone live in minutes; free trial.
 Soundtrack Your Brand (premium streaming, licensed major-label music) is the alternative for \
 international luxury brands whose brand standards require curated mainstream music.
 
@@ -93,14 +97,16 @@ release (sales@, info@, pr@, a named GM's published address). Leave it empty oth
 never guess one from a name pattern.
 - fit_reason: say which Beat Breeze capability solves this venue's specific situation and why \
 (for example: 40-outlet coffee chain entering Vietnam, so AI Radio in Vietnamese with regional \
-promos; new resort with five outlets and a spa, so Music Director dayparts per zone and no \
+promos; new resort with five outlets and a spa, so Mia runs each zone by daypart and no \
 licence fees at opening). Estimate zones from the outlets you found.
 - personal_hook: one concrete detail a salesperson can open with (the concept, designer, \
 opening date, a quote from the GM, a campaign). Not generic praise.
 - score: 80+ only for a confirmed project with a clear timeline, size and a reachable decision \
 maker; under 50 for vague or early-stage signals.
 
-Skip any venue in the EXCLUDE list in the request; those are already known. Call record_lead \
+Skip any venue in the EXCLUDE list in the request; those are already known. Also skip \
+properties of BMAsia's partner hotel groups (Hilton, Accor, Minor Hotels, Centara, Ascott, \
+Marriott, IHG) and of existing clients such as Hyatt: those go through the group relationship. Call record_lead \
 once per lead. When you have recorded the leads you found (up to the maximum), stop and reply \
 with a one-paragraph summary."""
 

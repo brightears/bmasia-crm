@@ -8,8 +8,8 @@ now), never with features every supplier has, and no AI slop.
 
 import re
 
-# Status words matter: "available" items can be promised; "early access" items
-# are sold as a pilot or launch slot, never with a ship date.
+# Norbert, 29 Nov 2026: every differentiator below is sold as available. The only
+# condition is commercial: the volume sensor pilot is for prospects with several hundred zones.
 DIFFERENTIATORS = """## LEAD WITH WHAT ONLY BMASIA OFFERS (Beat Breeze)
 These are examples, not a fixed menu. Pick the one or two that solve THIS receiver's
 problem, as their research or our history with them suggests, and elaborate on them:
@@ -26,12 +26,12 @@ Available now:
   venue's promos ("happy hour on the rooftop 5 to 7") from simple cards, greet a guest's
   birthday by name, and staff can make the host announce something within seconds from
   Telegram. A chain can share one station with local weather and time per outlet.
-- Music Director: an AI that manages the music for busy operators and suggests changes
-  ("rainy afternoon, push the spa?"), so nobody on site has to think about playlists.
+- Mia, the Music Agent: an AI agent that sits on top of Beat Breeze and runs everything for
+  busy operators (music per space and time of day, radio, messages, screens) and suggests
+  changes ("rainy afternoon, push the spa?"), so nobody on site has to manage music.
 - Screens and sound together: TV channels and screen loops that match the music.
 - Runs on hardware the venue already has, keeps playing offline.
 
-Early access (sell as a pilot or launch partner slot, never promise a date):
 - Live soundscapes that react to sensors: layered nature and ambient soundscapes that change
   within seconds when the room changes (weather, occupancy, noise, time), for spas,
   wellness, lobbies and healthcare.
@@ -45,8 +45,9 @@ Early access (sell as a pilot or launch partner slot, never promise a date):
   hospitals and spa treatments.
 
 Pricing (Norbert, 29 Nov 2026): Beat Breeze retail is USD 15 per zone per month or USD 150 per
-zone per year, Epidemic Sound included at no extra charge. Lower pricing exists only for clients
-with several hundred zones; never quote a discount or a number below retail in an email.
+zone per year, Epidemic Sound included at no extra charge. The floor is USD 8 per zone per month
+for clients with several hundred zones; USD 7 only for 1,000+ zones; anything lower needs
+Norbert's confirmation. Never quote a discount or a number below retail in a cold email.
 
 Standard features every supplier offers (scheduling, playlists, dayparting, a dashboard,
 multi-zone control, explicit filters, app control, support hours) are never the main pitch.
@@ -72,8 +73,8 @@ Make the email useful to this reader and recognisable as a person's own writing.
   pasted unchanged into a competitor's email, cut it or ground it in a fact you have.
 - Never manufacture a number, anecdote, observation, customer result, source or opinion.
   No "studies show" without a source. No invented familiarity or previous contact.
-- Keep qualifiers that matter: early-access items are a pilot or launch slot, not a
-  present-tense promise; prices, availability and licensing stay accurate.
+- Keep qualifiers that matter: a sensor pilot is a pilot; prices, availability and
+  licensing stay accurate.
 - No hype verbs or brochure words (revolutionary, game-changing, elevate, leverage, seamless,
   unlock, nestled, renowned, breathtaking, "serves as", "boasts", "a testament to").
 - No stock contrasts ("it's not X, it's Y"), curiosity gaps ("the secret?"), forced sets of
