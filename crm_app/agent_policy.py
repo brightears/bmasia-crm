@@ -139,9 +139,14 @@ PRINCIPALS = {
 # changes a CRM record. list_proposals is a read and is not gated. Deciding on a
 # proposal is not an agent verb: the review endpoints refuse every agent account.
 INBOX_COLLECTIONS = frozenset({'activity', 'changeproposal'})
+# Win-back session (winback-candidates scan / queue / submit_draft / record_outreach /
+# session_feedback, churn-insights inputs / submit): an agent may hand in drafts and report
+# Gmail drafts, sends and replies. Approving, sending and skipping stay with a person.
+WINBACK_AGENT_COLLECTIONS = frozenset({'winbackcandidate'})
 PRINCIPALS = {
     key: principal if principal.retired else replace(
-        principal, create={**{name: Rule() for name in INBOX_COLLECTIONS}, **principal.create},
+        principal, create={**{name: Rule() for name in INBOX_COLLECTIONS | WINBACK_AGENT_COLLECTIONS},
+                           **principal.create},
     )
     for key, principal in PRINCIPALS.items()
 }

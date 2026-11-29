@@ -108,6 +108,7 @@ class Migration(migrations.Migration):
                             ("identified", "Identified"),
                             ("needs_contact", "Needs a contact"),
                             ("pending_review", "Draft waiting for review"),
+                            ("approved", "Approved, waiting for the Gmail draft"),
                             ("sent", "Sent"),
                             ("replied", "Replied"),
                             ("won_back", "Won back"),
@@ -153,6 +154,20 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
+                    "draft_instructions",
+                    models.TextField(
+                        blank=True, help_text="The reviewer's notes for the next draft"
+                    ),
+                ),
+                (
+                    "draft_requested_at",
+                    models.DateTimeField(
+                        blank=True,
+                        help_text="When a person asked for a (new) draft from the Mac session",
+                        null=True,
+                    ),
+                ),
+                (
                     "pitch_angle",
                     models.TextField(
                         blank=True,
@@ -173,6 +188,22 @@ class Migration(migrations.Migration):
                 ("final_body_html", models.TextField(blank=True)),
                 ("reviewed_at", models.DateTimeField(blank=True, null=True)),
                 ("sent_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "gmail_draft_at",
+                    models.DateTimeField(
+                        blank=True,
+                        help_text="When the approved email became a Gmail draft",
+                        null=True,
+                    ),
+                ),
+                (
+                    "outreach_message_id",
+                    models.CharField(
+                        blank=True,
+                        help_text="Gmail Message-ID of the sent email",
+                        max_length=500,
+                    ),
+                ),
                 ("send_error", models.TextField(blank=True)),
                 (
                     "feedback_text",

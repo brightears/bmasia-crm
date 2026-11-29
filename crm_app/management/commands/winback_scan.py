@@ -36,6 +36,9 @@ class Command(BaseCommand):
         self.stdout.write(f"New candidates: {len(result['created'])}, already listed: {result['already_listed']}")
         if not opts['draft']:
             return
+        if winback_service.drafter() != 'api':
+            self.stdout.write('Drafting runs in the scheduled Mac session (WINBACK_DRAFTER=session); nothing drafted here.')
+            return
         queue = WinBackCandidate.objects.filter(status='identified').order_by('-churned_on')
         if opts['product'] != 'all':
             queue = queue.filter(product=opts['product'])

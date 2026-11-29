@@ -1821,8 +1821,9 @@ class ApiService {
   async draftWinBack(
     id: string,
     data: { offer?: string; instructions?: string; refresh_research?: boolean },
-  ): Promise<WinBackCandidate> {
-    // Research, draft and the anti-slop edit are three Claude calls; allow them time.
+  ): Promise<WinBackCandidate & { queued?: boolean }> {
+    // Session mode answers at once (queued for the Mac session). API mode makes three
+    // Claude calls (research, draft, anti-slop edit); allow them time.
     const response = await authApi.post(`/winback-candidates/${id}/draft/`, data, { timeout: 240000 });
     return response.data;
   }
@@ -1834,6 +1835,11 @@ class ApiService {
 
   async approveWinBack(id: string, data: { subject: string; body_html: string }): Promise<WinBackCandidate> {
     const response = await authApi.post(`/winback-candidates/${id}/approve/`, data);
+    return response.data;
+  }
+
+  async approveWinBackForGmail(id: string, data: { subject: string; body_html: string }): Promise<WinBackCandidate> {
+    const response = await authApi.post(`/winback-candidates/${id}/approve-for-gmail/`, data);
     return response.data;
   }
 

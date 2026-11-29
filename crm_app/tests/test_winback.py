@@ -59,6 +59,12 @@ RESEARCH = ('Current status: open, new branch in Phuket (source).', [{'title': '
 
 
 @pytest.fixture(autouse=True)
+def api_drafter(settings):
+    """Most tests here cover the API path (the backup). Session tests switch it back."""
+    settings.WINBACK_DRAFTER = 'api'
+
+
+@pytest.fixture(autouse=True)
 def no_web_research():
     with mock.patch.object(winback_service, '_ask_claude_research', return_value=RESEARCH) as research:
         yield research
@@ -414,3 +420,170 @@ def test_reply_checker_records_winback_reply_only(pending):
     assert pending.status == 'replied' and pending.churn_reason == 'price'
     assert pending.feedback_text.count('price went up') == 1
     assert stats['matched'] == 1
+
+
+# ------------------------------------------------------------------ Mac session mode
+
+SESSION_DRAFT = {
+    'subject': 'Sunset Spa and your weekly promotions',
+    'body_html': '<p>Dear Ann,</p><p>Your new Phuket branch could run its spa promotions on AI Radio.</p>'
+                 '<script>x()</script>',
+    'research_brief': 'Open; new Phuket branch.',
+    'research_sources': [{'title': 'News', 'url': 'https://n.example/a'}, {'url': 'javascript:x'}],
+    'pain_points': ['Weekly promotions'],
+    'pitch_angle': 'AI Radio for promotions.',
+    'personalisation_notes': 'Phuket branch.',
+    'what_changed': 'Cut two filler lines.',
+}
+
+
+@pytest.fixture
+def session_mode(settings):
+    settings.WINBACK_DRAFTER = 'session'
+
+
+@pytest.fixture
+def agent():
+    """The Mac session's agent token (an agent-policy principal with the Sales role)."""
+    return api_for(UserFactory(username='sales', role='Sales'), token=True)
+
+
+@pytest.fixture
+def identified():
+    make_churned()
+    return winback_service.scan(today=TODAY)['created'][0]
+
+
+def submitted(candidate, agent):
+    resp = agent.post(f'/api/v1/winback-candidates/{candidate.pk}/submit-draft/', SESSION_DRAFT, format='json')
+    assert resp.status_code == 200, resp.content
+    candidate.refresh_from_db()
+    return candidate
+
+
+def test_session_mode_never_calls_claude_from_the_crm(session_mode, identified):
+    with mock.patch.object(winback_service, '_client') as client:
+        with pytest.raises(WinBackError):
+            winback_service.draft_email(identified)
+        with pytest.raises(WinBackError):
+            winback_service.research_customer(identified)
+        with pytest.raises(WinBackError):
+            winback_service.generate_insights(today=TODAY)
+    client.assert_not_called()
+
+
+def test_draft_button_queues_for_the_session(session_mode, identified, agent):
+    resp = api_for(UserFactory(role='Sales')).post(
+        f'/api/v1/winback-candidates/{identified.pk}/draft/',
+        {'offer': '3 months free', 'instructions': 'Mention the Phuket branch'}, format='json')
+    assert resp.status_code == 202 and resp.data['queued'] is True
+    queue = agent.get('/api/v1/winback-candidates/queue/').json()
+    assert queue['drafter'] == 'session'
+    item = queue['to_draft'][0]
+    assert item['id'] == str(identified.pk)
+    assert item['offer'] == '3 months free' and item['reviewer_instructions'] == 'Mention the Phuket branch'
+    assert 'context' in item and item['to']['email'] == identified.contact.email
+    assert 'Mia' in queue['playbook'] and queue['no_ai_slop_skill'] and queue['no_ai_slop_eval']
+    assert EmailLog.objects.count() == 0
+
+
+def test_session_hands_in_a_draft_for_review(session_mode, identified, agent):
+    candidate = submitted(identified, agent)
+    assert candidate.status == 'pending_review'
+    assert '<script>' not in candidate.draft_body_html
+    assert candidate.research_sources == [{'title': 'News', 'url': 'https://n.example/a'}]
+    assert candidate.ai_model == winback_service.SESSION_MODEL_LABEL
+    assert EmailLog.objects.count() == 0
+    # Handed in, so it leaves the to-draft list.
+    assert agent.get('/api/v1/winback-candidates/queue/').json()['to_draft'] == []
+
+
+def test_session_draft_with_slop_is_flagged(session_mode, identified, agent):
+    data = {**SESSION_DRAFT, 'body_html': '<p>We are thrilled \u2014 a game-changer!!</p>'}
+    agent.post(f'/api/v1/winback-candidates/{identified.pk}/submit-draft/', data, format='json')
+    identified.refresh_from_db()
+    assert identified.quality_flags
+
+
+@mock.patch('crm_app.services.email_service.EmailService.send_email', return_value=(True, 'ok'))
+def test_agent_cannot_approve_send_skip_or_edit(send, session_mode, identified, agent):
+    candidate = submitted(identified, agent)
+    base = f'/api/v1/winback-candidates/{candidate.pk}'
+    assert agent.post(f'{base}/approve-for-gmail/', {}, format='json').status_code == 403
+    assert agent.post(f'{base}/approve/', {}, format='json').status_code == 403
+    assert agent.post(f'{base}/skip/', {}, format='json').status_code == 403
+    assert agent.post(f'{base}/draft/', {}, format='json').status_code == 403
+    assert agent.patch(f'{base}/', {'outcome_notes': 'x'}, format='json').status_code == 403
+    candidate.refresh_from_db()
+    assert candidate.status == 'pending_review' and send.call_count == 0
+
+
+def test_token_without_winback_policy_cannot_use_the_session_endpoints(session_mode, identified):
+    stranger = api_for(UserFactory(username='someone', role='Sales'), token=True)
+    resp = stranger.post(f'/api/v1/winback-candidates/{identified.pk}/submit-draft/', SESSION_DRAFT, format='json')
+    assert resp.status_code == 403
+
+
+@mock.patch('crm_app.services.email_service.EmailService.send_email', return_value=(True, 'ok'))
+def test_person_approves_for_gmail_then_session_records_draft_and_send(send, session_mode, identified, agent):
+    candidate = submitted(identified, agent)
+    person = UserFactory(role='Sales')
+    base = f'/api/v1/winback-candidates/{candidate.pk}'
+    resp = api_for(person).post(f'{base}/approve-for-gmail/',
+                                {'subject': 'Final subject', 'body_html': '<p>Final</p>'}, format='json')
+    assert resp.status_code == 200, resp.content
+    candidate.refresh_from_db()
+    assert candidate.status == 'approved' and candidate.reviewer == person
+    assert send.call_count == 0 and EmailLog.objects.count() == 0
+
+    waiting = agent.get('/api/v1/winback-candidates/queue/').json()['approved_waiting_for_gmail']
+    assert waiting[0]['subject'] == 'Final subject' and waiting[0]['gmail_draft_made'] is False
+    assert agent.post(f'{base}/record-outreach/', {'state': 'gmail_draft'}, format='json').status_code == 200
+    candidate.refresh_from_db()
+    assert candidate.gmail_draft_at is not None
+
+    sent = {'state': 'sent', 'message_id': '<gm1@mail.gmail.com>', 'sent_at': '2026-11-30T03:00:00Z'}
+    assert agent.post(f'{base}/record-outreach/', sent, format='json').status_code == 200
+    assert agent.post(f'{base}/record-outreach/', sent, format='json').status_code == 200  # retry: no-op
+    candidate.refresh_from_db()
+    assert candidate.status == 'sent' and candidate.outreach_message_id == '<gm1@mail.gmail.com>'
+    assert EmailLog.objects.filter(email_type='winback').count() == 1
+    assert send.call_count == 0
+    candidate.contact.refresh_from_db()
+    assert candidate.contact.last_contacted is not None
+
+
+def test_session_cannot_record_a_send_before_approval(session_mode, identified, agent):
+    candidate = submitted(identified, agent)
+    resp = agent.post(f'/api/v1/winback-candidates/{candidate.pk}/record-outreach/',
+                      {'state': 'sent', 'message_id': '<x@y>'}, format='json')
+    assert resp.status_code == 400
+    assert EmailLog.objects.count() == 0
+
+
+def test_session_feedback_is_recorded_once(session_mode, identified, agent):
+    candidate = submitted(identified, agent)
+    candidate = winback_service.approve_for_gmail(candidate, UserFactory(role='Sales'))
+    winback_service.record_outreach(candidate, 'sent', message_id='<gm2@x>')
+    reply = {'text': 'We went with a cheaper provider.', 'message_id': '<reply1@x>', **FEEDBACK}
+    url = f'/api/v1/winback-candidates/{candidate.pk}/session-feedback/'
+    with mock.patch.object(winback_service, '_ask_claude') as ask:
+        assert agent.post(url, reply, format='json').status_code == 200
+        assert agent.post(url, reply, format='json').status_code == 200
+    ask.assert_not_called()
+    candidate.refresh_from_db()
+    assert candidate.status == 'replied' and candidate.churn_reason == 'price'
+    assert candidate.win_back_likelihood == 'medium'
+    assert candidate.reply_message_id.split() == ['<reply1@x>']
+
+
+def test_session_writes_the_insights_report(session_mode, identified, agent):
+    with mock.patch.object(winback_service, 'business_today', return_value=TODAY):
+        inputs = agent.get('/api/v1/churn-insights/inputs/').json()
+        assert inputs['candidate_count'] == 1 and '5-step' in inputs['instructions']
+        resp = agent.post('/api/v1/churn-insights/submit/',
+                          {'summary': 'One spa left.', 'plan_markdown': '## 5-step improvement plan\n1. x'},
+                          format='json')
+    assert resp.status_code == 201, resp.content
+    assert ChurnInsightReport.objects.get().ai_model == winback_service.SESSION_MODEL_LABEL
+    assert agent.post('/api/v1/churn-insights/generate/', {}, format='json').status_code == 403

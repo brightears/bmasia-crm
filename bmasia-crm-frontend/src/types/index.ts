@@ -1877,7 +1877,7 @@ export interface AIEmailDraft {
 
 // Win-back (churned customers): crm_app/winback_views.py
 export type WinBackStatus =
-  | 'identified' | 'needs_contact' | 'pending_review' | 'sent'
+  | 'identified' | 'needs_contact' | 'pending_review' | 'approved' | 'sent'
   | 'replied' | 'won_back' | 'lost' | 'skipped';
 
 export type WinBackProduct = 'beatbreeze' | 'soundtrack' | 'other';
@@ -1902,6 +1902,10 @@ export interface WinBackCandidate {
   currency: string;
   status: WinBackStatus;
   status_display: string;
+  draft_instructions: string;
+  draft_requested_at: string | null;
+  gmail_draft_at: string | null;
+  outreach_message_id: string;
   research_brief: string;
   research_sources: { title: string; url: string }[];
   researched_at: string | null;
@@ -1941,7 +1945,11 @@ export interface WinBackSummary {
   by_status: Record<string, number>;
   by_reason: Record<string, number>;
   pending_review: number;
+  approved: number;
+  queued_for_session: number;
   default_offer: string;
+  /** 'session': a scheduled Claude session on Norbert's Mac drafts; 'api': the CRM calls Claude. */
+  drafter: 'session' | 'api';
 }
 
 export interface ChurnInsightReport {

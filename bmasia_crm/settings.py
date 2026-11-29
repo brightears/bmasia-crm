@@ -332,6 +332,12 @@ WINBACK_DEFAULT_OFFER = os.environ.get('WINBACK_DEFAULT_OFFER', '2 months free w
 WINBACK_SENDER_NAME = os.environ.get('WINBACK_SENDER_NAME', 'Norbert Platzer')
 WINBACK_SENDER_TITLE = os.environ.get('WINBACK_SENDER_TITLE', 'Director of Operations, BMAsia')
 WINBACK_REPLY_TO = os.environ.get('WINBACK_REPLY_TO', '')
+# How win-back drafts are written: 'session' (a scheduled Claude session on Norbert's Mac, on his
+# subscription; the default) or 'api' (the CRM calls Claude with ANTHROPIC_API_KEY; kept as backup).
+WINBACK_DRAFTER = os.environ.get('WINBACK_DRAFTER', 'session')
+# The Gmail mailbox the session puts approved win-back emails in (recorded on the email log).
+# Empty falls back to EMAIL_HOST_USER.
+WINBACK_GMAIL_ADDRESS = os.environ.get('WINBACK_GMAIL_ADDRESS', '')
 
 # Prospect reply detection (IMAP)
 PROSPECT_REPLY_EMAIL = config('PROSPECT_REPLY_EMAIL', default='norbert@bmasiamusic.com')

@@ -5893,13 +5893,14 @@ class WinBackCandidate(TimestampedModel):
         ('identified', 'Identified'),
         ('needs_contact', 'Needs a contact'),
         ('pending_review', 'Draft waiting for review'),
+        ('approved', 'Approved, waiting for the Gmail draft'),
         ('sent', 'Sent'),
         ('replied', 'Replied'),
         ('won_back', 'Won back'),
         ('lost', 'Lost'),
         ('skipped', 'Skipped'),
     ]
-    OPEN_STATUSES = ('identified', 'needs_contact', 'pending_review', 'sent', 'replied')
+    OPEN_STATUSES = ('identified', 'needs_contact', 'pending_review', 'approved', 'sent', 'replied')
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='winback_candidates')
@@ -5925,6 +5926,10 @@ class WinBackCandidate(TimestampedModel):
 
     # Claude's draft and the reviewer's version
     offer = models.CharField(max_length=500, blank=True, help_text='Offer the draft was asked to make')
+    draft_instructions = models.TextField(blank=True, help_text="The reviewer's notes for the next draft")
+    draft_requested_at = models.DateTimeField(
+        null=True, blank=True, help_text='When a person asked for a (new) draft from the Mac session',
+    )
     pitch_angle = models.TextField(blank=True, help_text='Which pain points and differentiators the draft leads with, and why')
     quality_flags = models.JSONField(default=list, blank=True, help_text='Writing problems still found after the anti-slop edit')
     draft_subject = models.CharField(max_length=500, blank=True)
@@ -5940,6 +5945,8 @@ class WinBackCandidate(TimestampedModel):
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
+    gmail_draft_at = models.DateTimeField(null=True, blank=True, help_text="When the approved email became a Gmail draft")
+    outreach_message_id = models.CharField(max_length=500, blank=True, help_text='Gmail Message-ID of the sent email')
     email_log = models.ForeignKey(
         EmailLog, on_delete=models.SET_NULL, null=True, blank=True, related_name='winback_candidates',
     )

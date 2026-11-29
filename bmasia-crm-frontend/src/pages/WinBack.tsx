@@ -28,7 +28,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { AutoAwesome, Insights, Search, Send } from '@mui/icons-material';
+import { AutoAwesome, Insights, MarkEmailRead, Search, Send } from '@mui/icons-material';
 import ApiService from '../services/api';
 import { ChurnInsightReport, WinBackCandidate, WinBackStatus, WinBackSummary } from '../types';
 
@@ -37,7 +37,7 @@ type TabKey = 'review' | 'new' | 'sent' | 'closed' | 'insights';
 const TAB_STATUSES: Record<Exclude<TabKey, 'insights'>, WinBackStatus[]> = {
   review: ['pending_review'],
   new: ['identified', 'needs_contact'],
-  sent: ['sent', 'replied'],
+  sent: ['approved', 'sent', 'replied'],
   closed: ['won_back', 'lost', 'skipped'],
 };
 
@@ -51,6 +51,7 @@ const STATUS_COLOR: Record<WinBackStatus, 'default' | 'warning' | 'info' | 'succ
   identified: 'default',
   needs_contact: 'error',
   pending_review: 'warning',
+  approved: 'info',
   sent: 'info',
   replied: 'primary',
   won_back: 'success',
@@ -160,7 +161,12 @@ const WinBack: React.FC = () => {
         offer, instructions, refresh_research: freshResearch,
       });
       setDraftFor(null);
-      openReview(updated);
+      setReviewFor(null);
+      if (updated.queued) {
+        setToast({ text: 'Queued. The Mac session drafts it on its next run; it will show up under To review.' });
+      } else {
+        openReview(updated);
+      }
       await load();
     } catch (err) {
       setToast({ text: errorText(err, 'Claude could not draft this email'), error: true });
@@ -175,11 +181,22 @@ const WinBack: React.FC = () => {
     setBody(c.draft_body_html);
   };
 
+  const sessionMode = summary?.drafter !== 'api';
+
   const send = async () => {
     if (!reviewFor) return;
     const done = await run(
       () => ApiService.approveWinBack(reviewFor.id, { subject, body_html: body }),
       `Sent to ${reviewFor.contact_email}`,
+    );
+    if (done) setReviewFor(null);
+  };
+
+  const approveForGmail = async () => {
+    if (!reviewFor) return;
+    const done = await run(
+      () => ApiService.approveWinBackForGmail(reviewFor.id, { subject, body_html: body }),
+      'Approved. The Mac session puts it in your Gmail drafts on its next run.',
     );
     if (done) setReviewFor(null);
   };
@@ -207,9 +224,11 @@ const WinBack: React.FC = () => {
         Win-back
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 760 }}>
-        Customers whose contract ended or was cancelled, with nothing live since. Claude drafts a personal email
-        for each one; nothing is sent until you approve it. Replies are picked up by the reply checker and Claude
-        sorts out why they left.
+        Customers whose contract ended or was cancelled, with nothing live since. Claude researches each one and
+        drafts a personal email; nothing is sent until you approve it.
+        {sessionMode
+          ? ' Drafting runs in a scheduled Claude session on the Mac. Approved emails go to your Gmail drafts and you send them from Gmail; the session then logs the send and any reply here.'
+          : ' Replies are picked up by the reply checker and Claude sorts out why they left.'}
       </Typography>
 
       <Paper sx={{ p: 2, mb: 2 }}>
@@ -236,7 +255,7 @@ const WinBack: React.FC = () => {
       <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ mb: 2 }}>
         <Tab value="review" label={`To review${summary?.pending_review ? ` (${summary.pending_review})` : ''}`} />
         <Tab value="new" label="Found" />
-        <Tab value="sent" label="Sent and replies" />
+        <Tab value="sent" label={`Approved, sent and replies${summary?.approved ? ` (${summary.approved} approved)` : ''}`} />
         <Tab value="closed" label="Closed" />
         <Tab value="insights" icon={<Insights fontSize="small" />} iconPosition="start" label="Why they left" />
       </Tabs>
@@ -246,9 +265,15 @@ const WinBack: React.FC = () => {
       ) : tab === 'insights' ? (
         <Paper sx={{ p: 2 }}>
           <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
-            <Button variant="contained" startIcon={<AutoAwesome />} onClick={generateInsights} disabled={busy}>
-              Analyse and write a plan
-            </Button>
+            {sessionMode ? (
+              <Typography variant="body2" color="text.secondary">
+                The scheduled Mac session writes a new analysis and 5-step plan on each run.
+              </Typography>
+            ) : (
+              <Button variant="contained" startIcon={<AutoAwesome />} onClick={generateInsights} disabled={busy}>
+                Analyse and write a plan
+              </Button>
+            )}
             {busy && <CircularProgress size={20} />}
           </Stack>
           {summary && Object.keys(summary.by_reason).length > 0 && (
@@ -316,6 +341,17 @@ const WinBack: React.FC = () => {
                   </TableCell>
                   <TableCell>
                     <Chip size="small" label={c.status_display} color={STATUS_COLOR[c.status]} />
+                    {c.status === 'approved' && (
+                      <Typography variant="caption" display="block" color="text.secondary">
+                        {c.gmail_draft_at ? 'In your Gmail drafts' : 'Waiting for the Mac session'}
+                      </Typography>
+                    )}
+                    {['identified', 'pending_review'].includes(c.status) && c.draft_requested_at
+                      && (!c.drafted_at || c.drafted_at < c.draft_requested_at) && (
+                      <Typography variant="caption" display="block" color="text.secondary">
+                        Draft queued for the Mac session
+                      </Typography>
+                    )}
                   </TableCell>
                   <TableCell sx={{ maxWidth: 220 }}>
                     {c.churn_reason !== 'unknown' && (
@@ -347,7 +383,7 @@ const WinBack: React.FC = () => {
                         </Button>
                       </>
                     )}
-                    {['identified', 'needs_contact', 'pending_review'].includes(c.status) && (
+                    {['identified', 'needs_contact', 'pending_review', 'approved'].includes(c.status) && (
                       <Button size="small" color="inherit" disabled={busy}
                         onClick={() => run(() => ApiService.skipWinBack(c.id), 'Skipped')}>
                         Skip
@@ -372,10 +408,13 @@ const WinBack: React.FC = () => {
             placeholder="e.g. They renovated in June; the GM changed." />
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             Claude first researches the customer on the web and in the CRM, writes to their likely pain points
-            with the differentiators that fit, then edits the email with the no-ai-slop skill. This takes up
-            to two minutes. Nothing is sent.
+            with the differentiators that fit, then edits the email with the no-ai-slop skill.
+            {sessionMode
+              ? ' This is queued for the scheduled Claude session on the Mac and shows up under To review after its next run.'
+              : ' This takes up to two minutes.'}
+            {' '}Nothing is sent.
           </Typography>
-          {draftFor?.researched_at && (
+          {!sessionMode && draftFor?.researched_at && (
             <FormControlLabel
               control={<Checkbox checked={freshResearch} onChange={(e) => setFreshResearch(e.target.checked)} />}
               label={`Research again (last researched ${new Date(draftFor.researched_at).toLocaleDateString()})`}
@@ -386,14 +425,14 @@ const WinBack: React.FC = () => {
           <Button onClick={() => setDraftFor(null)} disabled={busy}>Cancel</Button>
           <Button variant="contained" onClick={doDraft} disabled={busy}
             startIcon={busy ? <CircularProgress size={16} /> : <AutoAwesome />}>
-            Draft with Claude
+            {sessionMode ? 'Queue for Claude' : 'Draft with Claude'}
           </Button>
         </DialogActions>
       </Dialog>
 
       {/* Review and send */}
       <Dialog open={!!reviewFor} onClose={() => !busy && setReviewFor(null)} fullWidth maxWidth="md">
-        <DialogTitle>Review before sending</DialogTitle>
+        <DialogTitle>{sessionMode ? 'Review before it goes to Gmail' : 'Review before sending'}</DialogTitle>
         <DialogContent>
           <Typography variant="body2" sx={{ mb: 1 }}>
             To <strong>{reviewFor?.contact_name}</strong> &lt;{reviewFor?.contact_email}&gt; at {reviewFor?.company_name}
@@ -443,10 +482,22 @@ const WinBack: React.FC = () => {
           <Button onClick={() => reviewFor && openDraft(reviewFor)} disabled={busy}>Redraft</Button>
           <Box sx={{ flex: 1 }} />
           <Button onClick={() => setReviewFor(null)} disabled={busy}>Close</Button>
-          <Button variant="contained" onClick={send} disabled={busy || !subject.trim() || !body.trim()}
-            startIcon={busy ? <CircularProgress size={16} /> : <Send />}>
-            Approve and send
-          </Button>
+          {sessionMode ? (
+            <>
+              <Button onClick={send} disabled={busy || !subject.trim() || !body.trim()} startIcon={<Send />}>
+                Send now from the CRM
+              </Button>
+              <Button variant="contained" onClick={approveForGmail} disabled={busy || !subject.trim() || !body.trim()}
+                startIcon={busy ? <CircularProgress size={16} /> : <MarkEmailRead />}>
+                Approve for Gmail draft
+              </Button>
+            </>
+          ) : (
+            <Button variant="contained" onClick={send} disabled={busy || !subject.trim() || !body.trim()}
+              startIcon={busy ? <CircularProgress size={16} /> : <Send />}>
+              Approve and send
+            </Button>
+          )}
         </DialogActions>
       </Dialog>
 

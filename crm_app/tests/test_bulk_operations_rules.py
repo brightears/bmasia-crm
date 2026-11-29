@@ -740,7 +740,12 @@ ACTION_RULES = {
     ('winback-candidates', 'skip'): 'rule: one candidate',
     ('winback-candidates', 'feedback'): 'rule: one candidate',
     ('winback-candidates', 'outcome'): 'rule: one candidate',
+    ('winback-candidates', 'approve_for_gmail'): 'rule: one candidate, person on the website, sends nothing',
+    ('winback-candidates', 'submit_draft'): 'rule: one candidate, Mac session hand-in, sends nothing',
+    ('winback-candidates', 'record_outreach'): 'rule: one candidate, records a Gmail draft or send',
+    ('winback-candidates', 'session_feedback'): 'rule: one candidate, records a reply',
     ('churn-insights', 'generate'): 'rule: creates one report',
+    ('churn-insights', 'submit'): 'rule: creates one report from the Mac session',
     # support
     ('tickets', 'add_comment'): 'rule: one ticket', ('tickets', 'assign'): 'rule: one ticket',
     ('kb/articles', 'add_attachment'): 'rule: one article', ('kb/articles', 'link_to_ticket'): 'rule: one link',
