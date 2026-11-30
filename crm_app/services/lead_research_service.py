@@ -450,15 +450,20 @@ class LeadResearchService:
         for raw in proposed:
             fields = _clean_lead(raw)
             if fields is None:
+                # Listed so a submitter sees why a lead vanished (usually no source URL).
+                name = str(raw.get("venue_name") or "(no venue name)")[:200] if isinstance(raw, dict) else "(not an object)"
+                self.overlaps.append((name, "rejected: needs a venue name, a signal and an http(s) source URL"))
                 continue
             key = dedupe_key(fields["venue_name"], fields["city"])
             if key in seen or ResearchLead.objects.filter(dedupe_key=key, created_at__gte=since).exists():
+                self.overlaps.append((fields["venue_name"], f"already proposed in the last {DEDUPE_WINDOW_DAYS} days"))
                 dupes += 1
                 continue
             seen.add(key)
             company = find_matching_company(fields["venue_name"], fields["brand_or_group"])
             if company is not None and company.opportunities.filter(is_active=True).exists():
                 # Already being worked in the CRM.
+                self.overlaps.append((fields["venue_name"], f"{company.name} already has an active opportunity"))
                 dupes += 1
                 continue
             overlap = contact_overlap(fields["contact_email"], fields["website"], include_companies=False,
