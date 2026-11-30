@@ -89,7 +89,8 @@ path above stays in the code, switched off, as a backup.
   and drafts the first email with the no-ai-slop skill and `outreach_brief.py`.
 - It posts them to `POST /api/v1/research-leads/submit/` with an agent token:
   `{"leads": [record_lead fields + email_subject + email_body_html]}`. The CRM cleans,
-  dedupes and checks the do-not-contact list again, and returns saved and skipped leads.
+  dedupes and checks the do-not-contact list again, and returns saved and skipped leads
+  (every skipped lead with its reason, including one rejected for a missing source URL).
   Any active agent in `agent_policy` may submit (`LEAD_PROPOSAL_COLLECTIONS`).
   The Mac sessions use the `scout` principal (propose and record outreach only), minted with
   `python manage.py mint_agent_tokens --agent scout` and kept in `~/.config/bmasia-crm/agent-token`
