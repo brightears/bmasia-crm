@@ -8,10 +8,13 @@ class CrmAppConfig(AppConfig):
     def ready(self):
         import crm_app.signals  # noqa - registers signal handlers
 
-        # Thai text in PDFs needs the bundled Sarabun files (crm_app/pdf_thai.py).
+        # Thai and Chinese/Japanese text in PDFs needs the bundled Sarabun and
+        # Noto Sans SC files (crm_app/pdf_thai.py, crm_app/pdf_cjk.py).
         from django.core import checks
+        from crm_app.pdf_cjk import check_cjk_fonts
         from crm_app.pdf_thai import check_thai_fonts
         checks.register(check_thai_fonts)
+        checks.register(check_cjk_fonts)
 
         # django-mcp-server's query_data_collections: limit paths and output to
         # published fields, with one-line errors. Never raises; if it cannot be

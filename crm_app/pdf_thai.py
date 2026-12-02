@@ -38,6 +38,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph
 
+from crm_app.pdf_cjk import cjk_fragments
+
 
 THAI_FONT = "Sarabun"
 THAI_BOLD_FONT = "Sarabun-Bold"
@@ -331,11 +333,12 @@ def thai_fragments(frags):
 
 
 class ThaiAwareParagraph(Paragraph):
-    """A Paragraph that prints Thai runs in Sarabun. Identical otherwise."""
+    """A Paragraph that prints Thai runs in Sarabun and Chinese/Japanese runs
+    in Noto Sans SC (crm_app/pdf_cjk.py). Identical otherwise."""
 
     def _setup(self, text, style, bulletText, frags, cleaner):
         parse = frags is None
         super()._setup(text, style, bulletText, frags, cleaner)
         # Fragments handed in by split() were already converted.
         if parse:
-            self.frags = thai_fragments(self.frags)
+            self.frags = cjk_fragments(thai_fragments(self.frags))
