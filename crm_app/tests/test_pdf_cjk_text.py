@@ -114,9 +114,11 @@ def test_font_files_ship_with_the_code_and_cover_every_fixture_character():
 
 
 def test_font_files_are_regular_and_bold_weights_not_the_thin_default():
-    from fontTools.ttLib import TTFont as FontToolsFont
+    import struct
+    # usWeightClass is the uint16 at offset 4 of the OS/2 table.
     weights = {
-        name: FontToolsFont(path)['OS/2'].usWeightClass for name, path in pdf_cjk.CJK_FONT_FILES.items()
+        name: struct.unpack('>H', TTFont(f'{name}-weight', path).face.get_table('OS/2')[4:6])[0]
+        for name, path in pdf_cjk.CJK_FONT_FILES.items()
     }
     assert weights == {pdf_cjk.CJK_FONT: 400, pdf_cjk.CJK_BOLD_FONT: 700}
 
