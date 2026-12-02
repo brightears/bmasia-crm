@@ -82,6 +82,8 @@ const TEMPLATE_VARIABLES = [
   { name: 'number_of_zones', description: 'Total number of zones' },
   { name: 'zones_table', description: 'Zone list (auto-generated table)' },
   { name: 'rate_per_zone', description: 'Annual rate per zone with currency (value / zones)' },
+  { name: 'soundtrack_price_per_zone', description: "This contract's Soundtrack price per zone. Add |text for contracts without Soundtrack, e.g. {{soundtrack_price_per_zone|THB 14,000.00}}" },
+  { name: 'beatbreeze_price_per_zone', description: "This contract's Beat Breeze price per zone. Add |text for contracts without Beat Breeze" },
   // Signatories
   { name: 'client_signatory_name', description: 'Client signatory name' },
   { name: 'client_signatory_title', description: 'Client signatory title' },

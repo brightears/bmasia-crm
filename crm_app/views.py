@@ -211,6 +211,13 @@ def _uses_term_zones(contract):
     return getattr(contract, 'status', None) in ENDED_TERM_STATUSES and hasattr(contract, 'get_term_zones')
 
 
+# "{{soundtrack_price_per_zone}}" / "{{beatbreeze_price_per_zone}}", with an
+# optional "|fallback" (see ContractViewSet._fill_service_price_tokens).
+SERVICE_PRICE_TOKEN = re.compile(
+    r'\{\{\s*(soundtrack|beatbreeze)_price_per_zone\s*(?:\|([^{}]*))?\}\}'
+)
+
+
 def _document_zones(contract):
     """Zones a document shows when the contract has no service-location rows.
 
@@ -2299,6 +2306,11 @@ class ContractViewSet(BaseModelViewSet):
                 rate = float(contract.value) / zone_count
                 replacements['{{rate_per_zone}}'] = f"{contract.currency} {rate:,.2f}"
 
+        # "{{soundtrack_price_per_zone|THB 14,000.00}}": this contract's own
+        # per-zone price for the service, so an annex price list cannot
+        # contradict the contract (defect sd-68b370ab31211634).
+        content = self._fill_service_price_tokens(content, contract, escape_for_paragraph=escape_for_paragraph)
+
         rendered = {}
         for var, value in replacements.items():
             replacement = str(value)
@@ -2496,6 +2508,48 @@ class ContractViewSet(BaseModelViewSet):
 
         zone_label = zone_count if zone_count else 'All'
         return f'{service_name} - {zone_label} Zone(s)'
+
+    def _service_price_per_zone(self, contract, platform):
+        """This contract's per-zone price for one service, as printed text.
+
+        Uses the same rule as the Price/Zone column of the zones table
+        (_service_location_price_label): a row's own price wins, a row without
+        one (null) takes the contract's price_per_zone, and a zero price is a
+        zone included at no charge. Contracts without service-location rows
+        use their legacy zones at price_per_zone.
+
+        Returns None when the contract has no zone of this service, or none
+        with a known price; the template's own text is used then.
+        """
+        locations = list(contract.service_locations.all())
+        if locations:
+            prices = [
+                loc.price if loc.price is not None else contract.price_per_zone
+                for loc in locations if loc.platform == platform
+            ]
+        else:
+            prices = [contract.price_per_zone for zone in _document_zones(contract) if zone.platform == platform]
+        prices = [Decimal(str(price)) for price in prices if price is not None]
+        if not prices:
+            return None
+        charged = sorted({price for price in prices if price > 0})
+        if not charged:
+            return 'Included'
+        return ' / '.join(f"{contract.currency} {price:,.2f}" for price in charged)
+
+    def _fill_service_price_tokens(self, content, contract, *, escape_for_paragraph=True):
+        """Fill {{soundtrack_price_per_zone}} and {{beatbreeze_price_per_zone}}.
+
+        Optional "|text" after the name is template markup printed when the
+        contract has no zone of that service (a price list option the client
+        did not take), e.g. "{{soundtrack_price_per_zone|THB 14,000.00}}".
+        """
+        def fill(match):
+            price = self._service_price_per_zone(contract, match.group(1))
+            if price is None:
+                return (match.group(2) or '').strip()
+            return paragraph_text(price) if escape_for_paragraph else price
+        return SERVICE_PRICE_TOKEN.sub(fill, content)
 
     @staticmethod
     def _service_location_price_label(contract, loc):
