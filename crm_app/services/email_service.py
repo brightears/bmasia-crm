@@ -15,6 +15,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from django.urls import reverse
 from crm_app.dates import business_today
+from crm_app.currency_format import format_amount
 from django.db.models import Q
 
 from crm_app.models import (
@@ -619,8 +620,7 @@ class EmailService:
                 continue
 
             # Build email content
-            currency_symbol = 'THB' if quote.currency == 'THB' else '$'
-            quote_value = f"{currency_symbol}{quote.total_value:,.2f}"
+            quote_value = format_amount(quote.currency, quote.total_value)
             valid_until = quote.valid_until.strftime('%B %d, %Y') if quote.valid_until else 'N/A'
 
             if followup_type == 'first':
@@ -721,8 +721,7 @@ class EmailService:
                 continue
 
             # Build email content
-            currency_symbol = 'THB' if contract.currency == 'THB' else '$'
-            contract_value = f"{currency_symbol}{contract.value:,.2f}"
+            contract_value = format_amount(contract.currency, contract.value)
 
             if followup_type == 'first':
                 subject = f"Following up on Contract {contract.contract_number}"

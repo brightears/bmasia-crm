@@ -30,6 +30,7 @@ from decimal import Decimal
 from crm_app.services.document_context import customer_legal_entity_name, effective_billing_entity
 from crm_app.services.document_entity_filters import filter_document_entity
 from crm_app.dates import business_today
+from crm_app.currency_format import currency_prefix
 from crm_app.contract_pdf_v2 import (
     clause_addition_markup, fill_template_values, literal_hyphens, optional_clause_paragraph, paragraph_text,
     split_clause_placements, stored_markup,
@@ -4654,7 +4655,7 @@ and<br/><br/>
         elements.append(Paragraph("AGREEMENT DETAILS", heading_style))
 
         # Currency symbol
-        currency_symbol = {'USD': '$', 'THB': 'THB ', 'EUR': 'EUR ', 'GBP': 'GBP '}.get(contract.currency, contract.currency + ' ')
+        currency_symbol = currency_prefix(contract.currency)
 
         # Determine if multi-year for master agreement
         ma_duration_months = 0
@@ -5023,7 +5024,7 @@ and<br/><br/>
         elements.append(Paragraph("4. FEES AND PAYMENTS:", att_heading_style))
 
         # Currency symbol
-        currency_symbol = {'USD': '$', 'THB': 'THB ', 'EUR': 'EUR ', 'GBP': 'GBP '}.get(contract.currency, contract.currency + ' ')
+        currency_symbol = currency_prefix(contract.currency)
 
         # Calculate tax if Thailand entity
         base_value = float(contract.value)
@@ -5571,7 +5572,7 @@ and<br/><br/>
         elements.append(Paragraph("4. FEES AND PAYMENTS:", heading_style))
 
         # Currency symbol
-        currency_symbol = {'USD': '$', 'THB': 'THB ', 'EUR': 'EUR ', 'GBP': 'GBP '}.get(contract.currency, contract.currency + ' ')
+        currency_symbol = currency_prefix(contract.currency)
 
         # Calculate tax if Thailand entity
         base_value = float(contract.value)
@@ -6995,7 +6996,7 @@ class InvoiceViewSet(BaseModelViewSet):
         elements.append(Paragraph("Services:", heading_style))
 
         # Currency symbol
-        currency_symbol = {'USD': '$', 'THB': 'THB ', 'EUR': 'EUR ', 'GBP': 'GBP '}.get(invoice.currency, invoice.currency + ' ')
+        currency_symbol = currency_prefix(invoice.currency)
 
         # Build services table from persisted line items (or fallback for legacy invoices)
         line_items = invoice.line_items.all()
