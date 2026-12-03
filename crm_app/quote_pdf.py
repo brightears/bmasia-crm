@@ -34,6 +34,8 @@ from reportlab.platypus import (
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_LEFT, TA_RIGHT, TA_CENTER
 
+from crm_app.currency_format import currency_prefix
+
 
 # Map product_service slug -> short customer-facing code. The stored data stays
 # a lowercase slug (validation contract); only the rendered label is shortened.
@@ -294,8 +296,7 @@ def build_quote_pdf(quote, entity, logo_path, format_address_multiline, format_d
     elements.append(from_bill_table)
     elements.append(Spacer(1, 0.05 * inch))
 
-    currency_symbol = {'USD': '$', 'THB': 'THB ', 'EUR': 'EUR ', 'GBP': 'GBP '}.get(
-        quote.currency, quote.currency + ' ')
+    currency_symbol = currency_prefix(quote.currency)
 
     # Pt2a — Term / Billing band (makes 1yr vs multi-year unmistakable up front)
     duration_months = quote.contract_duration_months or 12

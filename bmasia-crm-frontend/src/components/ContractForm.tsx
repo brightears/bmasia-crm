@@ -109,7 +109,8 @@ const currencies = [
   'USD',
   'THB',
   'EUR',
-  'GBP'
+  'GBP',
+  'SGD'
 ];
 
 const paymentTermsOptions = [

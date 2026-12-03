@@ -872,6 +872,7 @@ class Contract(TimestampedModel):
     CURRENCY_CHOICES = [
         ('USD', 'USD - US Dollar'),
         ('THB', 'THB - Thai Baht'),
+        ('SGD', 'SGD - Singapore Dollar'),
     ]
     
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -1662,6 +1663,7 @@ class Invoice(TimestampedModel):
     CURRENCY_CHOICES = [
         ('USD', 'USD - US Dollar'),
         ('THB', 'THB - Thai Baht'),
+        ('SGD', 'SGD - Singapore Dollar'),
     ]
     
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -2771,6 +2773,7 @@ class Quote(TimestampedModel):
         ('THB', 'THB - Thai Baht'),
         ('EUR', 'EUR - Euro'),
         ('GBP', 'GBP - British Pound'),
+        ('SGD', 'SGD - Singapore Dollar'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

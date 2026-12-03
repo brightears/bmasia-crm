@@ -702,7 +702,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                     }}
                     helperText="Independent of issuer and customer country. Confirm the agreed tax treatment separately."
                   >
-                    {['USD', 'THB'].map(code => <MenuItem key={code} value={code}>{code}</MenuItem>)}
+                    {['USD', 'THB', 'SGD'].map(code => <MenuItem key={code} value={code}>{code}</MenuItem>)}
                   </TextField>
                 </Grid>
                 <Grid item xs={12}>

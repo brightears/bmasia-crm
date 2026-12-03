@@ -721,6 +721,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                   <MenuItem value="THB">THB</MenuItem>
                   <MenuItem value="EUR">EUR</MenuItem>
                   <MenuItem value="GBP">GBP</MenuItem>
+                  <MenuItem value="SGD">SGD</MenuItem>
                 </Select>
               </FormControl>
             </Grid>
