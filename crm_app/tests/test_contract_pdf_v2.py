@@ -191,13 +191,23 @@ def test_standard_contract_only_counts_whole_months_in_duration_wording(
     assert excluded not in text
 
 
-def test_standard_contract_contact_fallback_uses_operations_title_without_changing_signatory(contract, client):
+@pytest.mark.parametrize(("name", "title", "expected"), [
+    ("Taylor Reed", "", "BMA: Taylor Reed E: taylor.reed@example.com"),
+    ("Taylor Reed", "Account Manager", "BMA: Taylor Reed, Account Manager E: taylor.reed@example.com"),
+    ("Norbert Platzer", "", "BMA: Norbert Platzer, Director of Operations E:"),
+    ("", "", "BMA: Norbert Platzer, Director of Operations E:"),
+])
+def test_standard_contract_contact_title_belongs_to_the_contact(contract, client, name, title, expected):
+    contract.bmasia_contact_name = name
+    contract.bmasia_contact_title = title
+    contract.save(update_fields=["bmasia_contact_name", "bmasia_contact_title"])
+
     response = client.get(f"/api/v1/contracts/{contract.pk}/pdf/")
 
     _assert_a4(response)
     text = _text(response.content)
-    assert "BMA: Taylor Reed, Director of Operations" in text
-    assert "BMA: Taylor Reed, Managing Director" not in text
+    assert expected in text
+    assert "Managing Director" not in text
     assert re.search(r"Chris Andrews .*? Director(?: |$)", text)
 
 
