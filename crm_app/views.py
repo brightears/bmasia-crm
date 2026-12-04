@@ -38,6 +38,7 @@ from crm_app.contract_pdf_v2 import (
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_BMASIA_CONTACT_NAME = 'Norbert Platzer'
 DEFAULT_BMASIA_CONTACT_TITLE = 'Director of Operations'
 
 # Production ContractTemplate primary key for the maintained Hilton HPA. Keep
@@ -3887,9 +3888,13 @@ and<br/><br/>
             ))
 
             # BMAsia contact
-            bmasia_contact = contract.bmasia_contact_name or "Norbert Platzer"
+            bmasia_contact = contract.bmasia_contact_name or DEFAULT_BMASIA_CONTACT_NAME
             bmasia_email = contract.bmasia_contact_email or "norbert@bmasiamusic.com"
-            bmasia_title = contract.bmasia_contact_title or DEFAULT_BMASIA_CONTACT_TITLE
+            # The default title is Norbert's own: anyone else without a stored title prints none.
+            bmasia_title = contract.bmasia_contact_title or (
+                DEFAULT_BMASIA_CONTACT_TITLE
+                if bmasia_contact.strip() == DEFAULT_BMASIA_CONTACT_NAME else ''
+            )
 
             # Customer contact — fall back to company primary contact, then omit the line if still blank
             # FIX 2026-05-05 (Lyra): never print literal "[Customer Contact Name]" / "[Customer Email]" placeholders
