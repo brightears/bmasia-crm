@@ -101,7 +101,7 @@ def test_published_lists_are_published_in_full():
 
 UNPUBLISHED_FIELDS = {
     'invoice': ('payment_method', 'transaction_id', 'receipt_number'),
-    'contract': ('bmasia_contact_name', 'bmasia_contact_email', 'bmasia_contact_title'),
+    'contract': ('soundtrack_account_id', 'send_renewal_reminders', 'lifecycle_type_manually_set'),
     'zone': ('soundtrack_admin_email', 'api_raw_data'),
     'contact': ('unsubscribe_token',),
     'clienttechdetail': ('comments',),
