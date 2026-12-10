@@ -363,6 +363,8 @@ def test_agent_submits_leads_and_known_ones_are_skipped():
     body = response.json()
     assert [lead["venue_name"] for lead in body["saved"]] == ["Riverside Grand Bangkok"]
     assert body["skipped"][0]["venue_name"] == "Kopi Corner"
+    assert body["skipped"][1]["venue_name"] == "No source"
+    assert "source URL" in body["skipped"][1]["reason"]
     lead = ResearchLead.objects.get()
     assert lead.submitted_via == "lyra" and lead.status == "new"
     assert lead.email_subject == "Music for the rooftop bar"
