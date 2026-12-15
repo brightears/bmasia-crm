@@ -1756,9 +1756,13 @@ class InvoiceLineItem(TimestampedModel):
         return f"{self.description} - {self.invoice.invoice_number}"
 
     def save(self, *args, **kwargs):
-        """Auto-calculate line total"""
-        subtotal = self.quantity * self.unit_price
-        tax = subtotal * (self.tax_rate / 100)
+        """Auto-calculate line total (tax-inclusive, unlike contract and quote lines)"""
+        from decimal import Decimal
+        quantity = Decimal(str(self.quantity))
+        unit_price = Decimal(str(self.unit_price))
+        tax_rate = Decimal(str(self.tax_rate))
+        subtotal = quantity * unit_price
+        tax = subtotal * (tax_rate / Decimal('100'))
         self.line_total = subtotal + tax
         super().save(*args, **kwargs)
 
