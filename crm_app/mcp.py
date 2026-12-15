@@ -471,7 +471,7 @@ class QuoteLineItemQuery(_CaseInsensitiveFilters, ModelQueryToolset):
     ]
     search_fields = ['description', 'product_service']
     extra_instructions = ("Line items attached to quotes. Use to verify what's on a quote PDF or audit nested-write results. "
-                          "unit_value is the list value printed for complimentary items; null otherwise. Updating a "
+                          "unit_value is the list value printed for complimentary items, normally null otherwise. Updating a "
                           "quote's line_items recreates the rows, so send it back when it is set.")
 
 
@@ -823,6 +823,8 @@ def _guarded_field_equal(field, current, expected):
             key[:-3] if (key.endswith('_id') and key not in current and key[:-3] not in expected
                          and isinstance(field.fields.get(key[:-3]), drf.RelatedField)) else key: value
             for key, value in expected.items()
+            # It also returns row timestamps that some nested serializers do not have.
+            if not (key in ('created_at', 'updated_at') and key not in field.fields)
         }
         # The query tool omits a nested row's link back to its parent and
         # read-only fields. Every writable value must still be present and equal.

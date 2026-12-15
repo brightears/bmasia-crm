@@ -14,7 +14,7 @@ import pytest
 from crm_app.mcp import _COLLECTION_MAP, _get_serializer_class, get_commercial_document_context, update_record
 from crm_app.mcp_query_help import published_collections, published_fields
 from crm_app.models import (
-    Company, Contract, ContractLineItem, Invoice, InvoiceLineItem, Quote, QuoteLineItem,
+    Company, Contract, ContractLineItem, ContractServiceLocation, Invoice, InvoiceLineItem, Quote, QuoteLineItem,
 )
 from crm_app.tests.test_mcp_query_tool import run_query
 
@@ -91,7 +91,9 @@ def test_the_query_tool_shows_a_list_value_so_a_rewrite_can_keep_it():
 
 @pytest.mark.parametrize('tamper', [
     {'unit_price': 200.0}, {'unit_value': 120.0}, {'quote_id': '00000000-0000-4000-8000-000000000000'},
-    {'quote_id': None}, {'unknown_id': None}, 'unit_value', 'unit_price', 'description', 'row',
+    {'quote_id': None}, {'unknown_id': None},
+    {'quote': '00000000-0000-4000-8000-000000000000'}, {'updated_at': '2020-01-01T00:00:00Z'},
+    'unit_value', 'unit_price', 'description', 'row',
 ])
 def test_the_line_lock_still_catches_real_differences(tamper):
     quote = _quote()
@@ -149,10 +151,37 @@ def test_contract_and_invoice_lines_lock_as_the_query_tool_returned_them(collect
     assert record.line_items.get().description == 'Music, two zones'
 
 
-@pytest.mark.parametrize('collection', ['quotelineitem', 'contractlineitem', 'invoicelineitem'])
+@pytest.mark.parametrize('tamper, saved', [
+    ({}, True), ({'price': 180.0}, False), ({'contract_id': None}, False), ({'unknown': None}, False),
+])
+def test_service_locations_lock_as_the_query_tool_returned_them(tamper, saved):
+    contract = _contract_with_line()
+    location = ContractServiceLocation.objects.create(
+        contract=contract, location_name='Lobby', platform='soundtrack', sort_order=0, price=Decimal('190.00'))
+    rows = run_query('contractservicelocation', [{'$match': {'contract': str(contract.pk)}}])
+    assert {'contract_id', 'created_at', 'updated_at'} <= set(rows[0])
+    rows[0].update(tamper)
+    patch = {'service_locations': [{'id': str(location.pk), 'location_name': 'Main lobby',
+                                    'platform': 'soundtrack', 'sort_order': 0, 'price': '190.00'}]}
+
+    result = json.loads(update_record(
+        'contract', str(contract.pk), json.dumps(patch),
+        expected_version=_read('contract', contract.pk)['updated_at'],
+        expected_values=json.dumps({'service_locations': rows}),
+    ))
+
+    assert result.get('updated') is saved, result
+    assert saved or result['error'] == MISMATCH
+    location.refresh_from_db()
+    assert location.location_name == ('Main lobby' if saved else 'Lobby')
+
+
+@pytest.mark.parametrize('collection', ['quotelineitem', 'contractlineitem', 'invoicelineitem',
+                                        'servicelocation'])
 def test_every_writable_line_field_is_published(collection):
     # The lock needs every writable field, so the query tool must return every one of them.
     fields = _get_serializer_class(_COLLECTION_MAP[collection][1])().fields
     writable = {name for name, field in fields.items() if not field.read_only and not field.write_only}
 
-    assert writable <= set(published_fields(published_collections()[collection]))
+    published = {'servicelocation': 'contractservicelocation'}.get(collection, collection)
+    assert writable <= set(published_fields(published_collections()[published]))
