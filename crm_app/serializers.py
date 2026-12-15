@@ -626,6 +626,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
         if reason:
             raise serializers.ValidationError({'status': reason})
 
+    @transaction.atomic
     def create(self, validated_data):
         """Create invoice with nested line items"""
         line_items_data = validated_data.pop('line_items', [])
@@ -646,6 +647,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             InvoiceLineItem.objects.create(invoice=invoice, **item_data)
         return invoice
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         """Update invoice and handle nested line items"""
         line_items_data = validated_data.pop('line_items', None)
@@ -1560,6 +1562,7 @@ class QuoteSerializer(serializers.ModelSerializer):
         quote.total_value = subtotal - quote.discount_amount + quote.tax_amount
         quote.save(update_fields=['subtotal', 'total_value'])
 
+    @transaction.atomic
     def create(self, validated_data):
         """Create quote with nested line items"""
         line_items_data = validated_data.pop('line_items', [])
@@ -1590,6 +1593,7 @@ class QuoteSerializer(serializers.ModelSerializer):
 
         return quote
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         """Update quote and handle nested line items"""
         line_items_data = validated_data.pop('line_items', None)
