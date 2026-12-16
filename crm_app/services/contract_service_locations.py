@@ -84,5 +84,7 @@ def pricing_mismatch_message(mismatch):
         f"{mismatch['zone_count']} zone(s) total "
         f"{mismatch['currency']} {mismatch['expected_value']}, but contract.value is "
         f"{mismatch['currency']} {mismatch['actual_value']}. "
-        "Correct the rows or contract value before generating a customer PDF."
+        "Correct the rows or contract value before generating a customer PDF. "
+        "A one-time charge (e.g. a player) belongs in line_items, one line per "
+        "item plus one for the subscription; contract.value is then their sum."
     )
