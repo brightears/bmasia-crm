@@ -115,6 +115,26 @@ const defaultLineItem: InvoiceLineItem = {
   service_period_end: null,
 };
 
+interface PaymentSchedule {
+  issueDate: Date | null;
+  paymentTerms: string;
+  dueDate: Date | null;
+}
+
+// The due date the payment terms give, or null when they give none ("Custom", free text, no valid issue date).
+const dueDateFromTerms = (issueDate: Date | null, paymentTerms: string): Date | null => {
+  const days = paymentTerms === 'Due on Receipt' ? 0 : Number(paymentTerms.match(/^Net (\d+)$/)?.[1] ?? NaN);
+  if (!issueDate || isNaN(issueDate.getTime()) || isNaN(days)) return null;
+  const dueDate = new Date(issueDate);
+  dueDate.setDate(dueDate.getDate() + days);
+  return dueDate;
+};
+
+const newInvoiceSchedule = (): PaymentSchedule => {
+  const issueDate = new Date();
+  return { issueDate, paymentTerms: 'Net 30', dueDate: dueDateFromTerms(issueDate, 'Net 30') };
+};
+
 const InvoiceForm: React.FC<InvoiceFormProps> = ({
   open,
   onClose,
@@ -134,9 +154,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [companyId, setCompanyId] = useState('');
   const [contractId, setContractId] = useState('');
-  const [issueDate, setIssueDate] = useState<Date | null>(new Date());
-  const [dueDate, setDueDate] = useState<Date | null>(null);
-  const [paymentTerms, setPaymentTerms] = useState('Net 30');
+  const [schedule, setSchedule] = useState<PaymentSchedule>(newInvoiceSchedule);
+  const { issueDate, paymentTerms, dueDate } = schedule;
   const [paymentTermsText, setPaymentTermsText] = useState('');
   const [notes, setNotes] = useState('');
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([defaultLineItem]);
@@ -223,23 +242,21 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     }
   }, [companyId, contracts, contractId]);
 
-  useEffect(() => {
-    // Calculate due date based on payment terms
-    if (issueDate && paymentTerms !== 'Custom') {
-      const days = paymentTerms === 'Due on Receipt' ? 0 : parseInt(paymentTerms.replace('Net ', ''));
-      const newDueDate = new Date(issueDate);
-      newDueDate.setDate(newDueDate.getDate() + days);
-      setDueDate(newDueDate);
-    }
-  }, [issueDate, paymentTerms]);
+  // A changed issue date or changed payment terms recalculate the due date. This is deliberately not an
+  // effect: loading an invoice sets the same fields and must keep its stored due date.
+  const changeSchedule = (change: Partial<Pick<PaymentSchedule, 'issueDate' | 'paymentTerms'>>) => {
+    setSchedule(prev => {
+      const next = { ...prev, ...change };
+      if (next.issueDate?.getTime() === prev.issueDate?.getTime() && next.paymentTerms === prev.paymentTerms) return prev;
+      return { ...next, dueDate: dueDateFromTerms(next.issueDate, next.paymentTerms) ?? prev.dueDate };
+    });
+  };
 
   const resetForm = () => {
     setInvoiceNumber('');
     setCompanyId('');
     setContractId('');
-    setIssueDate(new Date());
-    setDueDate(null);
-    setPaymentTerms('Net 30');
+    setSchedule(newInvoiceSchedule());
     setPaymentTermsText('');
     setNotes('');
     setLineItems([defaultLineItem]);
@@ -260,9 +277,11 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setInvoiceNumber(invoice.invoice_number);
     setCompanyId(invoice.company || '');
     setContractId(invoice.contract || '');
-    setIssueDate(new Date(invoice.issue_date));
-    setDueDate(invoice.due_date ? new Date(invoice.due_date) : null);
-    setPaymentTerms(invoice.payment_terms || 'Net 30');
+    setSchedule({
+      issueDate: new Date(invoice.issue_date),
+      paymentTerms: invoice.payment_terms || 'Net 30',
+      dueDate: invoice.due_date ? new Date(invoice.due_date) : null,
+    });
     setPaymentTermsText(invoice.payment_terms_text || '');
     setNotes(invoice.notes || '');
     setLineItems(invoice.line_items?.length > 0
@@ -361,7 +380,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
       // Auto-fill payment terms from contract
       if (selectedContract.payment_terms) {
-        setPaymentTerms(matchedTerms ? matchedTerms.value : 'Custom');
+        changeSchedule({ paymentTerms: matchedTerms ? matchedTerms.value : 'Custom' });
       }
 
       // Auto-fill line items from contract
@@ -732,7 +751,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                     <InputLabel>Payment Terms</InputLabel>
                     <Select
                       value={paymentTerms}
-                      onChange={(e) => setPaymentTerms(e.target.value)}
+                      onChange={(e) => changeSchedule({ paymentTerms: e.target.value })}
                       label="Payment Terms"
                     >
                       {paymentTermsOptions.map((option) => (
@@ -747,7 +766,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                   <DatePicker
                     label="Issue Date"
                     value={issueDate}
-                    onChange={setIssueDate}
+                    onChange={value => changeSchedule({ issueDate: value })}
                     slotProps={{
                       textField: {
                         fullWidth: true,
@@ -760,7 +779,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                   <DatePicker
                     label="Due Date"
                     value={dueDate}
-                    onChange={setDueDate}
+                    onChange={value => setSchedule(prev => ({ ...prev, dueDate: value }))}
                     slotProps={{
                       textField: {
                         fullWidth: true,
