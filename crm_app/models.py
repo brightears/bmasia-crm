@@ -2934,7 +2934,8 @@ class QuoteLineItem(TimestampedModel):
         stated total out of sync with its lines — the PDF would not add up (self-audit 2026-07-02)."""
         from decimal import Decimal
         q = self.quote
-        subtotal = sum((li.line_total for li in q.line_items.all()), Decimal('0'))
+        # Query the stored lines: q.line_items may be a list prefetched before this line changed.
+        subtotal = sum((li.line_total for li in QuoteLineItem.objects.filter(quote=q)), Decimal('0'))
         q.subtotal = subtotal
         q.total_value = subtotal - (q.discount_amount or Decimal('0')) + (q.tax_amount or Decimal('0'))
         q.save(update_fields=['subtotal', 'total_value', 'updated_at'])

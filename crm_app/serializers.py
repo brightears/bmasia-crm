@@ -643,7 +643,9 @@ class InvoiceSerializer(serializers.ModelSerializer):
             # silently change the issuer of an existing invoice.
             validated_data['billing_entity'] = contract.billing_entity
         invoice = Invoice.objects.create(**validated_data)
+        # Lines sent back as read name their invoice; pop it so it can't clash with invoice=invoice.
         for item_data in line_items_data:
+            item_data.pop('invoice', None)
             InvoiceLineItem.objects.create(invoice=invoice, **item_data)
         return invoice
 
@@ -659,6 +661,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
         if line_items_data is not None:
             instance.line_items.all().delete()
             for item_data in line_items_data:
+                item_data.pop('invoice', None)
                 InvoiceLineItem.objects.create(invoice=instance, **item_data)
 
         return instance
@@ -1556,7 +1559,8 @@ class QuoteSerializer(serializers.ModelSerializer):
     def _recalculate_quote_totals(self, quote):
         """Recalculate quote subtotal and total from line items"""
         from decimal import Decimal
-        items = quote.line_items.all()
+        # Query the stored lines: quote.line_items may be a list prefetched before they changed.
+        items = QuoteLineItem.objects.filter(quote=quote)
         subtotal = sum((item.line_total for item in items), Decimal('0'))
         quote.subtotal = subtotal
         quote.total_value = subtotal - quote.discount_amount + quote.tax_amount
@@ -1609,6 +1613,9 @@ class QuoteSerializer(serializers.ModelSerializer):
 
         # Update line items if provided
         if line_items_data is not None:
+            # Forget lines the view prefetched, so the response and audit entry show the new ones
+            getattr(instance, '_prefetched_objects_cache', {}).pop('line_items', None)
+
             # Delete existing line items
             instance.line_items.all().delete()
 
