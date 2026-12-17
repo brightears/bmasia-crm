@@ -131,6 +131,98 @@ test('an unrelated edit does not add tax to a quote stored without it', async ()
   expect(await saveEdit()).toMatchObject({ tax_amount: 0, total_value: 900 });
 });
 
+describe('notice that the stored tax is dropped', () => {
+  const NOTICE = /no longer included/;
+  const notice = () => screen.queryByText(NOTICE);
+  const changePrice = (value = '1000') => type(numberFields()[1], value);
+
+  test('names the amount and what to do, before saving', () => {
+    editForm(taxOnQuoteOnly({ tax_amount: '7161.00', total_value: '8061.00' }));
+    expect(notice()).not.toBeInTheDocument();
+    changePrice();
+    expect(notice()).toHaveTextContent(
+      "This quote's tax of THB 7,161 is no longer included, because the lines changed. Set the Tax % on the lines to add tax.",
+    );
+  });
+
+  test('appears when a line is added', () => {
+    editForm(taxOnQuoteOnly());
+    fireEvent.click(screen.getByRole('button', { name: /add line item/i }));
+    expect(notice()).toBeInTheDocument();
+  });
+
+  test('appears when a line is removed', () => {
+    editForm(taxOnQuoteOnly({ line_items: [line(), freeLine] }));
+    const row = screen.getByDisplayValue('Player').closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getAllByRole('button').pop() as HTMLElement);
+    expect(notice()).toBeInTheDocument();
+  });
+
+  test('goes away when the change is undone', () => {
+    editForm(taxOnQuoteOnly());
+    changePrice();
+    expect(notice()).toBeInTheDocument();
+    changePrice('900');
+    expect(notice()).not.toBeInTheDocument();
+    expect(shownTotals().getByText('THB 63')).toBeInTheDocument();
+  });
+
+  test('goes away when the lines give tax again', () => {
+    editForm(taxOnQuoteOnly());
+    changePrice();
+    type(numberFields()[3], '7');
+    expect(notice()).not.toBeInTheDocument();
+    type(numberFields()[3], '0');
+    expect(notice()).toBeInTheDocument();
+  });
+
+  test('names the amount in the currency it was stored in', () => {
+    editForm(taxOnQuoteOnly({ currency: 'USD' }));
+    changePrice();
+    expect(notice()).toHaveTextContent('tax of USD 63 is');
+  });
+
+  test('is not shown when only the wording changes', () => {
+    editForm(taxOnQuoteOnly());
+    type(screen.getByDisplayValue('Music service'), 'Music service for the lobby');
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  test('is not shown for a quote stored without tax', () => {
+    editForm(storedQuote([line()]));
+    changePrice();
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  test('is not shown for tax that comes from the lines, even when its rate is set to 0', () => {
+    editForm(taxOnQuoteOnly({ line_items: [line({ tax_rate: '7.00' })] }));
+    changePrice();
+    expect(notice()).not.toBeInTheDocument();
+    type(numberFields()[3], '0');
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  test('is not shown on a new quote', () => {
+    render(<QuoteForm open mode="create" quote={{ company: 'co-1' } as any} {...props} />);
+    changePrice();
+    type(numberFields()[3], '0');
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  test('does not block saving or change what is sent', async () => {
+    editForm(taxOnQuoteOnly());
+    changePrice();
+    expect(notice()).toBeInTheDocument();
+    expect(shownTotals().getAllByText('THB 1,000')).toHaveLength(2); // subtotal and total
+    const payload = await saveEdit();
+    expect(payload).toMatchObject({ subtotal: 1000, discount_amount: 0, tax_amount: 0, total_value: 1000 });
+    expect(payload.line_items).toEqual([{
+      product_service: 'Beat Breeze', description: 'Music service', quantity: '1.00', unit_price: 1000, unit_value: null,
+      discount_percentage: '0.00', tax_rate: '0.00',
+    }]);
+  });
+});
+
 describe('a new quote after a saved one', () => {
   const createAfterSaving = async (first: React.ReactElement) => {
     const { rerender } = render(first);
