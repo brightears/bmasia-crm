@@ -12,11 +12,14 @@ from decimal import Decimal
 from io import BytesIO
 
 import pytest
+from django.core import mail
+from django.test import override_settings
 from pypdf import PdfReader
 from rest_framework.test import APIClient
 
 from crm_app import mcp
 from crm_app.models import Company, Quote, QuoteLineItem, User
+from crm_app.services.email_service import EmailService
 
 pytestmark = pytest.mark.django_db
 
@@ -188,7 +191,11 @@ def test_an_agent_write_keeps_the_discount_it_names(company):
     _assert_stored(created['id'], '900.00', '100.00', '0.00', '800.00')
 
 
-# --- the customer's PDF adds up ---
+# --- the customer's PDF adds up and names the line discount ---
+
+def _pdf_text(data):
+    return ' '.join(' '.join(page.extract_text() for page in PdfReader(BytesIO(data)).pages).split())
+
 
 @pytest.mark.parametrize('discount, total, discount_row', [
     ('0', '963.00', None),
@@ -202,10 +209,25 @@ def test_the_pdf_totals_add_up(api, company, discount, total, discount_row):
     response = api.get(f"{QUOTES}{created.data['id']}/pdf/")
 
     assert response.status_code == 200
-    text = ' '.join(' '.join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages).split())
-    assert 'USD 1,000.00' in text and 'Subtotal USD 900.00' in text
+    text = _pdf_text(response.content)
+    assert 'USD 1,000.00' in text and 'USD 900.00 10% discount' in text and 'Subtotal USD 900.00' in text
     assert 'Tax (7%) USD 63.00' in text and f'Total (per year) USD {total}' in text
     if discount_row:
         assert discount_row in text
     else:
-        assert 'Discount' not in text
+        assert 'Discount (' not in text
+
+
+@override_settings(COMMERCIAL_DOCUMENT_V2_PREVIEW_ENABLED=True)
+def test_every_quote_pdf_names_the_line_discount(api, company):
+    quote = _stored_quote(company, [('1', '1000.00', '12.50', '0')], '0', '0', '875.00')
+
+    download = api.get(f'{QUOTES}{quote.pk}/pdf/').content
+    preview = api.get(f'{QUOTES}{quote.pk}/preview-pdf/').content
+    sent, message = EmailService().send_quote_email(
+        quote.pk, recipients=['pat@lagoon.test'], subject='Quote', body='Synthetic body text.')
+    assert sent, message
+    attached = next(data for name, data, _type in mail.outbox[0].attachments if name.endswith('.pdf'))
+
+    for pdf in (download, preview, attached):
+        assert 'USD 875.00 12.5% discount' in _pdf_text(pdf)
