@@ -949,7 +949,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                       </Grid>
                       {quote && taxNoLongerIncluded > 0 && (
                         <Grid item xs={12}>
-                          <Alert severity="warning" sx={{ maxWidth: 400 }}>
+                          {/* Wraps to the width of the totals box instead of stretching it */}
+                          <Alert severity="warning" sx={{ width: 0, minWidth: '100%' }}>
                             This quote's tax of {formatMoney(taxNoLongerIncluded, quote.currency)} is no longer included,
                             because the lines changed. Set the Tax % on the lines to add tax.
                           </Alert>
