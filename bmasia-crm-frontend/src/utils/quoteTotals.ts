@@ -66,6 +66,10 @@ export const calculateQuoteTotals = (
   };
 };
 
+/** The tax stored only on the quote, its lines giving none, when `taxAmount` no longer includes it; otherwise 0. */
+export const droppedTax = (quote: Pick<Quote, 'tax_amount' | 'line_items'>, taxAmount: number): number =>
+  (taxAmount === 0 && sumLines(quote.line_items || []).tax === 0 ? Number(quote.tax_amount) || 0 : 0);
+
 /**
  * The discount on the whole quote that a stored quote carries.
  *

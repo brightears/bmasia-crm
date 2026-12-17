@@ -41,7 +41,7 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Quote, QuoteLineItem, Company, Contact, Opportunity } from '../types';
-import { calculateQuoteTotals, storedTax, wholeQuoteDiscount } from '../utils/quoteTotals';
+import { calculateQuoteTotals, droppedTax, storedTax, wholeQuoteDiscount } from '../utils/quoteTotals';
 import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
@@ -462,6 +462,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   const formatCurrency = (value: number): string => formatMoney(value, formData.currency);
 
   const totals = calculateTotals();
+  const taxNoLongerIncluded = mode === 'edit' && quote ? droppedTax(quote, totals.taxAmount) : 0;
 
   // Determine tax label based on company country or billing entity
   const getTaxLabel = (): string => {
@@ -946,6 +947,14 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                           {formatCurrency(totals.taxAmount)}
                         </Typography>
                       </Grid>
+                      {quote && taxNoLongerIncluded > 0 && (
+                        <Grid item xs={12}>
+                          <Alert severity="warning" sx={{ maxWidth: 400 }}>
+                            This quote's tax of {formatMoney(taxNoLongerIncluded, quote.currency)} is no longer included,
+                            because the lines changed. Set the Tax % on the lines to add tax.
+                          </Alert>
+                        </Grid>
+                      )}
                       <Divider sx={{ width: '100%', my: 1 }} />
                       <Grid item xs={6}>
                         <Typography variant="h6">Total:</Typography>
