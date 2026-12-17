@@ -81,13 +81,13 @@ describe('list price of complimentary items', () => {
     expect(payload.line_items).toEqual([expect.objectContaining({ description: 'Player', unit_value: '600.00' })]);
   });
 
-  test('is not carried over to another product', async () => {
+  test.each([['Beat Breeze', 'Beat Breeze'], ['Custom (Manual Entry)', '']])('is not carried over to another product: %s', async (option, product_service) => {
     editForm(storedQuote([line(), freeLine]));
     const row = screen.getByDisplayValue('Player').closest('tr') as HTMLElement;
     fireEvent.mouseDown(within(row).getByRole('combobox'));
-    fireEvent.click(await screen.findByRole('option', { name: 'Beat Breeze' }));
+    fireEvent.click(await screen.findByRole('option', { name: option }));
     const payload = await saveEdit();
-    expect(payload.line_items[1]).toMatchObject({ product_service: 'Beat Breeze', unit_value: null });
+    expect(payload.line_items[1]).toMatchObject({ product_service, unit_value: null });
   });
 });
 

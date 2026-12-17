@@ -314,12 +314,12 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       // Handle product selection from dropdown
       if (field === 'product_code') {
         const product = PRODUCT_OPTIONS.find(p => p.code === value);
+        newItems[index] = { ...newItems[index], unit_value: null }; // the list price belonged to the previous product
         if (product && product.code !== 'custom') {
           newItems[index] = {
             ...newItems[index],
             product_service: product.name,
             description: product.description,
-            unit_value: null, // the list price belonged to the previous product
           };
         }
         return newItems;
