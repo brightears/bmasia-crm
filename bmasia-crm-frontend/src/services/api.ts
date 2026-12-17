@@ -1,7 +1,7 @@
 import { BulkDeleteReply } from '../utils/bulkResults';
 import {
   User, UserCreateData, UserUpdateData, PasswordChangeData, SmtpSettingsData,
-  Company, Contact, Note, Task, Opportunity, OpportunityActivity,
+  Company, CompanyOption, Contact, Note, Task, Opportunity, OpportunityActivity,
   Contract, Invoice, Quote, DashboardStats, ApiResponse,
   CustomerSegment, SegmentMemberResponse, SegmentValidationResponse,
   EnrollInSequenceResponse, SegmentFilterCriteria, Zone, PreviewZone, ContractZone, Device,
@@ -109,7 +109,7 @@ class ApiService {
     return response.data;
   }
 
-  async getCompaniesSimple(params?: any): Promise<{id: string; name: string; billing_entity: string}[]> {
+  async getCompaniesSimple(params?: any): Promise<CompanyOption[]> {
     const response = await authApi.get('/companies/simple/', { params });
     return response.data;
   }
