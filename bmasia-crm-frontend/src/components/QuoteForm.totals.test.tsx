@@ -97,7 +97,8 @@ test.each(cases)('a stored copy of the line discounts is not sent back: %s', asy
 
 test('a new quote sends the line discount in the subtotal only, and the total it shows', async () => {
   renderForm({ mode: 'create', quote: { company: 'co-1' } });
-  const [quantity, unitPrice, discount, tax] = screen.getAllByRole('spinbutton');
+  const [quantity, unitPrice, discount, tax] = screen.getAllByRole('spinbutton')
+    .filter(field => field.tagName === 'INPUT'); // the date fields are spinbuttons too
   fireEvent.change(quantity, { target: { value: '1' } });
   fireEvent.change(unitPrice, { target: { value: '1000' } });
   fireEvent.change(discount, { target: { value: '10' } });

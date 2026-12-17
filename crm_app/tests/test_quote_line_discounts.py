@@ -9,8 +9,10 @@ bmasia-crm-frontend/src/components/QuoteForm.totals.test.tsx.
 import json
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
+from pypdf import PdfReader
 from rest_framework.test import APIClient
 
 from crm_app import mcp
@@ -184,3 +186,26 @@ def test_an_agent_write_keeps_the_discount_it_names(company):
     created = json.loads(mcp.create_record('quote', json.dumps(fields)))
 
     _assert_stored(created['id'], '900.00', '100.00', '0.00', '800.00')
+
+
+# --- the customer's PDF adds up ---
+
+@pytest.mark.parametrize('discount, total, discount_row', [
+    ('0', '963.00', None),
+    ('100.00', '963.00', None),  # copied by the old form
+    ('50.00', '913.00', 'Discount (5%) -USD 50.00'),
+])
+def test_the_pdf_totals_add_up(api, company, discount, total, discount_row):
+    lines = CASES['one line with VAT'][0]
+    created = api.post(QUOTES, _payload(company, lines, discount, '63.00', total), format='json')
+
+    response = api.get(f"{QUOTES}{created.data['id']}/pdf/")
+
+    assert response.status_code == 200
+    text = ' '.join(' '.join(page.extract_text() for page in PdfReader(BytesIO(response.content)).pages).split())
+    assert 'USD 1,000.00' in text and 'Subtotal USD 900.00' in text
+    assert 'Tax (7%) USD 63.00' in text and f'Total (per year) USD {total}' in text
+    if discount_row:
+        assert discount_row in text
+    else:
+        assert 'Discount' not in text

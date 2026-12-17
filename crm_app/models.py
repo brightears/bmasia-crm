@@ -2798,6 +2798,7 @@ class Quote(TimestampedModel):
     # Financial fields
     subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # On the whole quote, on top of line discounts: subtotal is already net of those.
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     total_value = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     currency = models.CharField(max_length=3, choices=CURRENCY_CHOICES, default='USD')
