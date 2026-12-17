@@ -40,6 +40,7 @@ import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { OpportunityActivity, Contact, Opportunity, User } from '../types';
 import ApiService from '../services/api';
+import { useCompanyRecords } from '../hooks/useCompanyRecords';
 import { logApiError } from '../utils/logApiError';
 import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
@@ -84,14 +85,25 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
     next_action_date: undefined,
   });
 
-  const [contacts, setContacts] = useState<Contact[]>([]);
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [loading, setLoading] = useState(false);
-  const [contactsLoading, setContactsLoading] = useState(false);
   const [opportunitiesLoading, setOpportunitiesLoading] = useState(false);
   const [error, setError] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [nextActionRequired, setNextActionRequired] = useState(false);
+
+  // The lists only offer choices. What is selected stays and is shown also when its record is not in the list.
+  const listedOpportunity = opportunities.find(o => o.id === formData.opportunity);
+  const companyId = (opportunity || listedOpportunity)?.company;
+  const { records: contacts, loading: contactsLoading, failed: contactsFailed } =
+    useCompanyRecords('contacts', open ? companyId : undefined);
+  const selectedOpportunity = listedOpportunity
+    || (formData.opportunity ? { id: formData.opportunity, name: 'Selected opportunity' } as Opportunity : null);
+  const selectedContact = contacts.find(c => c.id === formData.contact)
+    || (formData.contact ? {
+      id: formData.contact,
+      name: (formData.contact === contact?.id ? contact.name : formData.contact_name) || 'Selected contact',
+    } as Contact : null);
 
   useEffect(() => {
     if (open) {
@@ -133,37 +145,15 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
     }
   }, [open, activity, mode, opportunity, contact]);
 
-  useEffect(() => {
-    if (opportunity && open) {
-      loadContactsForOpportunity(opportunity.id);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opportunity, open]);
-
   const loadOpportunities = async () => {
     try {
       setOpportunitiesLoading(true);
-      const response = await ApiService.getOpportunities({ page_size: 100 });
+      const response = await ApiService.getOpportunities({ page_size: 1000 });
       setOpportunities(response.results);
     } catch (err) {
       logApiError('Failed to load opportunities:', err);
     } finally {
       setOpportunitiesLoading(false);
-    }
-  };
-
-  const loadContactsForOpportunity = async (opportunityId: string) => {
-    try {
-      setContactsLoading(true);
-      const selectedOpportunity = opportunities.find(o => o.id === opportunityId) || opportunity;
-      if (selectedOpportunity) {
-        const response = await ApiService.getContacts({ company: selectedOpportunity.company });
-        setContacts(response.results);
-      }
-    } catch (err) {
-      logApiError('Failed to load contacts:', err);
-    } finally {
-      setContactsLoading(false);
     }
   };
 
@@ -209,7 +199,6 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
 
   const handleOpportunityChange = (opportunityId: string) => {
     handleInputChange('opportunity', opportunityId);
-    loadContactsForOpportunity(opportunityId);
     // Clear contact selection when opportunity changes
     setFormData(prev => ({ ...prev, contact: undefined }));
   };
@@ -232,6 +221,7 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
 
       const submitData = {
         ...formData,
+        contact: formData.contact || null, // the API keeps the stored contact when the field is left out
         next_action_date: nextActionRequired ? formData.next_action_date : undefined,
       };
 
@@ -394,10 +384,11 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                 />
               ) : (
                 <Autocomplete
-                  options={opportunities}
-                  getOptionLabel={(option) => `${option.name} - ${option.company_name}`}
+                  options={selectedOpportunity && !listedOpportunity ? [selectedOpportunity, ...opportunities] : opportunities}
+                  getOptionLabel={(option) => (option.company_name ? `${option.name} - ${option.company_name}` : option.name)}
+                  isOptionEqualToValue={(option, value) => option.id === value.id}
                   loading={opportunitiesLoading}
-                  value={opportunities.find(o => o.id === formData.opportunity) || null}
+                  value={selectedOpportunity}
                   onChange={(event, newValue) => {
                     handleOpportunityChange(newValue?.id || '');
                   }}
@@ -424,10 +415,11 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
 
             <Grid item xs={12} sm={6}>
               <Autocomplete
-                options={contacts}
-                getOptionLabel={(option) => `${option.name} (${option.title || 'No title'})`}
+                options={selectedContact && !contacts.includes(selectedContact) ? [selectedContact, ...contacts] : contacts}
+                getOptionLabel={(option) => (option.title === undefined ? option.name : `${option.name} (${option.title || 'No title'})`)}
+                isOptionEqualToValue={(option, value) => option.id === value.id}
                 loading={contactsLoading}
-                value={contacts.find(c => c.id === formData.contact) || null}
+                value={selectedContact}
                 onChange={(event, newValue) => {
                   handleInputChange('contact', newValue?.id || undefined);
                 }}
@@ -435,7 +427,10 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
                   <TextField
                     {...params}
                     label="Contact"
-                    helperText="Optional - specify if activity was with a specific contact"
+                    error={contactsFailed}
+                    helperText={contactsFailed
+                      ? "The company's contacts could not be loaded."
+                      : 'Optional - specify if activity was with a specific contact'}
                     InputProps={{
                       ...params.InputProps,
                       endAdornment: (

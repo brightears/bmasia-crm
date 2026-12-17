@@ -33,7 +33,7 @@ import {
   Close,
 } from '@mui/icons-material';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Task, User, Company, Opportunity, Contract, Contact } from '../types';
+import { Task, User, Company } from '../types';
 import ApiService from '../services/api';
 import TaskKanbanBoard from '../components/TaskKanbanBoard';
 import TaskListView from '../components/TaskListView';
@@ -64,9 +64,6 @@ const Tasks: React.FC = () => {
   const [filteredTasks, setFilteredTasks] = useState<Task[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
-  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
-  const [contracts, setContracts] = useState<Contract[]>([]);
-  const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,19 +110,13 @@ const Tasks: React.FC = () => {
 
   const fetchSupportingData = useCallback(async () => {
     try {
-      const [usersRes, companiesData, opportunitiesRes, contractsRes, contactsRes] = await Promise.all([
+      const [usersRes, companiesData] = await Promise.all([
         ApiService.getUsers(),
         ApiService.getCompaniesSimple(),
-        ApiService.getOpportunities({ page_size: 1000 }),
-        ApiService.getContracts({ page_size: 1000 }),
-        ApiService.getContacts({ page_size: 1000 }),
       ]);
 
       setUsers(usersRes.results);
       setCompanies(companiesData as any[]);
-      setOpportunities(opportunitiesRes.results);
-      setContracts(contractsRes.results);
-      setContacts(contactsRes.results);
     } catch (error: any) {
       logApiError('Error fetching supporting data:', error);
     }
@@ -585,9 +576,6 @@ const Tasks: React.FC = () => {
         mode={formMode}
         users={users}
         companies={companies}
-        opportunities={opportunities}
-        contracts={contracts}
-        contacts={contacts}
         initialTaskType={initialTaskType}
       />
 
