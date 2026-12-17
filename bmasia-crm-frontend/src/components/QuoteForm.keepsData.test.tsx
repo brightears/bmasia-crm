@@ -146,7 +146,7 @@ describe('a new quote after a saved one', () => {
         {...props} />,
     );
     expect(screen.queryByDisplayValue('Music service')).not.toBeInTheDocument();
-    expect(numberFields().map((field: any) => field.value)).toEqual(['1', '50', '0', '7']);
+    expect(numberFields().map((field: any) => Number(field.value))).toEqual([1, 50, 0, 7]);
     expect(screen.getByLabelText(/internal notes/i)).toHaveValue('');
     expect(screen.getByLabelText(/payment schedule/i)).toHaveValue('');
     expect(screen.queryByDisplayValue('Old terms')).not.toBeInTheDocument();
@@ -162,7 +162,7 @@ describe('a new quote after a saved one', () => {
     rerender(<QuoteForm open={false} mode="create" quote={null} {...props} />);
     rerender(<QuoteForm open mode="create" quote={null} {...props} />);
     expect(screen.getByLabelText(/internal notes/i)).toHaveValue('');
-    expect(numberFields().map((field: any) => field.value)).toEqual(['1', '50', '0', '7']);
+    expect(numberFields().map((field: any) => Number(field.value))).toEqual([1, 50, 0, 7]);
   });
 
   test('a failed save keeps what was typed', async () => {

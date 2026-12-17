@@ -36,10 +36,27 @@ const sumLines = (lines: Line[]) => lines.reduce(
 const taxAfter = (discount: number, sums: { subtotal: number; tax: number }): number =>
   sums.subtotal ? sums.tax * ((sums.subtotal - discount) / sums.subtotal) : sums.tax;
 
-export const calculateQuoteTotals = (lines: Line[], discount: WholeQuoteDiscount = NO_DISCOUNT) => {
+const AMOUNTS: (keyof Line)[] = ['quantity', 'unit_price', 'discount_percentage', 'tax_rate'];
+
+/**
+ * The stored tax of a quote while `lines` still have the amounts and tax rates it was stored with.
+ *
+ * Tax can be stored on the quote alone, with 0% on its lines, so it cannot be recalculated from them.
+ * Once an amount or rate changes this is undefined, and the tax follows the line tax rates.
+ */
+export const storedTax = (quote: Pick<Quote, 'tax_amount' | 'line_items'>, lines: Line[]): number | undefined => {
+  const stored = quote.line_items || [];
+  const unchanged = stored.length === lines.length
+    && lines.every((line, index) => AMOUNTS.every(field => Number(line[field]) === Number(stored[index][field])));
+  return unchanged ? Number(quote.tax_amount) || 0 : undefined;
+};
+
+export const calculateQuoteTotals = (
+  lines: Line[], discount: WholeQuoteDiscount = NO_DISCOUNT, keptTax?: number,
+) => {
   const sums = sumLines(lines);
   const subtotal = toCents(sums.subtotal);
-  const taxAmount = toCents(discount.reducesTax ? taxAfter(discount.amount, sums) : sums.tax);
+  const taxAmount = keptTax ?? toCents(discount.reducesTax ? taxAfter(discount.amount, sums) : sums.tax);
   return {
     subtotal,
     lineDiscounts: toCents(sums.lineDiscounts),

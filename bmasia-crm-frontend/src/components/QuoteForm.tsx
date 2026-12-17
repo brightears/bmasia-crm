@@ -41,7 +41,7 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Quote, QuoteLineItem, Company, Contact, Opportunity } from '../types';
-import { calculateQuoteTotals, wholeQuoteDiscount } from '../utils/quoteTotals';
+import { calculateQuoteTotals, storedTax, wholeQuoteDiscount } from '../utils/quoteTotals';
 import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
@@ -319,6 +319,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
             ...newItems[index],
             product_service: product.name,
             description: product.description,
+            unit_value: null, // the list price belonged to the previous product
           };
         }
         return newItems;
@@ -355,9 +356,11 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     }
   };
 
-  // A discount on the whole quote (set by an agent) is kept when the quote is edited here.
-  const calculateTotals = () =>
-    calculateQuoteTotals(lineItems, mode === 'edit' && quote ? wholeQuoteDiscount(quote) : undefined);
+  // A discount on the whole quote (set by an agent) is kept when the quote is edited here,
+  // and so is the stored tax until the amounts or tax rates of the lines change.
+  const calculateTotals = () => (mode === 'edit' && quote
+    ? calculateQuoteTotals(lineItems, wholeQuoteDiscount(quote), storedTax(quote, lineItems))
+    : calculateQuoteTotals(lineItems));
 
   const handleSubmit = async () => {
     try {
@@ -372,6 +375,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         description: item.description,
         quantity: item.quantity,
         unit_price: item.unit_price,
+        unit_value: item.unit_value,
         discount_percentage: item.discount_percentage,
         tax_rate: item.tax_rate,
       }));
@@ -407,7 +411,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       }
 
       onSave(savedQuote);
-      onClose();
+      handleClose();
     } catch (err: any) {
       setError(documentValidationMessage(err.response?.data, 'Failed to save quote'));
     } finally {
