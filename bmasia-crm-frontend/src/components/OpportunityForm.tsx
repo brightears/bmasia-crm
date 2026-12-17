@@ -32,6 +32,7 @@ import ActivityForm from './ActivityForm';
 import CompanyTimeline from './timeline/CompanyTimeline';
 import { formatCurrency as formatCurrencyFn } from '../constants/entities';
 import { logApiError } from '../utils/logApiError';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface OpportunityFormProps {
   open: boolean;
@@ -530,9 +531,9 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
             <Grid item xs={12} sm={6}>
               <DatePicker
                 label="Expected Close Date"
-                value={formData.expected_close_date ? new Date(formData.expected_close_date) : null}
+                value={parseCalendarDate(formData.expected_close_date)}
                 onChange={(newValue) => {
-                  handleInputChange('expected_close_date', newValue ? newValue.toISOString().split('T')[0] : null);
+                  handleInputChange('expected_close_date', newValue ? formatCalendarDate(newValue) : null);
                 }}
                 slotProps={{
                   textField: {
@@ -545,9 +546,9 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
             <Grid item xs={12} sm={6}>
               <DatePicker
                 label="Follow-up Date"
-                value={formData.follow_up_date ? new Date(formData.follow_up_date) : null}
+                value={parseCalendarDate(formData.follow_up_date)}
                 onChange={(newValue) => {
-                  handleInputChange('follow_up_date', newValue ? newValue.toISOString().split('T')[0] : null);
+                  handleInputChange('follow_up_date', newValue ? formatCalendarDate(newValue) : null);
                 }}
                 slotProps={{
                   textField: {

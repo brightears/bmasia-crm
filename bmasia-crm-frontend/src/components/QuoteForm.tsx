@@ -45,6 +45,7 @@ import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
 import { formatMoney } from '../theme';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 // Product options for dropdown
 const PRODUCT_OPTIONS = [
@@ -184,8 +185,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
           quote_type: quote.quote_type || 'new',
           contract_duration_months: quote.contract_duration_months || 12,
           status: quote.status,
-          valid_from: new Date(quote.valid_from),
-          valid_until: new Date(quote.valid_until),
+          valid_from: parseCalendarDate(quote.valid_from)!,
+          valid_until: parseCalendarDate(quote.valid_until)!,
           terms_conditions: quote.terms_conditions || '',
           payment_schedule: quote.payment_schedule || '',
           notes: quote.notes || '',
@@ -414,8 +415,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         quote_type: formData.quote_type,
         contract_duration_months: formData.contract_duration_months,
         status: formData.status,
-        valid_from: formData.valid_from.toISOString().split('T')[0],
-        valid_until: formData.valid_until.toISOString().split('T')[0],
+        valid_from: formatCalendarDate(formData.valid_from),
+        valid_until: formatCalendarDate(formData.valid_until),
         subtotal: totals.subtotal,
         tax_amount: totals.taxAmount,
         discount_amount: totals.discountAmount,

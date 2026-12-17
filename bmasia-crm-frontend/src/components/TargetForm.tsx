@@ -26,6 +26,7 @@ import {
 // import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { SalesTarget, User } from '../types';
 import { useAuth } from '../contexts/AuthContext';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface TargetFormProps {
   open: boolean;
@@ -44,8 +45,8 @@ const TargetForm: React.FC<TargetFormProps> = ({
   const [formData, setFormData] = useState({
     name: '',
     period_type: 'Monthly' as 'Monthly' | 'Quarterly' | 'Yearly',
-    period_start: new Date().toISOString().split('T')[0],
-    period_end: new Date().toISOString().split('T')[0],
+    period_start: formatCalendarDate(new Date()),
+    period_end: formatCalendarDate(new Date()),
     target_type: 'Revenue' as 'Revenue' | 'Units' | 'Customers' | 'Contracts',
     target_value: '',
     stretch_target: '',
@@ -113,8 +114,8 @@ const TargetForm: React.FC<TargetFormProps> = ({
     setFormData({
       name: '',
       period_type: 'Monthly',
-      period_start: now.toISOString().split('T')[0],
-      period_end: endDate.toISOString().split('T')[0],
+      period_start: formatCalendarDate(now),
+      period_end: formatCalendarDate(endDate),
       target_type: 'Revenue',
       target_value: '',
       stretch_target: '',
@@ -143,7 +144,7 @@ const TargetForm: React.FC<TargetFormProps> = ({
       const periodType = field === 'period_type' ? value : formData.period_type;
 
       if (startDate) {
-        const endDate = new Date(startDate);
+        const endDate = parseCalendarDate(startDate)!;
         switch (periodType) {
           case 'Monthly':
             endDate.setMonth(endDate.getMonth() + 1);
@@ -158,7 +159,7 @@ const TargetForm: React.FC<TargetFormProps> = ({
             endDate.setDate(endDate.getDate() - 1);
             break;
         }
-        setFormData(prev => ({ ...prev, period_end: endDate.toISOString().split('T')[0] }));
+        setFormData(prev => ({ ...prev, period_end: formatCalendarDate(endDate) }));
       }
     }
 
@@ -168,8 +169,8 @@ const TargetForm: React.FC<TargetFormProps> = ({
       const targetType = field === 'target_type' ? value : formData.target_type;
       const isTeam = field === 'team_target' ? value : formData.team_target;
 
-      const startDate = new Date(formData.period_start);
-      const period = formData.period_start ? `${periodType} ${startDate.getFullYear()}` : periodType;
+      const startDate = parseCalendarDate(formData.period_start);
+      const period = startDate ? `${periodType} ${startDate.getFullYear()}` : periodType;
       const prefix = isTeam ? 'Team' : 'Individual';
       const name = `${prefix} ${targetType} Target - ${period}`;
 
@@ -530,7 +531,7 @@ const TargetForm: React.FC<TargetFormProps> = ({
                 <Typography variant="body2">
                   <strong>Target Preview:</strong> {formData.name}
                   <br />
-                  Period: {new Date(formData.period_start).toLocaleDateString()} - {new Date(formData.period_end).toLocaleDateString()}
+                  Period: {parseCalendarDate(formData.period_start)?.toLocaleDateString()} - {parseCalendarDate(formData.period_end)?.toLocaleDateString()}
                   <br />
                   Goal: {formData.target_type === 'Revenue' && getCurrencySymbol(formData.currency)}{parseFloat(formData.target_value || '0').toLocaleString()}
                   {formData.target_type !== 'Revenue' && ` ${formData.unit_type}`}
