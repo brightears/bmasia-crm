@@ -8,6 +8,7 @@ import {
   Button,
   TextField,
   FormControl,
+  FormHelperText,
   InputLabel,
   Select,
   MenuItem,
@@ -55,7 +56,6 @@ interface InvoiceFormProps {
   invoice: Invoice | null;
   mode: 'create' | 'edit';
   companies: Company[];
-  contracts: Contract[];
   initialCompanyId?: string;
   initialContractId?: string;
 }
@@ -143,7 +143,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   invoice,
   mode,
   companies,
-  contracts,
   initialCompanyId,
   initialContractId,
 }) => {
@@ -170,11 +169,14 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [servicePeriodEnd, setServicePeriodEnd] = useState<Date | null>(null);
   const [propertyName, setPropertyName] = useState('');
 
-  // Filtered contracts based on selected company
-  const [filteredContracts, setFilteredContracts] = useState<Contract[]>([]);
+  // The selected company's contracts. They only fill the dropdown: contractId never depends on them.
+  const [contracts, setContracts] = useState<Contract[]>([]);
+  const [contractsStatus, setContractsStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  // The contract a new invoice is started from, until its details have been filled in.
+  const contractToFillIn = useRef('');
 
-  // Track company country for smart VAT/currency (same pattern as QuoteForm)
-  const [selectedCompanyCountry, setSelectedCompanyCountry] = useState('');
+  // Company country for smart VAT/currency
+  const selectedCompanyCountry = companies.find(c => c.id === companyId)?.country || '';
 
   // Track which unit price field is focused (show raw number when editing)
   const [focusedPriceIndex, setFocusedPriceIndex] = useState<number | null>(null);
@@ -209,14 +211,15 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
   useEffect(() => {
     if (open) {
+      contractToFillIn.current = '';
       if (mode === 'create') {
         resetForm();
         // Pre-fill from query params (e.g., from Contract/Quote detail)
         if (initialCompanyId) {
           handleCompanyChange(initialCompanyId);
           if (initialContractId) {
-            // Small delay to let company-filtered contracts populate
-            setTimeout(() => handleContractChange(initialContractId), 100);
+            setContractId(initialContractId);
+            contractToFillIn.current = initialContractId;
           }
         } else {
           generateInvoiceNumber();
@@ -228,20 +231,33 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   }, [open, mode, invoice]);
 
   useEffect(() => {
-    // Filter contracts by selected company
-    if (companyId) {
-      const filtered = contracts.filter(contract => contract.company === companyId);
-      setFilteredContracts(filtered);
-
-      // Reset contract selection if current contract doesn't belong to selected company
-      if (contractId && !filtered.find(c => c.id === contractId)) {
-        setContractId('');
+    if (!open || !companyId) return;
+    let current = true;
+    const loadContracts = async () => {
+      setContracts([]);
+      setContractsStatus('loading');
+      try {
+        const response = await ApiService.getContracts({ company: companyId, page_size: 1000 });
+        if (!current) return;
+        setContracts(response.results);
+        setContractsStatus('loaded');
+      } catch (err) {
+        if (!current) return;
+        logApiError('Failed to load contracts:', err);
+        setContractsStatus('failed');
       }
-    } else {
-      setFilteredContracts([]);
-      setContractId('');
+    };
+    loadContracts();
+    return () => { current = false; };
+  }, [open, companyId]);
+
+  // Fill in a new invoice from the contract it is started from, once that contract and the companies are loaded.
+  useEffect(() => {
+    const id = contractToFillIn.current;
+    if (id && contracts.some(c => c.id === id) && companies.some(c => c.id === companyId)) {
+      handleContractChange(id);
     }
-  }, [companyId, contracts, contractId]);
+  }, [contracts, companies, companyId]);
 
   // A changed issue date or changed payment terms recalculate the due date. This is deliberately not an
   // effect: loading an invoice sets the same fields and must keep its stored due date.
@@ -270,7 +286,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setServicePeriodStart(null);
     setServicePeriodEnd(null);
     setPropertyName('');
-    setSelectedCompanyCountry('');
     setError('');
   };
 
@@ -304,12 +319,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setPropertyName(invoice.property_name || '');
     setSendEmail(false);
     setError('');
-
-    // Set company country for smart VAT logic
-    const editCompany = companies.find(c => c.id === invoice.company);
-    if (editCompany) {
-      setSelectedCompanyCountry(editCompany.country || '');
-    }
   };
 
   const generateInvoiceNumber = async (entity?: string) => {
@@ -329,12 +338,15 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
   // Handle company selection with smart currency default
   const handleCompanyChange = (newCompanyId: string) => {
+    if (newCompanyId !== companyId) {
+      setContractId('');
+      contractToFillIn.current = '';
+    }
     setCompanyId(newCompanyId);
 
     const selectedCompany = companies.find(c => c.id === newCompanyId);
     if (selectedCompany) {
       const country = selectedCompany.country || '';
-      setSelectedCompanyCountry(country);
 
       // Smart currency default based on country (same as QuoteForm)
       const smartCurrency = country === 'Thailand' ? 'THB' : 'USD';
@@ -361,10 +373,10 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   // Handle contract selection with auto-fill
   const handleContractChange = (newContractId: string) => {
     setContractId(newContractId);
+    contractToFillIn.current = '';
 
     if (!newContractId) return;
 
-    // Use the loaded contracts, not a stale filtered state during URL-prefill.
     const selectedContract = contracts.find(c => c.id === newContractId);
     if (selectedContract) {
       // Auto-fill currency from contract
@@ -691,7 +703,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                   />
                 </Grid>
                 <Grid item xs={12} md={6}>
-                  <FormControl fullWidth>
+                  <FormControl fullWidth error={!!companyId && contractsStatus === 'failed'}>
                     <InputLabel>Contract (Optional)</InputLabel>
                     <Select
                       value={contractId}
@@ -702,12 +714,21 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                       <MenuItem value="">
                         <em>No Contract (Standalone Invoice)</em>
                       </MenuItem>
-                      {filteredContracts.map((contract) => (
+                      {contractId && !contracts.some(c => c.id === contractId) && (
+                        <MenuItem value={contractId}>
+                          {(contractId === invoice?.contract && invoice.contract_number) || 'Selected contract'}
+                        </MenuItem>
+                      )}
+                      {companyId && contractsStatus === 'loading' && <MenuItem disabled>Loading contracts…</MenuItem>}
+                      {contracts.map((contract) => (
                         <MenuItem key={contract.id} value={contract.id}>
                           {contract.contract_number} - {formatCurrency(contract.value, contract.currency)}
                         </MenuItem>
                       ))}
                     </Select>
+                    {companyId && contractsStatus === 'failed' && (
+                      <FormHelperText>The company's contracts could not be loaded.</FormHelperText>
+                    )}
                   </FormControl>
                 </Grid>
                 <Grid item xs={12} md={6}>

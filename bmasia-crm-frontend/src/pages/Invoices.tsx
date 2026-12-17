@@ -53,7 +53,7 @@ import {
   Cancel,
   Sort,
 } from '@mui/icons-material';
-import { Invoice, ApiResponse, Company, Contract } from '../types';
+import { Invoice, ApiResponse, Company } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import InvoiceForm from '../components/InvoiceForm';
 import InvoiceDetail from '../components/InvoiceDetail';
@@ -97,7 +97,6 @@ const Invoices: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
-  const [contracts, setContracts] = useState<Contract[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -196,22 +195,12 @@ const Invoices: React.FC = () => {
     }
   };
 
-  const loadContracts = async () => {
-    try {
-      const response = await ApiService.getContracts({ page_size: 100 });
-      setContracts(response.results);
-    } catch (err) {
-      logApiError('Failed to load contracts:', err);
-    }
-  };
-
   useEffect(() => {
     loadInvoices();
   }, [loadInvoices]);
 
   useEffect(() => {
     loadCompanies();
-    loadContracts();
   }, []);
 
   // Auto-open invoice form from query params (e.g., from Contract/Quote detail)
@@ -792,7 +781,6 @@ const Invoices: React.FC = () => {
         invoice={selectedInvoice}
         mode={formMode}
         companies={companies}
-        contracts={contracts}
         initialCompanyId={initialCompanyId}
         initialContractId={initialContractId}
       />

@@ -10,6 +10,7 @@ jest.mock('../services/api', () => ({
     createInvoice: jest.fn(),
     updateInvoice: jest.fn(),
     getNextInvoiceNumber: jest.fn(),
+    getContracts: jest.fn(),
   },
 }));
 
@@ -41,7 +42,7 @@ const storedInvoice: any = {
 };
 
 const form = (props: any = {}) => (
-  <InvoiceForm open mode="edit" invoice={storedInvoice} companies={companies} contracts={contracts}
+  <InvoiceForm open mode="edit" invoice={storedInvoice} companies={companies}
     onClose={jest.fn()} onSave={jest.fn()} {...props} />
 );
 
@@ -49,6 +50,7 @@ beforeEach(() => {
   api.createInvoice.mockReset().mockResolvedValue({ id: 'new' });
   api.updateInvoice.mockReset().mockResolvedValue({ id: 'inv-1' });
   api.getNextInvoiceNumber.mockReset().mockResolvedValue('INV-TEST-0002');
+  api.getContracts.mockReset().mockResolvedValue({ results: contracts });
 });
 
 const dateInput = (label: string) =>

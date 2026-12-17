@@ -12,6 +12,7 @@ jest.mock('../services/api', () => ({
     getMasterAgreements: jest.fn(),
     getContractTemplates: jest.fn(),
     getNextInvoiceNumber: jest.fn(),
+    getContracts: jest.fn(),
     updateInvoice: jest.fn(),
     updateContract: jest.fn(),
     createContract: jest.fn(),
@@ -28,6 +29,7 @@ beforeEach(() => {
   (ApiService.getMasterAgreements as jest.Mock).mockResolvedValue([]);
   (ApiService.getContractTemplates as jest.Mock).mockResolvedValue({ results: [] });
   (ApiService.getNextInvoiceNumber as jest.Mock).mockResolvedValue('INV-TH-TEST');
+  (ApiService.getContracts as jest.Mock).mockResolvedValue({ results: [] });
 });
 
 async function selectIssuer(entity: string) {
@@ -43,7 +45,7 @@ test('invoice can use Thailand issuer in USD for a Hong Kong customer and retain
     line_items: [{ product_service: 'Beat Breeze', description: 'Lobby', quantity: 1, unit_price: 260, tax_rate: 0, total: 260 }],
   } as Invoice;
   (ApiService.updateInvoice as jest.Mock).mockResolvedValue(invoice);
-  render(<InvoiceForm open onClose={jest.fn()} onSave={jest.fn()} invoice={invoice} mode="edit" companies={companies} contracts={[]} />);
+  render(<InvoiceForm open onClose={jest.fn()} onSave={jest.fn()} invoice={invoice} mode="edit" companies={companies} />);
   await selectIssuer('BMAsia (Thailand) Co., Ltd.');
   expect(screen.getByRole('combobox', { name: 'Currency' }).textContent).toBe('USD');
   expect((screen.getByRole('textbox', { name: 'Payment Terms (shown on PDF)' }) as HTMLInputElement).value).toBe('Agreed custom payment instructions.');
