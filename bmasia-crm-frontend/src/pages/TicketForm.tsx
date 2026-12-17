@@ -23,7 +23,8 @@ import { addDays } from 'date-fns';
 import { DateTimePicker } from '@mui/x-date-pickers/DateTimePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
-import { Company, Contact, User, Ticket } from '../types';
+import { Company, User, Ticket } from '../types';
+import CompanyRecordSelect from '../components/CompanyRecordSelect';
 import ApiService from '../services/api';
 import { logApiError } from '../utils/logApiError';
 
@@ -64,6 +65,7 @@ const TicketForm: React.FC = () => {
   // Form state
   const [company, setCompany] = useState('');
   const [contact, setContact] = useState<string | null>(null);
+  const [storedContactName, setStoredContactName] = useState<string | null>(null);
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<'low' | 'medium' | 'high' | 'urgent'>('medium');
@@ -75,10 +77,9 @@ const TicketForm: React.FC = () => {
 
   // Data state
   const [companies, setCompanies] = useState<Company[]>([]);
-  const [contacts, setContacts] = useState<Contact[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [zones, setZones] = useState<any[]>([]);
-  const [selectedCompany, setSelectedCompany] = useState<Company | null>(null);
+  const selectedCompany = companies.find(c => c.id === company) || null;
 
   // UI state
   const [loading, setLoading] = useState(false);
@@ -97,13 +98,11 @@ const TicketForm: React.FC = () => {
     loadUsers();
   }, []);
 
-  // Load contacts and zones when company changes
+  // Load zones when company changes
   useEffect(() => {
     if (company) {
-      loadContacts(company);
       loadZones(company);
     } else {
-      setContacts([]);
       setZones([]);
       setZone(null);
     }
@@ -128,7 +127,6 @@ const TicketForm: React.FC = () => {
       if (preselectedCompanyId && !isEditMode) {
         const found = companiesData.find((c: any) => c.id === preselectedCompanyId);
         if (found) {
-          setSelectedCompany(found as any);
           setCompany(found.id);
         }
       }
@@ -145,15 +143,6 @@ const TicketForm: React.FC = () => {
     } catch (err: any) {
       logApiError('Failed to load users:', err);
       setError('Failed to load users');
-    }
-  };
-
-  const loadContacts = async (companyId: string) => {
-    try {
-      const response = await ApiService.getContacts({ company: companyId });
-      setContacts(response.results);
-    } catch (err: any) {
-      logApiError('Failed to load contacts:', err);
     }
   };
 
@@ -183,6 +172,7 @@ const TicketForm: React.FC = () => {
       // Set form values
       setCompany(ticket.company);
       setContact(ticket.contact);
+      setStoredContactName(ticket.contact_name);
       setSubject(ticket.subject);
       setDescription(ticket.description);
       setPriority(ticket.priority);
@@ -191,12 +181,6 @@ const TicketForm: React.FC = () => {
       setDueDate(ticket.due_date ? new Date(ticket.due_date) : null);
       setTags(ticket.tags || '');
       setZone(ticket.zone || null);
-
-      // Set selected company for autocomplete
-      const companyObj = companies.find(c => c.id === ticket.company);
-      if (companyObj) {
-        setSelectedCompany(companyObj);
-      }
     } catch (err: any) {
       logApiError('Failed to load ticket:', err);
       setError(`Failed to load ticket: ${err.response?.data?.detail || err.message}`);
@@ -284,7 +268,6 @@ const TicketForm: React.FC = () => {
   };
 
   const handleCompanyChange = (_: any, value: Company | null) => {
-    setSelectedCompany(value);
     setCompany(value?.id || '');
     setContact(null); // Reset contact when company changes
     setZone(null); // Reset zone when company changes
@@ -380,28 +363,17 @@ const TicketForm: React.FC = () => {
 
           {/* Contact - Optional */}
           <Grid item xs={12}>
-            <FormControl fullWidth disabled={!company || loading}>
-              <InputLabel>Contact</InputLabel>
-              <Select
-                value={contact || ''}
-                onChange={(e) => setContact(e.target.value || null)}
-                label="Contact"
-              >
-                <MenuItem value="">
-                  <em>None</em>
-                </MenuItem>
-                {contacts.map((contactOption) => (
-                  <MenuItem key={contactOption.id} value={contactOption.id}>
-                    {contactOption.name} ({contactOption.email})
-                  </MenuItem>
-                ))}
-              </Select>
-              {!company && (
-                <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, ml: 1.5 }}>
-                  Select a company first
-                </Typography>
-              )}
-            </FormControl>
+            <CompanyRecordSelect
+              kind="contacts"
+              label="Contact"
+              companyId={company}
+              value={contact}
+              valueName={storedContactName}
+              getLabel={(option) => `${option.name} (${option.email})`}
+              onChange={setContact}
+              disabled={loading}
+              helperText={company ? undefined : 'Select a company first'}
+            />
           </Grid>
 
           {/* Subject - Required */}

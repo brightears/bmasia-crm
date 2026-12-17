@@ -246,11 +246,11 @@ export interface Task {
   due_date?: string;
   completed_at?: string;
   is_overdue: boolean;
-  related_opportunity?: string;
+  related_opportunity?: string | null;
   related_opportunity_name?: string;
-  related_contract?: string;
+  related_contract?: string | null;
   related_contract_number?: string;
-  related_contact?: string;
+  related_contact?: string | null;
   related_contact_name?: string;
   comments?: TaskComment[];
   created_at: string;
@@ -294,7 +294,7 @@ export interface OpportunityActivity {
   opportunity: string;
   user: string;
   user_name: string;
-  contact?: string;
+  contact?: string | null;
   contact_name?: string;
   activity_type: 'Call' | 'Email' | 'Meeting' | 'Demo' | 'Proposal' | 'Follow-up' | 'Quote' | 'Contract' | 'Other';
   subject: string;
