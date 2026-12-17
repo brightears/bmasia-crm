@@ -41,6 +41,7 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Quote, QuoteLineItem, Company, Contact, Opportunity } from '../types';
+import { calculateQuoteTotals, wholeQuoteDiscount } from '../utils/quoteTotals';
 import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
@@ -354,41 +355,9 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     }
   };
 
-  const calculateTotals = () => {
-    // Helper function to round to 2 decimal places to avoid floating-point precision errors
-    const roundTo2Decimals = (value: number): number => {
-      return Math.round(value * 100) / 100;
-    };
-
-    const subtotal = lineItems.reduce((sum, item) => {
-      const itemSubtotal = item.quantity * item.unit_price;
-      const discountAmount = itemSubtotal * (item.discount_percentage / 100);
-      return sum + (itemSubtotal - discountAmount);
-    }, 0);
-
-    const totalTaxAmount = lineItems.reduce((sum, item) => {
-      const itemSubtotal = item.quantity * item.unit_price;
-      const discountAmount = itemSubtotal * (item.discount_percentage / 100);
-      const afterDiscount = itemSubtotal - discountAmount;
-      const taxAmount = afterDiscount * (item.tax_rate / 100);
-      return sum + taxAmount;
-    }, 0);
-
-    const totalDiscountAmount = lineItems.reduce((sum, item) => {
-      const itemSubtotal = item.quantity * item.unit_price;
-      const discountAmount = itemSubtotal * (item.discount_percentage / 100);
-      return sum + discountAmount;
-    }, 0);
-
-    const total = subtotal + totalTaxAmount;
-
-    return {
-      subtotal: roundTo2Decimals(subtotal),
-      taxAmount: roundTo2Decimals(totalTaxAmount),
-      discountAmount: roundTo2Decimals(totalDiscountAmount),
-      total: roundTo2Decimals(total)
-    };
-  };
+  // A discount on the whole quote (set by an agent) is kept when the quote is edited here.
+  const calculateTotals = () =>
+    calculateQuoteTotals(lineItems, mode === 'edit' && quote ? wholeQuoteDiscount(quote) : undefined);
 
   const handleSubmit = async () => {
     try {
@@ -946,14 +915,25 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                           {formatCurrency(totals.subtotal)}
                         </Typography>
                       </Grid>
-                      <Grid item xs={6}>
-                        <Typography variant="body2">Discount:</Typography>
-                      </Grid>
-                      <Grid item xs={6}>
-                        <Typography variant="body2" align="right" color="error.main">
-                          -{formatCurrency(totals.discountAmount)}
-                        </Typography>
-                      </Grid>
+                      {totals.lineDiscounts > 0 && (
+                        <Grid item xs={12}>
+                          <Typography variant="caption" color="text.secondary">
+                            Line discounts of {formatCurrency(totals.lineDiscounts)} are already taken off
+                          </Typography>
+                        </Grid>
+                      )}
+                      {totals.discountAmount > 0 && (
+                        <>
+                          <Grid item xs={6}>
+                            <Typography variant="body2">Discount on the whole quote:</Typography>
+                          </Grid>
+                          <Grid item xs={6}>
+                            <Typography variant="body2" align="right" color="error.main">
+                              -{formatCurrency(totals.discountAmount)}
+                            </Typography>
+                          </Grid>
+                        </>
+                      )}
                       <Grid item xs={6}>
                         <Typography variant="body2">{getTaxLabel()}</Typography>
                       </Grid>

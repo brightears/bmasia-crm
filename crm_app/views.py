@@ -7246,8 +7246,20 @@ class QuoteViewSet(BaseModelViewSet):
 
         return queryset
 
+    @staticmethod
+    def _drop_copied_line_discounts(serializer):
+        """Subtract line discounts once when the write repeats them in discount_amount."""
+        from crm_app.services.quote_discounts import sends_copied_line_discounts
+        if sends_copied_line_discounts(serializer.validated_data, serializer.instance):
+            serializer.validated_data['discount_amount'] = Decimal('0')
+
+    def perform_update(self, serializer):
+        self._drop_copied_line_discounts(serializer)
+        super().perform_update(serializer)
+
     def perform_create(self, serializer):
         """Auto-create or link Opportunity when a Quote is created without one."""
+        self._drop_copied_line_discounts(serializer)
         instance = serializer.save(created_by=self.request.user)
 
         # If the quote already has an opportunity linked, just log and return
