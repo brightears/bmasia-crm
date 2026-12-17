@@ -66,6 +66,12 @@ def subscription_unit_suffix(quote):
     return "per zone / year"
 
 
+def line_discount_suffix(item):
+    """Line under a discounted amount, e.g. "12.5% discount"; empty without a discount."""
+    percentage = _decimal_value(getattr(item, "discount_percentage", 0))
+    return f"\n{percentage.normalize():f}% discount" if percentage > 0 else ""
+
+
 def _quote_totals(quote, line_items, format_duration, entity):
     currency = quote.currency
     duration_months = quote.contract_duration_months or 12
@@ -272,7 +278,7 @@ def build_quote_pdf_v2(
             description_cell,
             quantity(item_quantity),
             unit_value,
-            money(quote.currency, _decimal_value(getattr(item, "line_total", 0))),
+            money(quote.currency, _decimal_value(getattr(item, "line_total", 0))) + line_discount_suffix(item),
         ])
 
     group_rows = set()

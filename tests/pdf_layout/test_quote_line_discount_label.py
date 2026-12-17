@@ -96,10 +96,10 @@ def test_a_line_discount_and_a_whole_quote_discount_both_show():
 
 def test_a_discounted_line_keeps_its_label_on_its_own_page():
     pages = _pages([
-        _item("1000.00", "10.00", description=f"ZONE{number:02d} " + "detail " * 30) for number in range(1, 13)
+        _item("1000.00", "10.00", description=f"ROOM{number:02d} " + "detail " * 30) for number in range(1, 13)
     ])
 
     assert len(pages) > 2
     for page in pages:
-        assert page.count("% discount") == page.count("ZONE")
+        assert page.count("% discount") == page.count("ROOM")
     assert sum(page.count("% discount") for page in pages) == 12
