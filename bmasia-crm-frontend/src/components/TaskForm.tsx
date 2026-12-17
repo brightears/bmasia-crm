@@ -32,10 +32,8 @@ import {
   Task,
   User,
   Company,
-  Opportunity,
-  Contract,
-  Contact,
 } from '../types';
+import CompanyRecordSelect from './CompanyRecordSelect';
 import { logApiError } from '../utils/logApiError';
 
 interface TaskFormProps {
@@ -46,9 +44,6 @@ interface TaskFormProps {
   mode: 'create' | 'edit';
   users: User[];
   companies: Company[];
-  opportunities: Opportunity[];
-  contracts: Contract[];
-  contacts: Contact[];
   initialTaskType?: string | null;
 }
 
@@ -83,9 +78,6 @@ const TaskForm: React.FC<TaskFormProps> = ({
   mode,
   users,
   companies,
-  opportunities,
-  contracts,
-  contacts,
   initialTaskType,
 }) => {
   const [formData, setFormData] = useState<Partial<Task>>({
@@ -138,6 +130,12 @@ const TaskForm: React.FC<TaskFormProps> = ({
     }));
   };
 
+  const handleCompanyChange = (company: string) => {
+    setFormData(prev => (company === prev.company
+      ? prev
+      : { ...prev, company, related_opportunity: null, related_contract: null, related_contact: null }));
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setLoading(true);
@@ -159,9 +157,10 @@ const TaskForm: React.FC<TaskFormProps> = ({
         title: formData.title?.trim(),
         description: formData.description?.trim() || '',
         due_date: formData.due_date || undefined,
-        related_opportunity: formData.related_opportunity || undefined,
-        related_contract: formData.related_contract || undefined,
-        related_contact: formData.related_contact || undefined,
+        // null, because the API keeps the stored record when the field is left out
+        related_opportunity: formData.related_opportunity || null,
+        related_contract: formData.related_contract || null,
+        related_contact: formData.related_contact || null,
       };
 
       await onSave(taskData);
@@ -187,21 +186,6 @@ const TaskForm: React.FC<TaskFormProps> = ({
   const getUserName = (userId: string) => {
     const user = users.find(u => u.id === userId);
     return user ? `${user.first_name} ${user.last_name}` : '';
-  };
-
-  const getRelatedOpportunities = () => {
-    if (!formData.company) return [];
-    return opportunities.filter(o => o.company === formData.company);
-  };
-
-  const getRelatedContracts = () => {
-    if (!formData.company) return [];
-    return contracts.filter(c => c.company === formData.company);
-  };
-
-  const getRelatedContacts = () => {
-    if (!formData.company) return [];
-    return contacts.filter(c => c.company === formData.company);
   };
 
   return (
@@ -278,7 +262,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
                 <Select
                   value={formData.company || ''}
                   label="Company *"
-                  onChange={(e) => handleChange('company', e.target.value)}
+                  onChange={(e) => handleCompanyChange(e.target.value)}
                   disabled={loading}
                   startAdornment={
                     <InputAdornment position="start">
@@ -405,66 +389,42 @@ const TaskForm: React.FC<TaskFormProps> = ({
             </Grid>
 
             <Grid item xs={12} sm={6}>
-              <FormControl fullWidth>
-                <InputLabel>Related Opportunity</InputLabel>
-                <Select
-                  value={formData.related_opportunity || ''}
-                  label="Related Opportunity"
-                  onChange={(e) => handleChange('related_opportunity', e.target.value || undefined)}
-                  disabled={loading || !formData.company}
-                >
-                  <MenuItem value="">
-                    <em>None</em>
-                  </MenuItem>
-                  {getRelatedOpportunities().map((opportunity) => (
-                    <MenuItem key={opportunity.id} value={opportunity.id}>
-                      {opportunity.name}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <CompanyRecordSelect
+                kind="opportunities"
+                label="Related Opportunity"
+                companyId={formData.company}
+                value={formData.related_opportunity}
+                valueName={formData.related_opportunity_name}
+                getLabel={(opportunity) => opportunity.name}
+                onChange={(id) => handleChange('related_opportunity', id)}
+                disabled={loading}
+              />
             </Grid>
 
             <Grid item xs={12} sm={6}>
-              <FormControl fullWidth>
-                <InputLabel>Related Contract</InputLabel>
-                <Select
-                  value={formData.related_contract || ''}
-                  label="Related Contract"
-                  onChange={(e) => handleChange('related_contract', e.target.value || undefined)}
-                  disabled={loading || !formData.company}
-                >
-                  <MenuItem value="">
-                    <em>None</em>
-                  </MenuItem>
-                  {getRelatedContracts().map((contract) => (
-                    <MenuItem key={contract.id} value={contract.id}>
-                      {contract.contract_number}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <CompanyRecordSelect
+                kind="contracts"
+                label="Related Contract"
+                companyId={formData.company}
+                value={formData.related_contract}
+                valueName={formData.related_contract_number}
+                getLabel={(contract) => contract.contract_number}
+                onChange={(id) => handleChange('related_contract', id)}
+                disabled={loading}
+              />
             </Grid>
 
             <Grid item xs={12} sm={6}>
-              <FormControl fullWidth>
-                <InputLabel>Related Contact</InputLabel>
-                <Select
-                  value={formData.related_contact || ''}
-                  label="Related Contact"
-                  onChange={(e) => handleChange('related_contact', e.target.value || undefined)}
-                  disabled={loading || !formData.company}
-                >
-                  <MenuItem value="">
-                    <em>None</em>
-                  </MenuItem>
-                  {getRelatedContacts().map((contact) => (
-                    <MenuItem key={contact.id} value={contact.id}>
-                      {contact.name}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <CompanyRecordSelect
+                kind="contacts"
+                label="Related Contact"
+                companyId={formData.company}
+                value={formData.related_contact}
+                valueName={formData.related_contact_name}
+                getLabel={(contact) => contact.name}
+                onChange={(id) => handleChange('related_contact', id)}
+                disabled={loading}
+              />
             </Grid>
           </Grid>
         </DialogContent>

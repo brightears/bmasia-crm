@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ActivityForm from './ActivityForm';
 import ApiService from '../services/api';
 
@@ -44,6 +44,7 @@ afterEach(() => jest.restoreAllMocks());
 const edit = (props: any = {}) => render(<ActivityForm open mode="edit" activity={activity} onClose={noop} onSave={noop} {...props} />);
 const contact = () => screen.getByLabelText('Contact');
 const choose = async (input: HTMLElement, name: string) => {
+  act(() => input.focus());
   fireEvent.mouseDown(input);
   fireEvent.change(input, { target: { value: name } });
   fireEvent.click(await screen.findByRole('option', { name: new RegExp(`^${name} `) }));
