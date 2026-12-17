@@ -44,6 +44,7 @@ import { ContractDocument } from '../types';
 import ApiService from '../services/api';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
 import { logApiError } from '../utils/logApiError';
+import { formatCalendarDate } from '../utils/calendarDate';
 
 interface ContractDocumentsProps {
   contractId: string;
@@ -138,7 +139,7 @@ const ContractDocuments: React.FC<ContractDocumentsProps> = ({ contractId }) => 
       formData.append('is_signed', uploadData.is_signed.toString());
 
       if (uploadData.is_signed && uploadData.signed_date) {
-        formData.append('signed_date', uploadData.signed_date.toISOString().split('T')[0]);
+        formData.append('signed_date', formatCalendarDate(uploadData.signed_date));
       }
 
       if (uploadData.notes) {

@@ -26,6 +26,7 @@ import { useNavigate } from 'react-router-dom';
 import { Company, Zone, ClientTechDetail } from '../types';
 import ApiService from '../services/api';
 import { logApiError } from '../utils/logApiError';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface ClientTechDetailFormProps {
   open: boolean;
@@ -174,10 +175,10 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
         comments: detail.comments || '',
       });
       // Set date fields
-      setInstallDate(detail.install_date ? new Date(detail.install_date + 'T00:00:00') : null);
-      setCommencementDate(detail.commencement_date ? new Date(detail.commencement_date + 'T00:00:00') : null);
-      setActivationDate(detail.activation_date ? new Date(detail.activation_date + 'T00:00:00') : null);
-      setExpiryDate(detail.expiry_date ? new Date(detail.expiry_date + 'T00:00:00') : null);
+      setInstallDate(parseCalendarDate(detail.install_date));
+      setCommencementDate(parseCalendarDate(detail.commencement_date));
+      setActivationDate(parseCalendarDate(detail.activation_date));
+      setExpiryDate(parseCalendarDate(detail.expiry_date));
       // Set selected company object for Autocomplete
       const company = companies.find(c => c.id === detail.company) || null;
       setSelectedCompany(company);
@@ -281,11 +282,11 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
         soundcard_channel: form.soundcard_channel,
         bms_license: form.bms_license,
         additional_hardware: form.additional_hardware,
-        install_date: installDate ? installDate.toISOString().split('T')[0] : null,
-        commencement_date: commencementDate ? commencementDate.toISOString().split('T')[0] : null,
-        activation_date: activationDate ? activationDate.toISOString().split('T')[0] : null,
+        install_date: installDate ? formatCalendarDate(installDate) : null,
+        commencement_date: commencementDate ? formatCalendarDate(commencementDate) : null,
+        activation_date: activationDate ? formatCalendarDate(activationDate) : null,
         lim_source: form.lim_source,
-        expiry_date: expiryDate ? expiryDate.toISOString().split('T')[0] : null,
+        expiry_date: expiryDate ? formatCalendarDate(expiryDate) : null,
         pc_name: form.pc_name,
         pc_make: form.pc_make,
         pc_model: form.pc_model,

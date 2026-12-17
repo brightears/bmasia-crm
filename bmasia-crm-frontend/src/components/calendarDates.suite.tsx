@@ -230,7 +230,7 @@ export const describeCalendarDates = (zone: string) => {
     beforeEach(() => { jest.useFakeTimers('modern').setSystemTime(new Date(now)); });
 
     test('new invoice', async () => {
-      render(<InvoiceForm open mode="create" initialCompanyId="co-1" companies={[company]} contracts={[]} onClose={noop} onSave={noop} />);
+      render(<InvoiceForm open mode="create" invoice={null} initialCompanyId="co-1" companies={[company]} contracts={[]} onClose={noop} onSave={noop} />);
       await waitFor(() => expect(screen.getByLabelText(/^Invoice Number/)).toHaveValue('TEST-INV-2'));
       fireEvent.change(screen.getAllByPlaceholderText(/description/i)[0], { target: { value: 'Lobby' } });
       expect(await saved(/^Create Invoice/, 'createInvoice')).toMatchObject({ issue_date: today, due_date: plus(0, 30) });
@@ -264,7 +264,7 @@ export const describeCalendarDates = (zone: string) => {
   });
 
   test('an invoice started from a contract takes the contract dates as service period', async () => {
-    render(<InvoiceForm open mode="create" initialCompanyId="co-1" initialContractId="ct-1" companies={[company]} contracts={[contract]}
+    render(<InvoiceForm open mode="create" invoice={null} initialCompanyId="co-1" initialContractId="ct-1" companies={[company]} contracts={[contract]}
       onClose={noop} onSave={noop} />);
     await waitFor(() => expect(screen.getByLabelText(/^Invoice Number/)).toHaveValue('TEST-INV-2'));
     expect(await saved(/^Create Invoice/, 'createInvoice')).toMatchObject({

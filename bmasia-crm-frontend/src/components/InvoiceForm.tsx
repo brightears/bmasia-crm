@@ -46,6 +46,7 @@ import DocumentIssuerField from './DocumentIssuerField';
 import { DOCUMENT_BILLING_ENTITIES, effectiveBillingEntity, issuerPaymentTerms, documentValidationMessage } from '../utils/documentTailoring';
 import { documentZoneLinks } from '../utils/contractZones';
 import { formatMoney } from '../theme';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface InvoiceFormProps {
   open: boolean;
@@ -278,9 +279,9 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setCompanyId(invoice.company || '');
     setContractId(invoice.contract || '');
     setSchedule({
-      issueDate: new Date(invoice.issue_date),
+      issueDate: parseCalendarDate(invoice.issue_date),
       paymentTerms: invoice.payment_terms || 'Net 30',
-      dueDate: invoice.due_date ? new Date(invoice.due_date) : null,
+      dueDate: parseCalendarDate(invoice.due_date),
     });
     setPaymentTermsText(invoice.payment_terms_text || '');
     setNotes(invoice.notes || '');
@@ -298,8 +299,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setBillingEntity(invoice.billing_entity || '');
     currencyEdited.current = true;
     paymentTextEdited.current = true;
-    setServicePeriodStart(invoice.service_period_start ? new Date(invoice.service_period_start) : null);
-    setServicePeriodEnd(invoice.service_period_end ? new Date(invoice.service_period_end) : null);
+    setServicePeriodStart(parseCalendarDate(invoice.service_period_start));
+    setServicePeriodEnd(parseCalendarDate(invoice.service_period_end));
     setPropertyName(invoice.property_name || '');
     setSendEmail(false);
     setError('');
@@ -461,10 +462,10 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
       // Auto-fill service period from contract dates
       if (selectedContract.start_date) {
-        setServicePeriodStart(new Date(selectedContract.start_date));
+        setServicePeriodStart(parseCalendarDate(selectedContract.start_date));
       }
       if (selectedContract.end_date) {
-        setServicePeriodEnd(new Date(selectedContract.end_date));
+        setServicePeriodEnd(parseCalendarDate(selectedContract.end_date));
       }
 
       // Auto-fill property name from contract zones
@@ -569,10 +570,10 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
         invoice_number: invoiceNumber,
         company: companyId,
         contract: contractId || null,
-        issue_date: issueDate.toISOString().split('T')[0],
-        due_date: dueDate.toISOString().split('T')[0],
-        service_period_start: servicePeriodStart ? servicePeriodStart.toISOString().split('T')[0] : null,
-        service_period_end: servicePeriodEnd ? servicePeriodEnd.toISOString().split('T')[0] : null,
+        issue_date: formatCalendarDate(issueDate),
+        due_date: formatCalendarDate(dueDate),
+        service_period_start: servicePeriodStart ? formatCalendarDate(servicePeriodStart) : null,
+        service_period_end: servicePeriodEnd ? formatCalendarDate(servicePeriodEnd) : null,
         property_name: propertyName,
         payment_terms: paymentTerms,
         payment_terms_text: paymentTermsText,
@@ -960,8 +961,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                                 Service Period:
                               </Typography>
                               <DatePicker
-                                value={item.service_period_start ? new Date(item.service_period_start) : null}
-                                onChange={(date) => handleLineItemChange(index, 'service_period_start', date ? date.toISOString().split('T')[0] : null)}
+                                value={parseCalendarDate(item.service_period_start)}
+                                onChange={(date) => handleLineItemChange(index, 'service_period_start', date ? formatCalendarDate(date) : null)}
                                 slotProps={{
                                   textField: {
                                     size: 'small',
@@ -973,8 +974,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                               />
                               <Typography variant="caption" color="text.secondary">to</Typography>
                               <DatePicker
-                                value={item.service_period_end ? new Date(item.service_period_end) : null}
-                                onChange={(date) => handleLineItemChange(index, 'service_period_end', date ? date.toISOString().split('T')[0] : null)}
+                                value={parseCalendarDate(item.service_period_end)}
+                                onChange={(date) => handleLineItemChange(index, 'service_period_end', date ? formatCalendarDate(date) : null)}
                                 slotProps={{
                                   textField: {
                                     size: 'small',

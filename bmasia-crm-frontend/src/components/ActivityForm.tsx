@@ -41,6 +41,7 @@ import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { OpportunityActivity, Contact, Opportunity, User } from '../types';
 import ApiService from '../services/api';
 import { logApiError } from '../utils/logApiError';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface ActivityFormProps {
   open: boolean;
@@ -537,9 +538,9 @@ const ActivityForm: React.FC<ActivityFormProps> = ({
               <Grid item xs={12} sm={6}>
                 <DatePicker
                   label="Follow-up Date *"
-                  value={formData.next_action_date ? new Date(formData.next_action_date) : null}
+                  value={parseCalendarDate(formData.next_action_date)}
                   onChange={(newValue) => {
-                    handleInputChange('next_action_date', newValue ? newValue.toISOString().split('T')[0] : undefined);
+                    handleInputChange('next_action_date', newValue ? formatCalendarDate(newValue) : undefined);
                   }}
                   slotProps={{
                     textField: {

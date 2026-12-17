@@ -58,6 +58,7 @@ import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentLineTax, documentValidationMessage } from '../utils/documentTailoring';
 import { formatMoney } from '../theme';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface ContractFormProps {
   open: boolean;
@@ -336,8 +337,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
       contract_type: contract.contract_type,
       contract_category: contract.contract_category || 'standard',
       status: contract.status,
-      start_date: contract.start_date ? new Date(contract.start_date) : null,
-      end_date: contract.end_date ? new Date(contract.end_date) : null,
+      start_date: parseCalendarDate(contract.start_date),
+      end_date: parseCalendarDate(contract.end_date),
       value: contract.value.toString(),
       currency: contract.currency,
       billing_entity: contract.billing_entity || '',
@@ -371,8 +372,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
 
     // Derive duration from existing start/end dates
     if (contract.start_date && contract.end_date) {
-      const start = new Date(contract.start_date);
-      const end = new Date(contract.end_date);
+      const start = parseCalendarDate(contract.start_date)!;
+      const end = parseCalendarDate(contract.end_date)!;
       let months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
       if (end.getDate() >= start.getDate()) months += 0; // no adjustment needed
       const isPreset = [6, 12, 24, 36].includes(months);
@@ -791,8 +792,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
         ...formData,
         value: calculatedValue,
         discount_percentage: parseFloat(formData.discount_percentage) || 0,
-        start_date: formData.start_date.toISOString().split('T')[0],
-        end_date: formData.end_date.toISOString().split('T')[0],
+        start_date: formatCalendarDate(formData.start_date),
+        end_date: formatCalendarDate(formData.end_date),
         additional_customer_signatories: additionalSignatories.length > 0 ? additionalSignatories : [],
         preamble_template: selectedTemplate || null,
         custom_service_items: formData.custom_service_items.filter(item => item.name.trim() || item.description.trim()),
