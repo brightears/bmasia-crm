@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InvoiceForm from './InvoiceForm';
 import ContractForm from './ContractForm';
 import ApiService from '../services/api';
-import { Company, Contract, Invoice } from '../types';
+import { CompanyOption, Contract, Invoice } from '../types';
 
 jest.mock('../services/api', () => ({
   __esModule: true,
@@ -19,9 +19,9 @@ jest.mock('../services/api', () => ({
   },
 }));
 
-const companies = [{
+const companies: CompanyOption[] = [{
   id: 'hk-customer', name: 'Hong Kong Test Customer', country: 'Hong Kong', billing_entity: 'BMAsia Limited',
-}] as Company[];
+}];
 
 beforeEach(() => {
   jest.clearAllMocks();
