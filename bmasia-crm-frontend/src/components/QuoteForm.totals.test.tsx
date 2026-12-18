@@ -82,7 +82,7 @@ const cases: [string, Line[], Record<string, number>, string][] = [
 
 test.each(cases)('editing sends line discounts in the subtotal only: %s', async (_name, lines, expected) => {
   const payload = await editAndSave(storedQuote(lines, {
-    subtotal: '0.00', tax_amount: '0.00', discount_amount: '0.00', total_value: '0.00',
+    subtotal: '0.00', tax_amount: expected.tax_amount.toFixed(2), discount_amount: '0.00', total_value: '0.00',
   }));
   expect(payload).toMatchObject({ ...expected, discount_amount: 0 });
 });

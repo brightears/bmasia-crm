@@ -648,6 +648,8 @@ export interface QuoteLineItem {
   description: string;
   quantity: number;
   unit_price: number;
+  /** List price per unit, printed on the PDF for complimentary items. Set by agents; the form does not show it. */
+  unit_value?: number | null;
   discount_percentage: number;
   tax_rate: number;
   line_total: number;

@@ -41,7 +41,7 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Quote, QuoteLineItem, Company, Contact, Opportunity } from '../types';
-import { calculateQuoteTotals, wholeQuoteDiscount } from '../utils/quoteTotals';
+import { calculateQuoteTotals, droppedTax, storedTax, wholeQuoteDiscount } from '../utils/quoteTotals';
 import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
@@ -314,6 +314,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       // Handle product selection from dropdown
       if (field === 'product_code') {
         const product = PRODUCT_OPTIONS.find(p => p.code === value);
+        newItems[index] = { ...newItems[index], unit_value: null }; // the list price belonged to the previous product
         if (product && product.code !== 'custom') {
           newItems[index] = {
             ...newItems[index],
@@ -355,9 +356,11 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     }
   };
 
-  // A discount on the whole quote (set by an agent) is kept when the quote is edited here.
-  const calculateTotals = () =>
-    calculateQuoteTotals(lineItems, mode === 'edit' && quote ? wholeQuoteDiscount(quote) : undefined);
+  // A discount on the whole quote (set by an agent) is kept when the quote is edited here,
+  // and so is the stored tax until the amounts or tax rates of the lines change.
+  const calculateTotals = () => (mode === 'edit' && quote
+    ? calculateQuoteTotals(lineItems, wholeQuoteDiscount(quote), storedTax(quote, lineItems))
+    : calculateQuoteTotals(lineItems));
 
   const handleSubmit = async () => {
     try {
@@ -372,6 +375,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         description: item.description,
         quantity: item.quantity,
         unit_price: item.unit_price,
+        unit_value: item.unit_value,
         discount_percentage: item.discount_percentage,
         tax_rate: item.tax_rate,
       }));
@@ -407,7 +411,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       }
 
       onSave(savedQuote);
-      onClose();
+      handleClose();
     } catch (err: any) {
       setError(documentValidationMessage(err.response?.data, 'Failed to save quote'));
     } finally {
@@ -458,6 +462,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   const formatCurrency = (value: number): string => formatMoney(value, formData.currency);
 
   const totals = calculateTotals();
+  const taxNoLongerIncluded = mode === 'edit' && quote ? droppedTax(quote, totals.taxAmount) : 0;
 
   // Determine tax label based on company country or billing entity
   const getTaxLabel = (): string => {
@@ -942,6 +947,15 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                           {formatCurrency(totals.taxAmount)}
                         </Typography>
                       </Grid>
+                      {quote && taxNoLongerIncluded > 0 && (
+                        <Grid item xs={12}>
+                          {/* Wraps to the width of the totals box instead of stretching it */}
+                          <Alert severity="warning" sx={{ width: 0, minWidth: '100%' }}>
+                            This quote's tax of {formatMoney(taxNoLongerIncluded, quote.currency)} is no longer included,
+                            because the lines changed. Set the Tax % on the lines to add tax.
+                          </Alert>
+                        </Grid>
+                      )}
                       <Divider sx={{ width: '100%', my: 1 }} />
                       <Grid item xs={6}>
                         <Typography variant="h6">Total:</Typography>

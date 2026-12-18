@@ -408,14 +408,18 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
                           {formatCurrency(quoteDetail.subtotal, quoteDetail.currency)}
                         </Typography>
                       </Grid>
-                      <Grid item xs={6}>
-                        <Typography variant="body2">Discount:</Typography>
-                      </Grid>
-                      <Grid item xs={6}>
-                        <Typography variant="body2" align="right" color="error.main">
-                          -{formatCurrency(quoteDetail.discount_amount, quoteDetail.currency)}
-                        </Typography>
-                      </Grid>
+                      {quoteDetail.discount_amount > 0 && (
+                        <>
+                          <Grid item xs={6}>
+                            <Typography variant="body2">Discount:</Typography>
+                          </Grid>
+                          <Grid item xs={6}>
+                            <Typography variant="body2" align="right" color="error.main">
+                              -{formatCurrency(quoteDetail.discount_amount, quoteDetail.currency)}
+                            </Typography>
+                          </Grid>
+                        </>
+                      )}
                       <Grid item xs={6}>
                         <Typography variant="body2">Tax:</Typography>
                       </Grid>
