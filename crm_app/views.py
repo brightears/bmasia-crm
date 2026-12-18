@@ -761,8 +761,8 @@ class CompanyViewSet(BaseModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='simple')
     def simple_list(self, request):
-        """Lightweight company list for dropdowns — returns only id, name, billing_entity."""
-        companies = Company.objects.values('id', 'name', 'billing_entity').order_by('name')
+        """Lightweight company list for dropdowns — returns only id, name, country, billing_entity."""
+        companies = Company.objects.values('id', 'name', 'country', 'billing_entity').order_by('name')
 
         # Optional filter
         billing_entity = request.query_params.get('billing_entity')

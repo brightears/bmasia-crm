@@ -8,6 +8,7 @@ import {
   Button,
   TextField,
   FormControl,
+  FormHelperText,
   InputLabel,
   Select,
   MenuItem,
@@ -28,6 +29,7 @@ import {
   GridLegacy as Grid,
   InputAdornment,
   Autocomplete,
+  LinearProgress,
 } from '@mui/material';
 import {
   Add,
@@ -40,7 +42,7 @@ import {
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
-import { Invoice, InvoiceLineItem, Company, Contract } from '../types';
+import { Invoice, InvoiceLineItem, CompanyOption, Contract } from '../types';
 import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { DOCUMENT_BILLING_ENTITIES, effectiveBillingEntity, issuerPaymentTerms, documentValidationMessage } from '../utils/documentTailoring';
@@ -54,8 +56,9 @@ interface InvoiceFormProps {
   onSave: (invoice: Invoice) => void;
   invoice: Invoice | null;
   mode: 'create' | 'edit';
-  companies: Company[];
-  contracts: Contract[];
+  companies: CompanyOption[];
+  /** The companies are still being loaded. */
+  companiesLoading?: boolean;
   initialCompanyId?: string;
   initialContractId?: string;
 }
@@ -143,7 +146,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   invoice,
   mode,
   companies,
-  contracts,
+  companiesLoading = false,
   initialCompanyId,
   initialContractId,
 }) => {
@@ -170,11 +173,18 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [servicePeriodEnd, setServicePeriodEnd] = useState<Date | null>(null);
   const [propertyName, setPropertyName] = useState('');
 
-  // Filtered contracts based on selected company
-  const [filteredContracts, setFilteredContracts] = useState<Contract[]>([]);
+  // The selected company's contracts. They only fill the dropdown: contractId never depends on them.
+  const [contracts, setContracts] = useState<Contract[]>([]);
+  const [contractsStatus, setContractsStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
+  // A new invoice started from a company or contract shows its fields only once they are filled in from it,
+  // so data that arrives late can never replace something the user typed.
+  const [waitingToFillIn, setWaitingToFillIn] = useState(false);
+  const fillInDataLoading = companiesLoading || (!!contractId && contractsStatus === 'loading');
+  // Counts up to drop the answers to older invoice number requests.
+  const invoiceNumberRequest = useRef(0);
 
-  // Track company country for smart VAT/currency (same pattern as QuoteForm)
-  const [selectedCompanyCountry, setSelectedCompanyCountry] = useState('');
+  // Company country for smart VAT/currency
+  const selectedCompanyCountry = companies.find(c => c.id === companyId)?.country || '';
 
   // Track which unit price field is focused (show raw number when editing)
   const [focusedPriceIndex, setFocusedPriceIndex] = useState<number | null>(null);
@@ -209,15 +219,17 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
   useEffect(() => {
     if (open) {
+      invoiceNumberRequest.current += 1;
+      setWaitingToFillIn(false);
+      setContracts([]);
+      setContractsStatus('loading');
       if (mode === 'create') {
         resetForm();
         // Pre-fill from query params (e.g., from Contract/Quote detail)
         if (initialCompanyId) {
-          handleCompanyChange(initialCompanyId);
-          if (initialContractId) {
-            // Small delay to let company-filtered contracts populate
-            setTimeout(() => handleContractChange(initialContractId), 100);
-          }
+          setCompanyId(initialCompanyId);
+          setContractId(initialContractId || '');
+          setWaitingToFillIn(true);
         } else {
           generateInvoiceNumber();
         }
@@ -228,20 +240,33 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   }, [open, mode, invoice]);
 
   useEffect(() => {
-    // Filter contracts by selected company
-    if (companyId) {
-      const filtered = contracts.filter(contract => contract.company === companyId);
-      setFilteredContracts(filtered);
-
-      // Reset contract selection if current contract doesn't belong to selected company
-      if (contractId && !filtered.find(c => c.id === contractId)) {
-        setContractId('');
+    if (!open || !companyId) return;
+    let current = true;
+    const loadContracts = async () => {
+      setContracts([]);
+      setContractsStatus('loading');
+      try {
+        const response = await ApiService.getContracts({ company: companyId, page_size: 1000 });
+        if (!current) return;
+        setContracts(response.results);
+        setContractsStatus('loaded');
+      } catch (err) {
+        if (!current) return;
+        logApiError('Failed to load contracts:', err);
+        setContractsStatus('failed');
       }
-    } else {
-      setFilteredContracts([]);
-      setContractId('');
-    }
-  }, [companyId, contracts, contractId]);
+    };
+    loadContracts();
+    return () => { current = false; };
+  }, [open, companyId]);
+
+  // Fill in a new invoice once the data it is started from is loaded, or could not be loaded.
+  useEffect(() => {
+    if (!open || !waitingToFillIn || fillInDataLoading) return;
+    handleCompanyChange(companyId);
+    if (contractId) handleContractChange(contractId);
+    setWaitingToFillIn(false);
+  }, [open, waitingToFillIn, fillInDataLoading]);
 
   // A changed issue date or changed payment terms recalculate the due date. This is deliberately not an
   // effect: loading an invoice sets the same fields and must keep its stored due date.
@@ -270,7 +295,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setServicePeriodStart(null);
     setServicePeriodEnd(null);
     setPropertyName('');
-    setSelectedCompanyCountry('');
     setError('');
   };
 
@@ -304,20 +328,18 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setPropertyName(invoice.property_name || '');
     setSendEmail(false);
     setError('');
-
-    // Set company country for smart VAT logic
-    const editCompany = companies.find(c => c.id === invoice.company);
-    if (editCompany) {
-      setSelectedCompanyCountry(editCompany.country || '');
-    }
   };
 
   const generateInvoiceNumber = async (entity?: string) => {
+    invoiceNumberRequest.current += 1;
+    const request = invoiceNumberRequest.current;
     try {
       // Call backend for sequential entity-based numbering (INV-TH-2026-0001 / INV-HK-2026-0001)
       const number = await ApiService.getNextInvoiceNumber(entity || '');
+      if (request !== invoiceNumberRequest.current) return;
       setInvoiceNumber(number);
     } catch (err) {
+      if (request !== invoiceNumberRequest.current) return;
       // Fallback to client-generated number if API fails
       logApiError('Failed to get next invoice number:', err);
       const prefix = entity?.includes('Thailand') ? 'INV-TH' : 'INV-HK';
@@ -329,12 +351,12 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
   // Handle company selection with smart currency default
   const handleCompanyChange = (newCompanyId: string) => {
+    if (newCompanyId !== companyId) setContractId('');
     setCompanyId(newCompanyId);
 
     const selectedCompany = companies.find(c => c.id === newCompanyId);
     if (selectedCompany) {
       const country = selectedCompany.country || '';
-      setSelectedCompanyCountry(country);
 
       // Smart currency default based on country (same as QuoteForm)
       const smartCurrency = country === 'Thailand' ? 'THB' : 'USD';
@@ -364,7 +386,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
     if (!newContractId) return;
 
-    // Use the loaded contracts, not a stale filtered state during URL-prefill.
     const selectedContract = contracts.find(c => c.id === newContractId);
     if (selectedContract) {
       // Auto-fill currency from contract
@@ -384,8 +405,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
         changeSchedule({ paymentTerms: matchedTerms ? matchedTerms.value : 'Custom' });
       }
 
-      // Auto-fill line items from contract
-      const smartTaxRate = getSmartTaxRate();
+      // Auto-fill line items from contract, with the contract's own tax rate unless a line has one
+      const contractTaxRate = selectedContract.tax_rate == null ? getSmartTaxRate() : parseFloat(String(selectedContract.tax_rate));
 
       // Prefer contract line items when available (new system)
       if (selectedContract.line_items && selectedContract.line_items.length > 0) {
@@ -393,7 +414,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
           const qty = parseFloat(String(item.quantity)) || 1;
           const price = parseFloat(String(item.unit_price)) || 0;
           const discount = parseFloat(String(item.discount_percentage)) || 0;
-          const tax = item.tax_rate == null ? smartTaxRate : parseFloat(String(item.tax_rate));
+          const tax = item.tax_rate == null ? contractTaxRate : parseFloat(String(item.tax_rate));
           const subtotal = qty * price * (1 - discount / 100);
           return {
             product_service: item.product_service || '',
@@ -423,8 +444,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
               description: soundtrackZones.map((z: any) => z.zone_name).join(', '),
               quantity: soundtrackZones.length,
               unit_price: perZonePrice,
-              tax_rate: smartTaxRate,
-              total: soundtrackZones.length * perZonePrice * (1 + smartTaxRate / 100),
+              tax_rate: contractTaxRate,
+              total: soundtrackZones.length * perZonePrice * (1 + contractTaxRate / 100),
               service_period_start: null,
               service_period_end: null,
             },
@@ -433,8 +454,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
               description: beatBreezeZones.map((z: any) => z.zone_name).join(', '),
               quantity: beatBreezeZones.length,
               unit_price: perZonePrice,
-              tax_rate: smartTaxRate,
-              total: beatBreezeZones.length * perZonePrice * (1 + smartTaxRate / 100),
+              tax_rate: contractTaxRate,
+              total: beatBreezeZones.length * perZonePrice * (1 + contractTaxRate / 100),
               service_period_start: null,
               service_period_end: null,
             },
@@ -452,8 +473,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
             description,
             quantity: zoneCount,
             unit_price: perZonePrice,
-            tax_rate: smartTaxRate,
-            total: contractValue * (1 + smartTaxRate / 100),
+            tax_rate: contractTaxRate,
+            total: contractValue * (1 + contractTaxRate / 100),
             service_period_start: null,
             service_period_end: null,
           }]);
@@ -651,7 +672,15 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       </DialogTitle>
 
       <DialogContent ref={dialogContentRef}>
-        <LocalizationProvider dateAdapter={AdapterDateFns}>
+        {waitingToFillIn && (
+          <Box sx={{ py: 4 }} role="status">
+            <Typography gutterBottom>
+              {contractId ? 'Loading the contract details…' : 'Loading the company details…'}
+            </Typography>
+            <LinearProgress />
+          </Box>
+        )}
+        {!waitingToFillIn && <LocalizationProvider dateAdapter={AdapterDateFns}>
           <Box sx={{ mt: 2 }}>
             {error && (
               <Alert severity="error" sx={{ mb: 2 }}>
@@ -670,7 +699,10 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                     fullWidth
                     label="Invoice Number"
                     value={invoiceNumber}
-                    onChange={(e) => setInvoiceNumber(e.target.value)}
+                    onChange={(e) => {
+                      invoiceNumberRequest.current += 1;
+                      setInvoiceNumber(e.target.value);
+                    }}
                     required
                   />
                 </Grid>
@@ -691,7 +723,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                   />
                 </Grid>
                 <Grid item xs={12} md={6}>
-                  <FormControl fullWidth>
+                  <FormControl fullWidth error={!!companyId && contractsStatus === 'failed'}>
                     <InputLabel>Contract (Optional)</InputLabel>
                     <Select
                       value={contractId}
@@ -702,12 +734,21 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                       <MenuItem value="">
                         <em>No Contract (Standalone Invoice)</em>
                       </MenuItem>
-                      {filteredContracts.map((contract) => (
+                      {contractId && !contracts.some(c => c.id === contractId) && (
+                        <MenuItem value={contractId}>
+                          {(contractId === invoice?.contract && invoice.contract_number) || 'Selected contract'}
+                        </MenuItem>
+                      )}
+                      {companyId && contractsStatus === 'loading' && <MenuItem disabled>Loading contracts…</MenuItem>}
+                      {contracts.map((contract) => (
                         <MenuItem key={contract.id} value={contract.id}>
                           {contract.contract_number} - {formatCurrency(contract.value, contract.currency)}
                         </MenuItem>
                       ))}
                     </Select>
+                    {companyId && contractsStatus === 'failed' && (
+                      <FormHelperText>The company's contracts could not be loaded.</FormHelperText>
+                    )}
                   </FormControl>
                 </Grid>
                 <Grid item xs={12} md={6}>
@@ -1106,7 +1147,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
               </Grid>
             </Paper>
           </Box>
-        </LocalizationProvider>
+        </LocalizationProvider>}
       </DialogContent>
 
       <DialogActions sx={{ p: 3, pt: 0 }}>
@@ -1116,7 +1157,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
         <Button
           onClick={handleSubmit}
           variant="contained"
-          disabled={loading}
+          disabled={loading || waitingToFillIn}
           startIcon={loading ? <Calculate /> : <Save />}
         >
           {loading ? 'Saving...' : mode === 'create' ? 'Create Invoice' : 'Update Invoice'}

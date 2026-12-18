@@ -50,7 +50,7 @@ test('saving an edit sends no status, so a paid invoice stays paid', async () =>
   api.updateInvoice.mockResolvedValue({ ...paidInvoice });
   const onSave = jest.fn();
   render(
-    <InvoiceForm open mode="edit" invoice={paidInvoice} companies={[company]} contracts={[]}
+    <InvoiceForm open mode="edit" invoice={paidInvoice} companies={[company]}
       onClose={jest.fn()} onSave={onSave} />,
   );
   fireEvent.click(await screen.findByRole('button', { name: 'Update Invoice' }));
@@ -66,7 +66,7 @@ test.each([
   ['Paid', 'Resend invoice by email after saving'],
 ])('a %s invoice offers "%s"', async (status, label) => {
   render(
-    <InvoiceForm open mode="edit" invoice={{ ...paidInvoice, status }} companies={[company]} contracts={[]}
+    <InvoiceForm open mode="edit" invoice={{ ...paidInvoice, status }} companies={[company]}
       onClose={jest.fn()} onSave={jest.fn()} />,
   );
   expect(await screen.findByLabelText(label)).toBeInTheDocument();
@@ -74,7 +74,7 @@ test.each([
 
 test.each(['Cancelled', 'Refunded'])('a %s invoice offers no send switch', async (status) => {
   render(
-    <InvoiceForm open mode="edit" invoice={{ ...paidInvoice, status }} companies={[company]} contracts={[]}
+    <InvoiceForm open mode="edit" invoice={{ ...paidInvoice, status }} companies={[company]}
       onClose={jest.fn()} onSave={jest.fn()} />,
   );
   await screen.findByRole('button', { name: 'Update Invoice' });

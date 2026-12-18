@@ -84,6 +84,7 @@ export const describeCalendarDates = (zone: string) => {
       name => api[name].mockResolvedValue({ results: [] }));
     api.getCompaniesSimple.mockResolvedValue([company]);
     api.getNextInvoiceNumber.mockResolvedValue('TEST-INV-2');
+    api.getContracts.mockResolvedValue({ results: [contract] });
     ['createInvoice', 'updateInvoice', 'createQuote', 'updateQuote', 'createContract', 'updateContract', 'createOpportunity',
       'updateOpportunity', 'createClientTechDetail', 'updateClientTechDetail', 'createOpportunityActivity',
       'updateOpportunityActivity', 'uploadContractDocument'].forEach(name => api[name].mockReset().mockResolvedValue({ id: 'x' }));
@@ -98,7 +99,7 @@ export const describeCalendarDates = (zone: string) => {
 
   describe('a stored date opened and saved unchanged', () => {
     test('invoice', async () => {
-      render(<InvoiceForm open mode="edit" invoice={invoice} companies={[company]} contracts={[]} onClose={noop} onSave={noop} />);
+      render(<InvoiceForm open mode="edit" invoice={invoice} companies={[company]} onClose={noop} onSave={noop} />);
       expect(dateInputs('Issue Date')[0]).toHaveValue('11/01/2026');
       expect(dateInputs('Service Period Start')[0]).toHaveValue('11/01/2026');
       const data = await saved(/^Update Invoice/, 'updateInvoice');
@@ -149,7 +150,7 @@ export const describeCalendarDates = (zone: string) => {
     test('invoice service period, for the invoice and for a line', async () => {
       const empty = { service_period_start: null, service_period_end: null };
       render(<InvoiceForm open mode="edit" invoice={{ ...invoice, ...empty, line_items: [{ ...invoice.line_items[0], ...empty }] }}
-        companies={[company]} contracts={[]} onClose={noop} onSave={noop} />);
+        companies={[company]} onClose={noop} onSave={noop} />);
       typeDate('Service Period Start', '11/01/2026');
       typeDate('Service Period End', '10/31/2027');
       const [lineStart, lineEnd] = Array.from(document.querySelectorAll('table input'))
@@ -230,7 +231,7 @@ export const describeCalendarDates = (zone: string) => {
     beforeEach(() => { jest.useFakeTimers('modern').setSystemTime(new Date(now)); });
 
     test('new invoice', async () => {
-      render(<InvoiceForm open mode="create" invoice={null} initialCompanyId="co-1" companies={[company]} contracts={[]} onClose={noop} onSave={noop} />);
+      render(<InvoiceForm open mode="create" invoice={null} initialCompanyId="co-1" companies={[company]} onClose={noop} onSave={noop} />);
       await waitFor(() => expect(screen.getByLabelText(/^Invoice Number/)).toHaveValue('TEST-INV-2'));
       fireEvent.change(screen.getAllByPlaceholderText(/description/i)[0], { target: { value: 'Lobby' } });
       expect(await saved(/^Create Invoice/, 'createInvoice')).toMatchObject({ issue_date: today, due_date: plus(0, 30) });
@@ -264,8 +265,9 @@ export const describeCalendarDates = (zone: string) => {
   });
 
   test('an invoice started from a contract takes the contract dates as service period', async () => {
-    render(<InvoiceForm open mode="create" invoice={null} initialCompanyId="co-1" initialContractId="ct-1" companies={[company]} contracts={[contract]}
+    render(<InvoiceForm open mode="create" invoice={null} initialCompanyId="co-1" initialContractId="ct-1" companies={[company]}
       onClose={noop} onSave={noop} />);
+    await screen.findByDisplayValue('Lobby');
     await waitFor(() => expect(screen.getByLabelText(/^Invoice Number/)).toHaveValue('TEST-INV-2'));
     expect(await saved(/^Create Invoice/, 'createInvoice')).toMatchObject({
       service_period_start: '2026-11-01', service_period_end: '2027-10-31',

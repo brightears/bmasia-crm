@@ -93,6 +93,14 @@ export interface SubscriptionPlan {
   updated_at: string;
 }
 
+/** What /companies/simple/ returns per company, for dropdowns (pinned by crm_app/tests/test_company_simple_list.py). */
+export interface CompanyOption {
+  id: string;
+  name: string;
+  country: string;
+  billing_entity: string;
+}
+
 export interface Company {
   id: string;
   name: string;

@@ -53,7 +53,7 @@ import {
   Cancel,
   Sort,
 } from '@mui/icons-material';
-import { Invoice, ApiResponse, Company, Contract } from '../types';
+import { Invoice, ApiResponse, CompanyOption } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import InvoiceForm from '../components/InvoiceForm';
 import InvoiceDetail from '../components/InvoiceDetail';
@@ -96,8 +96,8 @@ const sortOptions = [
 const Invoices: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [contracts, setContracts] = useState<Contract[]>([]);
+  const [companies, setCompanies] = useState<CompanyOption[]>([]);
+  const [companiesLoading, setCompaniesLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -190,18 +190,11 @@ const Invoices: React.FC = () => {
   const loadCompanies = async () => {
     try {
       const companies = await ApiService.getCompaniesSimple();
-      setCompanies(companies as any[]);
+      setCompanies(companies);
     } catch (err) {
       logApiError('Failed to load companies:', err);
-    }
-  };
-
-  const loadContracts = async () => {
-    try {
-      const response = await ApiService.getContracts({ page_size: 100 });
-      setContracts(response.results);
-    } catch (err) {
-      logApiError('Failed to load contracts:', err);
+    } finally {
+      setCompaniesLoading(false);
     }
   };
 
@@ -211,7 +204,6 @@ const Invoices: React.FC = () => {
 
   useEffect(() => {
     loadCompanies();
-    loadContracts();
   }, []);
 
   // Auto-open invoice form from query params (e.g., from Contract/Quote detail)
@@ -792,7 +784,7 @@ const Invoices: React.FC = () => {
         invoice={selectedInvoice}
         mode={formMode}
         companies={companies}
-        contracts={contracts}
+        companiesLoading={companiesLoading}
         initialCompanyId={initialCompanyId}
         initialContractId={initialContractId}
       />
