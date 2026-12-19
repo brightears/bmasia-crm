@@ -135,6 +135,38 @@ test('tax stored on the amount after the whole-quote discount stays that way', a
   expect(payload).toMatchObject({ subtotal: 1000, discount_amount: 100, tax_amount: 63, total_value: 963 });
 });
 
+// quantity, unit price, discount %, tax % of the first line; the date fields are spinbuttons too
+const FIELDS = ['quantity', 'price', 'discount', 'tax'];
+const changeFirstLine = (field: string, value: string) => fireEvent.change(
+  screen.getAllByRole('spinbutton').filter(input => input.tagName === 'INPUT')[FIELDS.indexOf(field)], { target: { value } },
+);
+const taxOnReducedAmount = { subtotal: '1000.00', tax_amount: '63.00', discount_amount: '100.00', total_value: '963.00' };
+const taxOnFullAmount = { subtotal: '1000.00', tax_amount: '70.00', discount_amount: '100.00', total_value: '970.00' };
+const lineDiscount = { subtotal: '900.00', tax_amount: '63.00', discount_amount: '0.00', total_value: '963.00' };
+
+const changes: [string, Line, Record<string, string>, string, string, Record<string, number>][] = [
+  ['price, tax after the whole-quote discount', ['1.00', '1000.00', '0.00', '7.00'], taxOnReducedAmount, 'price', '2000',
+    { subtotal: 2000, discount_amount: 100, tax_amount: 133, total_value: 2033 }],
+  ['price, tax before the whole-quote discount', ['1.00', '1000.00', '0.00', '7.00'], taxOnFullAmount, 'price', '2000',
+    { subtotal: 2000, discount_amount: 100, tax_amount: 140, total_value: 2040 }],
+  ['quantity, tax after the line discount', ['1.00', '1000.00', '10.00', '7.00'], lineDiscount, 'quantity', '2',
+    { subtotal: 1800, discount_amount: 0, tax_amount: 126, total_value: 1926 }],
+  ['line discount', ['1.00', '1000.00', '10.00', '7.00'], lineDiscount, 'discount', '20',
+    { subtotal: 800, discount_amount: 0, tax_amount: 56, total_value: 856 }],
+  ['tax rate only', ['1.00', '1000.00', '10.00', '7.00'], lineDiscount, 'tax', '10',
+    { subtotal: 900, discount_amount: 0, tax_amount: 90, total_value: 990 }],
+  ['tax rate only, after the whole-quote discount', ['1.00', '1000.00', '0.00', '7.00'], taxOnReducedAmount, 'tax', '10',
+    { subtotal: 1000, discount_amount: 100, tax_amount: 90, total_value: 990 }],
+  ['tax rate to 0', ['1.00', '1000.00', '10.00', '7.00'], lineDiscount, 'tax', '0',
+    { subtotal: 900, discount_amount: 0, tax_amount: 0, total_value: 900 }],
+];
+
+test.each(changes)('a changed line is calculated again: %s', async (_name, line, stored, field, value, expected) => {
+  renderForm({ mode: 'edit', quote: storedQuote([line], stored) });
+  changeFirstLine(field, value);
+  expect(await save(/update quote/i, api.updateQuote)).toMatchObject(expected);
+});
+
 test('a new quote does not take over the discount of the quote edited before it', async () => {
   const props = { onClose: jest.fn(), onSave: jest.fn(), companies: [company], contacts: [], opportunities: [] };
   const quote = storedQuote([['1.00', '1000.00', '0.00', '0.00']], {
