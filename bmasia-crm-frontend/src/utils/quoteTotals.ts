@@ -33,8 +33,41 @@ const sumLines = (lines: Line[]) => lines.reduce(
   { subtotal: 0, lineDiscounts: 0, tax: 0 },
 );
 
-const taxAfter = (discount: number, sums: { subtotal: number; tax: number }): number =>
+type Sums = ReturnType<typeof sumLines>;
+
+const taxAfter = (discount: number, sums: Sums): number =>
   sums.subtotal ? sums.tax * ((sums.subtotal - discount) / sums.subtotal) : sums.tax;
+
+const equalsLineDiscounts = (amount: number, sums: Sums): boolean =>
+  sums.lineDiscounts > 0 && Math.abs(amount - sums.lineDiscounts) < 0.011;
+
+type StoredTotals = Pick<Quote, 'discount_amount' | 'tax_amount' | 'total_value' | 'line_items'>;
+
+/**
+ * The tax a stored quote carries.
+ *
+ * Some quotes have tax rates on their lines and a total that includes that tax, but 0 as tax amount.
+ * Their tax is read from the total, so that the total stays as stored. A total without tax gives 0.
+ */
+const taxOf = (quote: StoredTotals): number => {
+  const tax = Number(quote.tax_amount) || 0;
+  const lines = quote.line_items || [];
+  const sums = sumLines(lines);
+  if (tax || !sums.tax) return tax;
+
+  const amount = Number(quote.discount_amount) || 0;
+  const total = Number(quote.total_value) || 0;
+  // A copy of the line discounts is not subtracted from the total (see wholeQuoteDiscount).
+  const discounts = equalsLineDiscounts(amount, sums) ? [amount, 0] : [amount];
+  const taxInTotal = (discount: number) => toCents(total - (sums.subtotal - discount));
+  if (discounts.some(discount => taxInTotal(discount) === 0)) return 0;
+
+  const rounding = 0.01 * lines.length + 0.001; // tax may have been rounded per line
+  const isLineTax = (value: number, discount: number) =>
+    [sums.tax, taxAfter(discount, sums)].some(expected => Math.abs(value - expected) <= rounding);
+  const match = discounts.find(discount => isLineTax(taxInTotal(discount), discount));
+  return match === undefined ? 0 : taxInTotal(match);
+};
 
 const AMOUNTS: (keyof Line)[] = ['quantity', 'unit_price', 'discount_percentage', 'tax_rate'];
 
@@ -44,11 +77,11 @@ const AMOUNTS: (keyof Line)[] = ['quantity', 'unit_price', 'discount_percentage'
  * Tax can be stored on the quote alone, with 0% on its lines, so it cannot be recalculated from them.
  * Once an amount or rate changes this is undefined, and the tax follows the line tax rates.
  */
-export const storedTax = (quote: Pick<Quote, 'tax_amount' | 'line_items'>, lines: Line[]): number | undefined => {
+export const storedTax = (quote: StoredTotals, lines: Line[]): number | undefined => {
   const stored = quote.line_items || [];
   const unchanged = stored.length === lines.length
     && lines.every((line, index) => AMOUNTS.every(field => Number(line[field]) === Number(stored[index][field])));
-  return unchanged ? Number(quote.tax_amount) || 0 : undefined;
+  return unchanged ? taxOf(quote) : undefined;
 };
 
 export const calculateQuoteTotals = (
@@ -66,9 +99,20 @@ export const calculateQuoteTotals = (
   };
 };
 
-/** The tax stored only on the quote, its lines giving none, when `taxAmount` no longer includes it; otherwise 0. */
-export const droppedTax = (quote: Pick<Quote, 'tax_amount' | 'line_items'>, taxAmount: number): number =>
-  (taxAmount === 0 && sumLines(quote.line_items || []).tax === 0 ? Number(quote.tax_amount) || 0 : 0);
+/**
+ * The tax stored only on the quote, its lines giving none, when `taxAmount` is too low to replace it; otherwise 0.
+ *
+ * Too low means less than the stored tax in proportion to the new subtotal. A cent of rounding is allowed for.
+ */
+export const droppedTax = (
+  quote: Pick<Quote, 'tax_amount' | 'line_items'>, { subtotal, taxAmount }: { subtotal: number; taxAmount: number },
+): number => {
+  const stored = Number(quote.tax_amount) || 0;
+  const sums = sumLines(quote.line_items || []);
+  if (!stored || sums.tax) return 0;
+  const growth = sums.subtotal ? subtotal / sums.subtotal : 1;
+  return taxAmount < (stored - 0.01) * growth - 0.01 ? stored : 0;
+};
 
 /**
  * The discount on the whole quote that a stored quote carries.
@@ -77,18 +121,15 @@ export const droppedTax = (quote: Pick<Quote, 'tax_amount' | 'line_items'>, taxA
  * while the stored total does not subtract it. That copy is not a discount on the whole quote.
  * The server applies the same test (crm_app/services/quote_discounts.py).
  */
-export const wholeQuoteDiscount = (
-  quote: Pick<Quote, 'discount_amount' | 'tax_amount' | 'total_value' | 'line_items'>,
-): WholeQuoteDiscount => {
+export const wholeQuoteDiscount = (quote: StoredTotals): WholeQuoteDiscount => {
   const amount = Number(quote.discount_amount) || 0;
   if (!amount) return NO_DISCOUNT;
 
   const sums = sumLines(quote.line_items || []);
-  const tax = Number(quote.tax_amount) || 0;
+  const tax = taxOf(quote);
   const total = Number(quote.total_value) || 0;
   const undiscounted = sums.subtotal + tax;
-  const copiesLineDiscounts = sums.lineDiscounts > 0 && Math.abs(amount - sums.lineDiscounts) < 0.011;
-  if (copiesLineDiscounts && Math.abs(total - undiscounted) < Math.abs(total - (undiscounted - amount))) {
+  if (equalsLineDiscounts(amount, sums) && Math.abs(total - undiscounted) < Math.abs(total - (undiscounted - amount))) {
     return NO_DISCOUNT;
   }
   return { amount, reducesTax: Math.abs(tax - taxAfter(amount, sums)) < Math.abs(tax - sums.tax) };
