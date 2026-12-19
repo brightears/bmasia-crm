@@ -126,13 +126,68 @@ describe('tax stored only on the quote', () => {
   });
 });
 
-test('an unrelated edit does not add tax to a quote stored without it', async () => {
-  editForm(storedQuote([line({ tax_rate: '7.00' })]));
-  expect(await saveEdit()).toMatchObject({ tax_amount: 0, total_value: 900 });
+// Lines with 7% tax and no tax amount on the quote: the stored total tells whether the tax is in it.
+describe('tax of the lines that is missing from the stored tax amount', () => {
+  type Numbers = [quantity: string, unitPrice: string, discount: string];
+  const taxed = (lines: Numbers[], discount_amount: string, total_value: string) => storedQuote(
+    lines.map(([quantity, unit_price, discount_percentage], index) => line({
+      id: `line-${index}`, description: `Line ${index}`, quantity, unit_price, discount_percentage, tax_rate: '7.00',
+    })),
+    { tax_amount: '0.00', discount_amount, total_value },
+  );
+  const halfCents: Numbers[] = [['1.00', '10.30', '25.00'], ['1.00', '10.10', '25.00'], ['1.00', '0.30', '25.00']];
+
+  const inTheTotal: [string, Numbers[], string, string, Record<string, number>][] = [
+    ['one line', [['1.00', '10500.00', '0.00']], '0.00', '11235.00', { tax_amount: 735, discount_amount: 0 }],
+    ['a line discount', [['1.00', '1000.00', '10.00']], '0.00', '963.00', { tax_amount: 63, discount_amount: 0 }],
+    ['a whole-quote discount, tax on the full amount', [['1.00', '1000.00', '0.00']], '100.00', '970.00',
+      { tax_amount: 70, discount_amount: 100 }],
+    ['a whole-quote discount, tax on the reduced amount', [['1.00', '1000.00', '0.00']], '100.00', '963.00',
+      { tax_amount: 63, discount_amount: 100 }],
+    ['a whole-quote discount equal to the line discounts', [['1.00', '1000.00', '10.00']], '100.00', '863.00',
+      { tax_amount: 63, discount_amount: 100 }],
+    ['a stored copy of the line discounts', [['1.00', '1000.00', '10.00']], '100.00', '963.00',
+      { tax_amount: 63, discount_amount: 0 }],
+    ['half cents', halfCents, '0.00', '16.63', { tax_amount: 1.09, discount_amount: 0 }],
+    ['half cents rounded the other way', halfCents, '0.00', '16.62', { tax_amount: 1.08, discount_amount: 0 }],
+  ];
+
+  test.each(inTheTotal)('is shown and saved when the stored total includes it: %s', async (_name, lines, discount, total, expected) => {
+    editForm(taxed(lines, discount, total));
+    expect(screen.queryByText(/This quote's tax/)).not.toBeInTheDocument();
+    expect(await saveEdit()).toMatchObject({ ...expected, total_value: Number(total) });
+  });
+
+  const notInTheTotal: [string, Numbers[], string, string, number][] = [
+    ['one line', [['1.00', '900.00', '0.00']], '0.00', '900.00', 0],
+    ['a line discount', [['1.00', '1000.00', '10.00']], '0.00', '900.00', 0],
+    ['a whole-quote discount', [['1.00', '1000.00', '0.00']], '100.00', '900.00', 100],
+    ['a stored copy of the line discounts', [['1.00', '1000.00', '10.00']], '100.00', '900.00', 0],
+    ['half cents', halfCents, '0.00', '15.54', 0],
+  ];
+
+  test.each(notInTheTotal)('is not added when the stored total has no tax: %s', async (_name, lines, discount, total, kept) => {
+    editForm(taxed(lines, discount, total));
+    expect(await saveEdit()).toMatchObject({ tax_amount: 0, discount_amount: kept, total_value: Number(total) });
+  });
+
+  test('is not guessed from a total that fits neither', async () => {
+    editForm(taxed([['1.00', '900.00', '0.00']], '0.00', '940.00'));
+    expect(await saveEdit()).toMatchObject({ tax_amount: 0, total_value: 900 });
+  });
+
+  test.each([
+    ['on the full amount', '970.00', { tax_amount: 140, total_value: 2040 }],
+    ['on the reduced amount', '963.00', { tax_amount: 133, total_value: 2033 }],
+  ])('keeps its basis next to a whole-quote discount when an amount changes: %s', async (_name, total, expected) => {
+    editForm(taxed([['1.00', '1000.00', '0.00']], '100.00', total));
+    type(numberFields()[1], '2000');
+    expect(await saveEdit()).toMatchObject({ discount_amount: 100, ...expected });
+  });
 });
 
-describe('notice that the stored tax is dropped', () => {
-  const NOTICE = /no longer included/;
+describe('notice that the stored tax is dropped or replaced', () => {
+  const NOTICE = /This quote's tax/;
   const notice = () => screen.queryByText(NOTICE);
   const changePrice = (value = '1000') => type(numberFields()[1], value);
 
@@ -174,6 +229,44 @@ describe('notice that the stored tax is dropped', () => {
     expect(notice()).not.toBeInTheDocument();
     type(numberFields()[3], '0');
     expect(notice()).toBeInTheDocument();
+  });
+
+  test('stays when a taxed line is added, and names the smaller tax', () => {
+    editForm(taxOnQuoteOnly({ tax_amount: '7161.00', line_items: [line({ unit_price: '102300.00' })] }));
+    fireEvent.click(screen.getByRole('button', { name: /add line item/i }));
+    type(numberFields()[5], '1000');
+    type(numberFields()[7], '7');
+    expect(notice()).toHaveTextContent(
+      "This quote's tax of THB 7,161 is replaced by the tax of the lines, THB 70, because the lines changed. "
+      + 'Check the Tax % on every line.',
+    );
+    type(numberFields()[3], '7');
+    expect(shownTotals().getByText('THB 7,231')).toBeInTheDocument();
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  test('stays when the new tax is above the stored tax but too low for the lines', () => {
+    editForm(taxOnQuoteOnly());
+    fireEvent.click(screen.getByRole('button', { name: /add line item/i }));
+    type(numberFields()[5], '2000');
+    type(numberFields()[7], '7');
+    expect(notice()).toHaveTextContent('tax of THB 63 is replaced by the tax of the lines, THB 140,');
+  });
+
+  test('is not shown when a smaller amount has the same tax rate', () => {
+    editForm(taxOnQuoteOnly());
+    type(numberFields()[3], '7');
+    changePrice('500');
+    expect(shownTotals().getByText('THB 35')).toBeInTheDocument();
+    expect(notice()).not.toBeInTheDocument();
+  });
+
+  test('is not shown for a cent of rounding', () => {
+    editForm(taxOnQuoteOnly({ line_items: [line({ unit_price: '10.07' })], tax_amount: '0.71' })); // 7% is 0.7049
+    type(numberFields()[3], '7');
+    expect(notice()).not.toBeInTheDocument();
+    changePrice('10070');
+    expect(notice()).not.toBeInTheDocument();
   });
 
   test('names the amount in the currency it was stored in', () => {
@@ -238,7 +331,7 @@ describe('a new quote after a saved one', () => {
         {...props} />,
     );
     expect(screen.queryByDisplayValue('Music service')).not.toBeInTheDocument();
-    expect(numberFields().map((field: any) => Number(field.value))).toEqual([1, 50, 0, 7]);
+    expect(numberFields().map((field: any) => Number(field.value))).toEqual([1, 50, 0, 0]);
     expect(screen.getByLabelText(/internal notes/i)).toHaveValue('');
     expect(screen.getByLabelText(/payment schedule/i)).toHaveValue('');
     expect(screen.queryByDisplayValue('Old terms')).not.toBeInTheDocument();
@@ -254,7 +347,7 @@ describe('a new quote after a saved one', () => {
     rerender(<QuoteForm open={false} mode="create" quote={null} {...props} />);
     rerender(<QuoteForm open mode="create" quote={null} {...props} />);
     expect(screen.getByLabelText(/internal notes/i)).toHaveValue('');
-    expect(numberFields().map((field: any) => Number(field.value))).toEqual([1, 50, 0, 7]);
+    expect(numberFields().map((field: any) => Number(field.value))).toEqual([1, 50, 0, 0]);
   });
 
   test('a failed save keeps what was typed', async () => {

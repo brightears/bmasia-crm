@@ -109,6 +109,22 @@ const TERMS_OPTIONS = [
   },
 ];
 
+/** A line of the form. In a new quote its tax rate follows the company's country until the user sets it. */
+type FormLine = QuoteLineItem & { taxFollowsCompany?: boolean };
+
+const DEFAULT_PRODUCT = PRODUCT_OPTIONS.find(p => p.code === 'soundtrack_essential');
+
+const newQuoteLine = (): FormLine => ({
+  product_service: DEFAULT_PRODUCT?.name || 'Soundtrack Essential (Serviced)',
+  description: DEFAULT_PRODUCT?.description || '',
+  quantity: 1,
+  unit_price: 50.00,
+  discount_percentage: 0,
+  tax_rate: 0,
+  taxFollowsCompany: true,
+  line_total: 50.00,
+});
+
 interface QuoteFormProps {
   open: boolean;
   onClose: () => void;
@@ -149,24 +165,16 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     billing_entity: '',
   });
 
-  const defaultProduct = PRODUCT_OPTIONS.find(p => p.code === 'soundtrack_essential');
-  const [lineItems, setLineItems] = useState<QuoteLineItem[]>([
-    {
-      product_service: defaultProduct?.name || 'Soundtrack Essential (Serviced)',
-      description: defaultProduct?.description || '',
-      quantity: 1,
-      unit_price: 50.00,
-      discount_percentage: 0,
-      tax_rate: 7,
-      line_total: 50.00,
-    }
-  ]);
+  const [formLines, setLineItems] = useState<FormLine[]>([newQuoteLine()]);
 
   const [filteredContacts, setFilteredContacts] = useState<Contact[]>([]);
-  const [selectedCompanyCountry, setSelectedCompanyCountry] = useState<string>('');
   const [selectedTermsOption, setSelectedTermsOption] = useState<string>('30_days');
   const [isCustomDuration, setIsCustomDuration] = useState(false);
   const currencyEdited = useRef(false);
+
+  const selectedCompanyCountry = companies.find(c => c.id === formData.company)?.country || '';
+  const countryTaxRate = selectedCompanyCountry === 'Thailand' ? 7 : 0;
+  const lineItems = formLines.map(line => (line.taxFollowsCompany ? { ...line, tax_rate: countryTaxRate } : line));
 
   const DURATION_PRESETS = [
     { label: '6 months', months: 6 },
@@ -206,12 +214,6 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         const existingTerms = quote.terms_conditions || '';
         const matchedTerms = TERMS_OPTIONS.find(opt => opt.text === existingTerms);
         setSelectedTermsOption(matchedTerms ? matchedTerms.code : 'custom');
-
-        // Set company country for Mini PC visibility
-        const editCompany = companies.find(c => c.id === quote.company);
-        if (editCompany) {
-          setSelectedCompanyCountry(editCompany.country || '');
-        }
       } else {
         // Generate quote number for new quotes
         const now = new Date();
@@ -234,14 +236,6 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
           contract_duration_months: 12,
         }));
         setIsCustomDuration(false);
-
-        // Set company country for Mini PC visibility
-        if (prefillCompany) {
-          const prefillComp = companies.find(c => c.id === prefillCompany);
-          if (prefillComp) {
-            setSelectedCompanyCountry(prefillComp.country || '');
-          }
-        }
       }
     }
   }, [open, mode, quote, companies]);
@@ -266,11 +260,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     if (field === 'company') {
       const selectedCompany = companies.find(c => c.id === value);
       if (selectedCompany) {
-        const country = selectedCompany.country || '';
-        setSelectedCompanyCountry(country);
-
         // Smart currency default based on country
-        const smartCurrency = country === 'Thailand' ? 'THB' : 'USD';
+        const smartCurrency = selectedCompany.country === 'Thailand' ? 'THB' : 'USD';
 
         setFormData(prev => ({
           ...prev,
@@ -287,16 +278,14 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   };
 
   const addLineItem = () => {
-    // Smart tax rate default based on company country
-    const smartTaxRate = selectedCompanyCountry === 'Thailand' ? 7 : 0;
-
     setLineItems(prev => [...prev, {
       product_service: '',
       description: '',
       quantity: 1,
       unit_price: 0,
       discount_percentage: 0,
-      tax_rate: smartTaxRate,
+      tax_rate: countryTaxRate,
+      taxFollowsCompany: mode === 'create', // the lines of a stored quote never change by themselves
       line_total: 0,
     }]);
   };
@@ -326,6 +315,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       }
 
       newItems[index] = { ...newItems[index], [field]: value };
+      if (field === 'tax_rate') newItems[index].taxFollowsCompany = false;
 
       // Recalculate line total when quantity, unit_price, or discount_percentage changes
       if (field === 'quantity' || field === 'unit_price' || field === 'discount_percentage') {
@@ -440,17 +430,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     });
     currencyEdited.current = false;
     setIsCustomDuration(false);
-    setLineItems([{
-      product_service: defaultProduct?.name || 'Soundtrack Essential (Serviced)',
-      description: defaultProduct?.description || '',
-      quantity: 1,
-      unit_price: 50.00,
-      discount_percentage: 0,
-      tax_rate: 7,
-      line_total: 50.00,
-    }]);
+    setLineItems([newQuoteLine()]);
     setSelectedTermsOption('30_days');
-    setSelectedCompanyCountry('');
     setError('');
     onClose();
   };
@@ -462,7 +443,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   const formatCurrency = (value: number): string => formatMoney(value, formData.currency);
 
   const totals = calculateTotals();
-  const taxNoLongerIncluded = mode === 'edit' && quote ? droppedTax(quote, totals.taxAmount) : 0;
+  const lostTax = mode === 'edit' && quote ? droppedTax(quote, totals) : 0;
 
   // Determine tax label based on company country or billing entity
   const getTaxLabel = (): string => {
@@ -947,12 +928,13 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                           {formatCurrency(totals.taxAmount)}
                         </Typography>
                       </Grid>
-                      {quote && taxNoLongerIncluded > 0 && (
+                      {quote && lostTax > 0 && (
                         <Grid item xs={12}>
                           {/* Wraps to the width of the totals box instead of stretching it */}
                           <Alert severity="warning" sx={{ width: 0, minWidth: '100%' }}>
-                            This quote's tax of {formatMoney(taxNoLongerIncluded, quote.currency)} is no longer included,
-                            because the lines changed. Set the Tax % on the lines to add tax.
+                            {`This quote's tax of ${formatMoney(lostTax, quote.currency)} is ${totals.taxAmount > 0
+                              ? `replaced by the tax of the lines, ${formatCurrency(totals.taxAmount)}, because the lines changed. Check the Tax % on every line.`
+                              : 'no longer included, because the lines changed. Set the Tax % on the lines to add tax.'}`}
                           </Alert>
                         </Grid>
                       )}

@@ -40,3 +40,33 @@ def test_list_price_and_tax_stored_only_on_the_quote_survive_an_edit():
     assert (stored.notes, stored.tax_amount, stored.total_value) == ('New note', Decimal('63.00'), Decimal('963.00'))
     assert list(stored.line_items.values_list('description', 'unit_value')) == [
         ('Music', None), ('Player', Decimal('600.00'))]
+
+
+@pytest.mark.parametrize('line_discount, discount, tax, total', [
+    ('0', '0', '70.00', '1070.00'),
+    ('0', '100.00', '63.00', '963.00'),
+    # equal to the line discounts, but subtracted from the stored total: not a copy of them
+    ('10', '100.00', '63.00', '863.00'),
+])
+def test_total_stays_when_the_form_sends_the_tax_missing_from_the_tax_amount(line_discount, discount, tax, total):
+    """The stored total includes the tax of the lines while tax_amount is 0; the form sends that tax."""
+    api = APIClient()
+    api.force_authenticate(User.objects.create_user('quote-edit-admin', role='Admin'))
+    company = Company.objects.create(name='Missing tax hotel', billing_entity='BMAsia (Thailand) Co., Ltd.')
+    quote = Quote.objects.create(
+        company=company, quote_number='TH-QT269932', status='Draft', currency='THB', discount_amount=Decimal(discount),
+        valid_from=date(2026, 12, 1), valid_until=date(2026, 12, 31))
+    line = {'product_service': 'Beat Breeze', 'description': 'Music', 'quantity': '1', 'unit_price': '1000.00',
+            'discount_percentage': line_discount, 'tax_rate': '7'}
+    QuoteLineItem.objects.create(quote=quote, **line)
+    Quote.objects.filter(pk=quote.pk).update(total_value=Decimal(total))
+
+    response = api.put(f'/api/v1/quotes/{quote.pk}/', {
+        'quote_number': quote.quote_number, 'company': str(company.pk), 'status': 'Draft', 'currency': 'THB',
+        'valid_from': '2026-12-01', 'valid_until': '2026-12-31', 'discount_amount': discount, 'tax_amount': tax,
+        'total_value': total, 'line_items': [line],
+    }, format='json')
+
+    assert response.status_code == 200, response.content
+    quote.refresh_from_db()
+    assert (quote.discount_amount, quote.tax_amount, quote.total_value) == (Decimal(discount), Decimal(tax), Decimal(total))
