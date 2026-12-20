@@ -62,12 +62,13 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 const renderAt = (url: string) => render(<MemoryRouter initialEntries={[url]}><Quotes /></MemoryRouter>);
-const updateButton = () => screen.findByRole('button', { name: 'Update Quote' });
-const company = () => screen.getByRole('combobox', { name: /^Company/ });
+// By text and label: role queries are slow in a form this large.
+const formButton = (name: string) => screen.findByText(name, { selector: 'button' });
+const company = () => screen.getAllByLabelText(/^Company/, { selector: 'input[role="combobox"]' }).pop()!;
 const openForEditing = async (quote = stored) => {
   api.getQuote.mockResolvedValue(quote);
   renderAt('/quotes?edit=q-1');
-  await updateButton();
+  await formButton('Update Quote');
   await waitFor(() => expect(company()).toHaveValue('First Test Resort'));
 };
 const select = (label: string) => screen.getAllByText(label, { selector: 'label' })
@@ -84,7 +85,7 @@ const chooseCompany = async (name: string) => {
 };
 // What the request carries: JSON leaves out undefined, and the API then keeps the stored value.
 const saved = async (button = 'Update Quote', call = api.updateQuote) => {
-  fireEvent.click(screen.getByRole('button', { name: button }));
+  fireEvent.click(await formButton(button));
   await waitFor(() => expect(call).toHaveBeenCalledTimes(1));
   return JSON.parse(JSON.stringify(call.mock.calls[0][call.mock.calls[0].length - 1]));
 };
@@ -203,7 +204,7 @@ describe('a renewal, which hides the opportunity', () => {
 
   test('a new renewal is created without the opportunity chosen before', async () => {
     renderAt('/quotes?new=true&company=co-1&opportunity=deal-second');
-    await screen.findByRole('button', { name: 'Create Quote' });
+    await formButton('Create Quote');
     await choose('Quote Type *', 'Renewal');
     expect(await saved('Create Quote', api.createQuote)).not.toHaveProperty('opportunity');
   });
@@ -212,7 +213,7 @@ describe('a renewal, which hides the opportunity', () => {
 describe('a new quote', () => {
   test('started from an opportunity keeps it and offers the company\'s contacts', async () => {
     renderAt('/quotes?new=true&company=co-1&opportunity=deal-second');
-    await screen.findByRole('button', { name: 'Create Quote' });
+    await formButton('Create Quote');
     await waitFor(() => expect(select('Opportunity')).toHaveTextContent('deal-second'));
     await choose('Contact', /^person-second/);
     expect(await saved('Create Quote', api.createQuote)).toMatchObject({
@@ -222,7 +223,7 @@ describe('a new quote', () => {
 
   test('offers to create the opportunity automatically', async () => {
     renderAt('/quotes?new=true&company=co-1&opportunity=deal-second');
-    await screen.findByRole('button', { name: 'Create Quote' });
+    await formButton('Create Quote');
     await choose('Opportunity', 'Auto-create new');
     expect(screen.getByText('Leave empty to auto-create an opportunity')).toBeInTheDocument();
     expect((await saved('Create Quote', api.createQuote)).opportunity ?? null).toBeNull();
