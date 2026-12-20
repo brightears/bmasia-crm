@@ -41,7 +41,9 @@ import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Quote, QuoteLineItem, Company, Contact, Opportunity } from '../types';
-import { calculateQuoteTotals, droppedTax, storedTax, wholeQuoteDiscount } from '../utils/quoteTotals';
+import {
+  calculateQuoteTotals, droppedTax, hasThaiVatOnlyOnQuote, storedTax, THAI_VAT_RATE, wholeQuoteDiscount,
+} from '../utils/quoteTotals';
 import ApiService from '../services/api';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
@@ -109,8 +111,11 @@ const TERMS_OPTIONS = [
   },
 ];
 
-/** A line of the form. In a new quote its tax rate follows the company's country until the user sets it. */
-type FormLine = QuoteLineItem & { taxFollowsCompany?: boolean };
+/**
+ * A line of the form. Until the user sets its tax rate, the form may fill it in: in a new quote by the company's
+ * country, in a stored quote with 7% when its Thai VAT is stored only on the quote.
+ */
+type FormLine = QuoteLineItem & { taxNotSet?: boolean };
 
 const DEFAULT_PRODUCT = PRODUCT_OPTIONS.find(p => p.code === 'soundtrack_essential');
 
@@ -121,7 +126,7 @@ const newQuoteLine = (): FormLine => ({
   unit_price: 50.00,
   discount_percentage: 0,
   tax_rate: 0,
-  taxFollowsCompany: true,
+  taxNotSet: true,
   line_total: 50.00,
 });
 
@@ -170,11 +175,21 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   const [filteredContacts, setFilteredContacts] = useState<Contact[]>([]);
   const [selectedTermsOption, setSelectedTermsOption] = useState<string>('30_days');
   const [isCustomDuration, setIsCustomDuration] = useState(false);
+  const [keepsStoredRates, setKeepsStoredRates] = useState(false);
   const currencyEdited = useRef(false);
 
-  const selectedCompanyCountry = companies.find(c => c.id === formData.company)?.country || '';
-  const countryTaxRate = selectedCompanyCountry === 'Thailand' ? 7 : 0;
-  const lineItems = formLines.map(line => (line.taxFollowsCompany ? { ...line, tax_rate: countryTaxRate } : line));
+  const countryOf = (companyId: string) => companies.find(c => c.id === companyId)?.country || '';
+  const selectedCompanyCountry = countryOf(formData.company);
+  const countryTaxRate = selectedCompanyCountry === 'Thailand' ? THAI_VAT_RATE : 0;
+
+  // The stored quote's own company decides, so picking another company in the form changes no rates.
+  const fillsVat = mode === 'edit' && !!quote && !keepsStoredRates
+    && countryOf(quote.company) === 'Thailand' && hasThaiVatOnlyOnQuote(quote);
+  const withFilledRate = <T extends QuoteLineItem>(line: T): T => {
+    if (mode === 'edit') return fillsVat ? { ...line, tax_rate: THAI_VAT_RATE } : line;
+    return { ...line, tax_rate: countryTaxRate };
+  };
+  const lineItems = formLines.map(line => (line.taxNotSet ? withFilledRate(line) : line));
 
   const DURATION_PRESETS = [
     { label: '6 months', months: 6 },
@@ -203,7 +218,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
           billing_entity: quote.billing_entity || '',
         });
         currencyEdited.current = true;
-        setLineItems(quote.line_items || []);
+        setLineItems((quote.line_items || []).map(line => ({ ...line, taxNotSet: true })));
+        setKeepsStoredRates(false);
 
         // Detect if duration matches a preset
         const dur = quote.contract_duration_months || 12;
@@ -238,7 +254,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         setIsCustomDuration(false);
       }
     }
-  }, [open, mode, quote, companies]);
+  }, [open, mode, quote]);
 
   useEffect(() => {
     if (formData.company) {
@@ -285,7 +301,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       unit_price: 0,
       discount_percentage: 0,
       tax_rate: countryTaxRate,
-      taxFollowsCompany: mode === 'create', // the lines of a stored quote never change by themselves
+      taxNotSet: mode === 'create',
       line_total: 0,
     }]);
   };
@@ -297,6 +313,9 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   };
 
   const updateLineItem = (index: number, field: keyof QuoteLineItem | 'product_code', value: any) => {
+    // Companies that load after a rate was typed must not fill in the other lines.
+    if (field === 'tax_rate' && !fillsVat) setKeepsStoredRates(true);
+
     setLineItems(prev => {
       const newItems = [...prev];
 
@@ -315,7 +334,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       }
 
       newItems[index] = { ...newItems[index], [field]: value };
-      if (field === 'tax_rate') newItems[index].taxFollowsCompany = false;
+      if (field === 'tax_rate') newItems[index].taxNotSet = false;
 
       // Recalculate line total when quantity, unit_price, or discount_percentage changes
       if (field === 'quantity' || field === 'unit_price' || field === 'discount_percentage') {
@@ -347,10 +366,12 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   };
 
   // A discount on the whole quote (set by an agent) is kept when the quote is edited here,
-  // and so is the stored tax until the amounts or tax rates of the lines change.
-  const calculateTotals = () => (mode === 'edit' && quote
-    ? calculateQuoteTotals(lineItems, wholeQuoteDiscount(quote), storedTax(quote, lineItems))
-    : calculateQuoteTotals(lineItems));
+  // and so is the stored tax until the amounts or tax rates of the lines change from how the quote was opened.
+  const calculateTotals = () => {
+    if (mode !== 'edit' || !quote) return calculateQuoteTotals(lineItems);
+    const opened = { ...quote, line_items: (quote.line_items || []).map(withFilledRate) };
+    return calculateQuoteTotals(lineItems, wholeQuoteDiscount(quote), storedTax(opened, lineItems));
+  };
 
   const handleSubmit = async () => {
     try {
