@@ -110,7 +110,7 @@ export const describeCalendarDates = (zone: string) => {
     });
 
     test('quote', async () => {
-      render(<QuoteForm open mode="edit" quote={quote} companies={[company]} contacts={[]} opportunities={[]} onClose={noop} onSave={noop} />);
+      render(<QuoteForm open mode="edit" quote={quote} companies={[company]} onClose={noop} onSave={noop} />);
       expect(dateInputs('Valid From')[0]).toHaveValue('11/01/2026');
       expect(await saved(/^Update Quote/, 'updateQuote')).toMatchObject({ valid_from: '2026-11-01', valid_until: '2026-12-01' });
     });
@@ -212,7 +212,7 @@ export const describeCalendarDates = (zone: string) => {
     });
 
     test('quote validity', async () => {
-      render(<QuoteForm open mode="edit" quote={quote} companies={[company]} contacts={[]} opportunities={[]} onClose={noop} onSave={noop} />);
+      render(<QuoteForm open mode="edit" quote={quote} companies={[company]} onClose={noop} onSave={noop} />);
       typeDate('Valid From', '');
       typeDate('Valid From', '11/05/2026');
       expect((await saved(/^Update Quote/, 'updateQuote')).valid_from).toBe('2026-11-05');
@@ -238,7 +238,7 @@ export const describeCalendarDates = (zone: string) => {
     });
 
     test('new quote', async () => {
-      render(<QuoteForm open mode="create" quote={{ company: 'co-1' } as any} companies={[company]} contacts={[]} opportunities={[]}
+      render(<QuoteForm open mode="create" quote={{ company: 'co-1' } as any} companies={[company]}
         onClose={noop} onSave={noop} />);
       await settle();
       expect(await saved(/^Create Quote/, 'createQuote')).toMatchObject({ valid_from: today, valid_until: plus(0, 30) });

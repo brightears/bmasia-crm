@@ -22,8 +22,7 @@ const companies: any[] = [
   { id: 'hk', name: 'Harbour Hotel', country: 'Hong Kong', billing_entity: 'BMAsia Limited' },
 ];
 const form = (props: any = {}) => (
-  <QuoteForm open mode="create" quote={null} onClose={jest.fn()} onSave={jest.fn()} companies={companies} contacts={[]}
-    opportunities={[]} {...props} />
+  <QuoteForm open mode="create" quote={null} onClose={jest.fn()} onSave={jest.fn()} companies={companies} {...props} />
 );
 const preset = (company: string) => ({ company } as any);
 

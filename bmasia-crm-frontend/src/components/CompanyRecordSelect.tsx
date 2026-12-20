@@ -11,13 +11,15 @@ interface CompanyRecordSelectProps<K extends CompanyRecordKind> {
   valueName: string | null | undefined;
   getLabel: (record: CompanyRecords[K]) => string;
   onChange: (id: string | null) => void;
+  /** Name of the choice without a record. */
+  emptyLabel?: string;
   disabled?: boolean;
   helperText?: string;
 }
 
 /** Dropdown of one company's records. The list only offers choices; it never changes the value. */
 function CompanyRecordSelect<K extends CompanyRecordKind>({
-  kind, label, companyId, value, valueName, getLabel, onChange, disabled, helperText,
+  kind, label, companyId, value, valueName, getLabel, onChange, emptyLabel = 'None', disabled, helperText,
 }: CompanyRecordSelectProps<K>) {
   const labelId = useId();
   const { records, loading, failed } = useCompanyRecords(kind, companyId);
@@ -28,7 +30,7 @@ function CompanyRecordSelect<K extends CompanyRecordKind>({
       <InputLabel id={labelId}>{label}</InputLabel>
       <Select labelId={labelId} label={label} value={value || ''} onChange={(e) => onChange(e.target.value || null)}>
         <MenuItem value="">
-          <em>None</em>
+          <em>{emptyLabel}</em>
         </MenuItem>
         {value && !records.some((record) => record.id === value) && (
           <MenuItem value={value}>{valueName || 'Selected record'}</MenuItem>

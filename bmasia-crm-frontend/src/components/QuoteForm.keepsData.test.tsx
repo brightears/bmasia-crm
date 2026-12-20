@@ -21,8 +21,6 @@ const props = {
   onClose: jest.fn(),
   onSave: jest.fn(),
   companies: [{ id: 'co-1', name: 'Keeps Data Hotel', billing_entity: 'BMAsia Limited', country: 'Hong Kong' }] as any[],
-  contacts: [],
-  opportunities: [],
 };
 
 // The API returns decimals as strings.
