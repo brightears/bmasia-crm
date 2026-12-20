@@ -164,6 +164,7 @@ describe('tax of the lines that is missing from the stored tax amount', () => {
     ['a whole-quote discount', [['1.00', '1000.00', '0.00']], '100.00', '900.00', 100],
     ['a stored copy of the line discounts', [['1.00', '1000.00', '10.00']], '100.00', '900.00', 0],
     ['half cents', halfCents, '0.00', '15.54', 0],
+    ['a stored copy of line discounts that is as large as the tax', [['1.00', '100.00', '6.54']], '6.54', '93.46', 0],
   ];
 
   test.each(notInTheTotal)('is not added when the stored total has no tax: %s', async (_name, lines, discount, total, kept) => {
