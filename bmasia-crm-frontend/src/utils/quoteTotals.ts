@@ -69,6 +69,23 @@ const taxOf = (quote: StoredTotals): number => {
   return match === undefined ? 0 : taxInTotal(match);
 };
 
+export const THAI_VAT_RATE = 7;
+
+/**
+ * Whether a stored quote has Thai VAT on the quote alone: its tax is 7% of the subtotal, every line has 0%,
+ * and no discount on the whole quote blurs what the tax was calculated on.
+ */
+export const hasThaiVatOnlyOnQuote = (quote: StoredTotals & Pick<Quote, 'subtotal'>): boolean => {
+  const lines = quote.line_items || [];
+  const tax = Number(quote.tax_amount) || 0;
+  const subtotal = Number(quote.subtotal) || 0;
+  return tax > 0
+    && lines.every(line => Number(line.tax_rate) === 0)
+    && toCents(sumLines(lines).subtotal) === subtotal
+    && Math.abs(tax - subtotal * (THAI_VAT_RATE / 100)) < 0.00501 // half a cent may have been rounded either way
+    && wholeQuoteDiscount(quote).amount === 0;
+};
+
 const AMOUNTS: (keyof Line)[] = ['quantity', 'unit_price', 'discount_percentage', 'tax_rate'];
 
 /**
