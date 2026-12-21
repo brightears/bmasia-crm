@@ -185,6 +185,73 @@ describe('another company', () => {
   });
 });
 
+describe("the quote's own company again", () => {
+  const backToOwnCompany = async () => {
+    await waitFor(() => expect(company()).toHaveValue('First Test Resort'));
+    expect(select('Contact')).toHaveTextContent('person-stored');
+    expect(select('Opportunity')).toHaveTextContent('deal-stored');
+  };
+
+  test('after another company brings back both stored records', async () => {
+    await openForEditing();
+    await chooseCompany('Second Test Resort');
+    await choose('Contact', /^person-elsewhere/);
+    await choose('Opportunity', /^deal-elsewhere/);
+    await chooseCompany('First Test Resort');
+    await backToOwnCompany();
+    expect(await saved()).toMatchObject({ ...storedLinks, company: 'co-1' });
+  });
+
+  test('after deleting the company text brings back both stored records', async () => {
+    await openForEditing();
+    fireEvent.change(company(), { target: { value: '' } });
+    await chooseCompany('First Test Resort');
+    await backToOwnCompany();
+    expect(await saved()).toMatchObject({ ...storedLinks, company: 'co-1' });
+  });
+
+  test('after the clear button brings back both stored records', async () => {
+    await openForEditing();
+    fireEvent.click(screen.getAllByTitle('Clear')[0]);
+    await waitFor(() => expect(company()).toHaveValue(''));
+    expect(select('Contact')).not.toHaveTextContent('person-stored');
+    await chooseCompany('First Test Resort');
+    await backToOwnCompany();
+    expect(await saved()).toMatchObject({ ...storedLinks, company: 'co-1' });
+  });
+
+  test('keeps what the user chose for it before leaving', async () => {
+    await openForEditing();
+    await choose('Contact', /^person-second/);
+    await choose('Opportunity', 'None');
+    await chooseCompany('Second Test Resort');
+    await chooseCompany('First Test Resort');
+    await waitFor(() => expect(select('Contact')).toHaveTextContent('person-second'));
+    expect(select('Opportunity')).not.toHaveTextContent('deal-stored');
+    expect(await saved()).toMatchObject({ company: 'co-1', contact: 'person-second', opportunity: null });
+  });
+
+  test('in a renewal keeps the hidden opportunity', async () => {
+    await openForEditing({ ...stored, quote_type: 'renewal' });
+    await chooseCompany('Second Test Resort');
+    await chooseCompany('First Test Resort');
+    await waitFor(() => expect(select('Contact')).toHaveTextContent('person-stored'));
+    const payload = await saved();
+    expect(payload).toMatchObject({ company: 'co-1', contact: 'person-stored' });
+    expect(payload).not.toHaveProperty('opportunity');
+  });
+
+  test('in a new quote started from an opportunity does not bring the opportunity back', async () => {
+    renderAt('/quotes?new=true&company=co-1&opportunity=deal-second');
+    await formButton('Create Quote');
+    await waitFor(() => expect(select('Opportunity')).toHaveTextContent('deal-second'));
+    await chooseCompany('Second Test Resort');
+    await chooseCompany('First Test Resort');
+    expect(select('Opportunity')).not.toHaveTextContent('deal-second');
+    expect((await saved('Create Quote', api.createQuote)).opportunity ?? null).toBeNull();
+  });
+});
+
 describe('a renewal, which hides the opportunity', () => {
   test('changing the type to renewal does not remove the stored opportunity', async () => {
     await openForEditing();

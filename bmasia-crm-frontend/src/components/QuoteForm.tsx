@@ -172,6 +172,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   const [isCustomDuration, setIsCustomDuration] = useState(false);
   const [keepsStoredRates, setKeepsStoredRates] = useState(false);
   const currencyEdited = useRef(false);
+  // The contact and opportunity last chosen for the stored quote's own company, to show again when the user returns to it
+  const ownCompanyLinks = useRef({ contact: '', opportunity: '' });
 
   const countryOf = (companyId: string) => companies.find(c => c.id === companyId)?.country || '';
   const selectedCompanyCountry = countryOf(formData.company);
@@ -213,6 +215,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
           billing_entity: quote.billing_entity || '',
         });
         currencyEdited.current = true;
+        ownCompanyLinks.current = { contact: quote.contact || '', opportunity: quote.opportunity || '' };
         setLineItems((quote.line_items || []).map(line => ({ ...line, taxNotSet: true })));
         setKeepsStoredRates(false);
 
@@ -253,9 +256,15 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   }, [open, mode, quote]);
 
   const handleInputChange = (field: string, value: any) => {
-    // The contact and opportunity belong to the company
+    // The contact and opportunity belong to the company. Back on the stored quote's own company, the form shows
+    // again what was chosen for it before.
     if (field === 'company' && value !== formData.company) {
-      setFormData(prev => ({ ...prev, contact: '', opportunity: '' }));
+      const ownCompany = mode === 'edit' && quote ? quote.company : undefined;
+      if (ownCompany && formData.company === ownCompany) {
+        ownCompanyLinks.current = { contact: formData.contact, opportunity: formData.opportunity };
+      }
+      const links = ownCompany && value === ownCompany ? ownCompanyLinks.current : { contact: '', opportunity: '' };
+      setFormData(prev => ({ ...prev, ...links }));
     }
 
     // Handle company selection with smart defaults
