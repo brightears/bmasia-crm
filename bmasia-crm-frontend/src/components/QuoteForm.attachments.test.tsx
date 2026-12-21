@@ -10,7 +10,7 @@ jest.mock('../services/api', () => ({
 
 test('the quote form says attachments are not available instead of offering an upload', () => {
   render(
-    <QuoteForm open onClose={jest.fn()} onSave={jest.fn()} mode="create" companies={[]} contacts={[]} opportunities={[]} />,
+    <QuoteForm open onClose={jest.fn()} onSave={jest.fn()} mode="create" companies={[]} />,
   );
   expect(screen.getByTestId('quote-attachments-unavailable')).toHaveTextContent(
     'File attachments for quotes are not available yet',

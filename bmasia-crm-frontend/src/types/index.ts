@@ -683,9 +683,9 @@ export interface Quote {
   quote_number: string;
   company: string;
   company_name: string;
-  contact?: string;
+  contact?: string | null;
   contact_name?: string;
-  opportunity?: string;
+  opportunity?: string | null;
   opportunity_name?: string;
   status: 'Draft' | 'Sent' | 'Accepted' | 'Rejected' | 'Expired';
   quote_type?: 'new' | 'renewal' | 'addon';

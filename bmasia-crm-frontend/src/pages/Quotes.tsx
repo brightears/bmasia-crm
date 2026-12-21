@@ -54,7 +54,7 @@ import {
   Sort,
 } from '@mui/icons-material';
 import { useSearchParams } from 'react-router-dom';
-import { Quote, ApiResponse, Company, Contact, Opportunity } from '../types';
+import { Quote, ApiResponse, Company, Contact } from '../types';
 import ApiService, { EmailSendData } from '../services/api';
 import QuoteForm from '../components/QuoteForm';
 import QuoteDetail from '../components/QuoteDetail';
@@ -90,8 +90,6 @@ const Quotes: React.FC = () => {
 
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
-  const [contacts, setContacts] = useState<Contact[]>([]);
-  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -212,32 +210,12 @@ const Quotes: React.FC = () => {
     }
   };
 
-  const loadContacts = async () => {
-    try {
-      const response = await ApiService.getContacts({ page_size: 500 });
-      setContacts(response.results);
-    } catch (err) {
-      logApiError('Failed to load contacts:', err);
-    }
-  };
-
-  const loadOpportunities = async () => {
-    try {
-      const response = await ApiService.getOpportunities({ page_size: 100 });
-      setOpportunities(response.results);
-    } catch (err) {
-      logApiError('Failed to load opportunities:', err);
-    }
-  };
-
   useEffect(() => {
     loadQuotes();
   }, [loadQuotes]);
 
   useEffect(() => {
     loadCompanies();
-    loadContacts();
-    loadOpportunities();
   }, []);
 
   const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -649,8 +627,6 @@ const Quotes: React.FC = () => {
         quote={selectedQuote}
         mode={formMode}
         companies={companies}
-        contacts={contacts}
-        opportunities={opportunities}
       />
 
       {/* Quote Detail */}

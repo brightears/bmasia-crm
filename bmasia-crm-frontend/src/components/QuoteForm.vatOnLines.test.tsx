@@ -42,8 +42,7 @@ const storedQuote = (line_items: any[], subtotal: string, tax_amount: string, fi
 const typical = (fields: Record<string, any> = {}) => storedQuote([line('102300.00')], '102300.00', '7161.00', fields);
 
 const form = (quote: any, props: any = {}) => (
-  <QuoteForm open mode="edit" quote={quote} onClose={onClose} onSave={jest.fn()} companies={companies} contacts={[]}
-    opportunities={[]} {...props} />
+  <QuoteForm open mode="edit" quote={quote} onClose={onClose} onSave={jest.fn()} companies={companies} {...props} />
 );
 
 // quantity, unit price, discount %, tax % of every line; the date fields are spinbuttons too

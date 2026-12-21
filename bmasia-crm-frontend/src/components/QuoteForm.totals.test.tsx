@@ -47,7 +47,7 @@ const storedQuote = (lines: Line[], stored: Record<string, string>): any => ({
 });
 
 const renderForm = (props: any) => render(
-  <QuoteForm open onClose={jest.fn()} onSave={jest.fn()} companies={[company]} contacts={[]} opportunities={[]}
+  <QuoteForm open onClose={jest.fn()} onSave={jest.fn()} companies={[company]}
     {...props} />,
 );
 

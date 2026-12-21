@@ -33,18 +33,18 @@ import {
   Percent,
   Calculate,
   Business,
-  Person,
   Assignment,
   CloudUpload,
 } from '@mui/icons-material';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
-import { Quote, QuoteLineItem, Company, Contact, Opportunity } from '../types';
+import { Quote, QuoteLineItem, Company } from '../types';
 import {
   calculateQuoteTotals, droppedTax, hasThaiVatOnlyOnQuote, storedTax, THAI_VAT_RATE, wholeQuoteDiscount,
 } from '../utils/quoteTotals';
 import ApiService from '../services/api';
+import CompanyRecordSelect from './CompanyRecordSelect';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
 import { formatMoney } from '../theme';
@@ -137,8 +137,6 @@ interface QuoteFormProps {
   quote?: Quote | null;
   mode: 'create' | 'edit';
   companies: Company[];
-  contacts: Contact[];
-  opportunities: Opportunity[];
 }
 
 const QuoteForm: React.FC<QuoteFormProps> = ({
@@ -148,8 +146,6 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   quote,
   mode,
   companies,
-  contacts,
-  opportunities
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -172,7 +168,6 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
 
   const [formLines, setLineItems] = useState<FormLine[]>([newQuoteLine()]);
 
-  const [filteredContacts, setFilteredContacts] = useState<Contact[]>([]);
   const [selectedTermsOption, setSelectedTermsOption] = useState<string>('30_days');
   const [isCustomDuration, setIsCustomDuration] = useState(false);
   const [keepsStoredRates, setKeepsStoredRates] = useState(false);
@@ -247,6 +242,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
           ...prev,
           quote_number: quoteNumber,
           company: prefillCompany,
+          contact: '',
           billing_entity: quote?.billing_entity || '',
           opportunity: prefillOpportunity,
           contract_duration_months: 12,
@@ -256,22 +252,12 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     }
   }, [open, mode, quote]);
 
-  useEffect(() => {
-    if (formData.company) {
-      const companyContacts = contacts.filter(contact => contact.company === formData.company);
-      setFilteredContacts(companyContacts);
-
-      // Clear contact if it's not from the selected company
-      if (formData.contact && !companyContacts.find(c => c.id === formData.contact)) {
-        setFormData(prev => ({ ...prev, contact: '' }));
-      }
-    } else {
-      setFilteredContacts([]);
-      setFormData(prev => ({ ...prev, contact: '' }));
-    }
-  }, [formData.company, contacts]);
-
   const handleInputChange = (field: string, value: any) => {
+    // The contact and opportunity belong to the company
+    if (field === 'company' && value !== formData.company) {
+      setFormData(prev => ({ ...prev, contact: '', opportunity: '' }));
+    }
+
     // Handle company selection with smart defaults
     if (field === 'company') {
       const selectedCompany = companies.find(c => c.id === value);
@@ -394,8 +380,12 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       const quoteData: Partial<Quote> = {
         quote_number: formData.quote_number,
         company: formData.company,
-        contact: formData.contact || undefined,
-        opportunity: formData.opportunity || undefined,
+        // null removes the stored record; a field that is left out keeps it
+        contact: formData.contact || null,
+        // A renewal hides its opportunity, so changing the type neither sets nor removes one
+        opportunity: formData.opportunity
+          ? (formData.quote_type === 'renewal' ? undefined : formData.opportunity)
+          : null,
         quote_type: formData.quote_type,
         contract_duration_months: formData.contract_duration_months,
         status: formData.status,
@@ -532,24 +522,15 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
             </Grid>
 
             <Grid item xs={12} md={3}>
-              <FormControl fullWidth>
-                <InputLabel>Contact</InputLabel>
-                <Select
-                  value={formData.contact}
-                  onChange={(e) => handleInputChange('contact', e.target.value)}
-                  label="Contact"
-                  disabled={!formData.company}
-                >
-                  {filteredContacts.map((contact) => (
-                    <MenuItem key={contact.id} value={contact.id}>
-                      <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                        <Person sx={{ mr: 1, fontSize: 16 }} />
-                        {contact.name} - {contact.title}
-                      </Box>
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <CompanyRecordSelect
+                kind="contacts"
+                label="Contact"
+                companyId={formData.company}
+                value={formData.contact}
+                valueName={quote?.contact_name}
+                getLabel={(contact) => (contact.title ? `${contact.name} - ${contact.title}` : contact.name)}
+                onChange={(id) => handleInputChange('contact', id || '')}
+              />
             </Grid>
 
             <Grid item xs={12} md={3}>
@@ -559,11 +540,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
                   value={formData.quote_type}
                   onChange={(e) => {
                     const newType = e.target.value;
-                    setFormData(prev => ({
-                      ...prev,
-                      quote_type: newType as 'new' | 'renewal' | 'addon',
-                      opportunity: newType === 'renewal' ? '' : prev.opportunity,
-                    }));
+                    setFormData(prev => ({ ...prev, quote_type: newType as 'new' | 'renewal' | 'addon' }));
                   }}
                   label="Quote Type *"
                 >
@@ -576,28 +553,17 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
 
             {formData.quote_type !== 'renewal' && (
               <Grid item xs={12} md={3}>
-                <FormControl fullWidth>
-                  <InputLabel>Opportunity</InputLabel>
-                  <Select
-                    value={formData.opportunity}
-                    onChange={(e) => handleInputChange('opportunity', e.target.value)}
-                    label="Opportunity"
-                  >
-                    <MenuItem value="">
-                      <em>Auto-create new</em>
-                    </MenuItem>
-                    {opportunities
-                      .filter(opp => !formData.company || opp.company === formData.company)
-                      .map((opportunity) => (
-                        <MenuItem key={opportunity.id} value={opportunity.id}>
-                          {opportunity.name}
-                        </MenuItem>
-                      ))}
-                  </Select>
-                  <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, ml: 1.5 }}>
-                    Leave empty to auto-create an opportunity
-                  </Typography>
-                </FormControl>
+                <CompanyRecordSelect
+                  kind="opportunities"
+                  label="Opportunity"
+                  companyId={formData.company}
+                  value={formData.opportunity}
+                  valueName={quote?.opportunity_name}
+                  getLabel={(opportunity) => opportunity.name}
+                  onChange={(id) => handleInputChange('opportunity', id || '')}
+                  emptyLabel={mode === 'create' ? 'Auto-create new' : undefined}
+                  helperText={mode === 'create' ? 'Leave empty to auto-create an opportunity' : undefined}
+                />
               </Grid>
             )}
 
