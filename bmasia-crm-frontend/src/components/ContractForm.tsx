@@ -259,7 +259,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
   const lineItemsEdited = useRef(false);
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [selectedQuoteId, setSelectedQuoteId] = useState<string>('');
-  const [selectedCompanyCountry, setSelectedCompanyCountry] = useState<string>('');
+  // Read from the company list, so it is right also when the list arrives after the form is filled
+  const selectedCompanyCountry = companies.find(c => c.id === formData.company)?.country || '';
   const [focusedPriceIndex, setFocusedPriceIndex] = useState<number | null>(null);
   const [durationMonths, setDurationMonths] = useState<number>(12);
   const [isCustomContractDuration, setIsCustomContractDuration] = useState(false);
@@ -405,12 +406,6 @@ const ContractForm: React.FC<ContractFormProps> = ({
     // Load quote selection
     setSelectedQuoteId(contract.quote || '');
 
-    // Set company country for product filtering
-    const editCompany = companies.find(c => c.id === contract.company);
-    if (editCompany) {
-      setSelectedCompanyCountry(editCompany.country || '');
-    }
-
     // Load service locations from DB exactly as saved. They are NOT re-derived from line items here:
     // a contract whose rows are not backed by music line items would otherwise lose them on save.
     let dbLocations: ServiceLocationEntry[] = [];
@@ -491,7 +486,6 @@ const ContractForm: React.FC<ContractFormProps> = ({
     setLineItems([defaultContractLineItem]);
     setQuotes([]);
     setSelectedQuoteId('');
-    setSelectedCompanyCountry('');
     setError('');
     setShowErrors(false);
     setLocationsTrimmedWarning('');
@@ -510,9 +504,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
       currency: currencyEdited.current ? prev.currency : (company?.country === 'Thailand' ? 'THB' : 'USD'),
     }));
 
-    // Set company country for product filtering and tax rates
+    // Company country for tax rates
     const country = company?.country || '';
-    setSelectedCompanyCountry(country);
 
     // Load accepted quotes for this company
     if (company?.id) {
