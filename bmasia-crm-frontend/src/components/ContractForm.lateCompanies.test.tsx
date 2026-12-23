@@ -62,7 +62,7 @@ test.each([0, 1500])(
   'a contract started from a quote keeps the quote currency and tax rates when companies answer after %i ms',
   async ms => {
     companiesAfter(ms);
-    render(<ContractForm open mode="create" onClose={jest.fn()} onSave={jest.fn()}
+    render(<ContractForm open mode="create" contract={null} onClose={jest.fn()} onSave={jest.fn()}
       initialCompanyId="co-th" initialQuoteId="q-1" />);
     await wait(ms + 1200);
     expect(currency()).toBe('USD');
