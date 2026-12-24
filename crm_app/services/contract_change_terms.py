@@ -39,8 +39,9 @@ KEYS (besides op, class, group, evidence, contract_id, expected)
   custom_text_checked   (optional) one line saying why a custom text that states
                    an old amount, term date or currency is right as it is
                    (custom_text_states_old_amount, _date, _currency).
-  overlap_allowed, running_term_reason, early_start_reason   (optional) only with
-                   new term dates; as described in contract_corrections_v2.py.
+  overlap_allowed, twin_company_ids, running_term_reason, early_start_reason
+                   (optional) only with new term dates; as described in
+                   contract_corrections_v2.py.
 
 WHAT IS WRITTEN
   value, tax_amount and total_value (from the contract's own tax_rate),
@@ -58,8 +59,15 @@ TERM DATES
     overlaps_linked_term      the new dates share a day with the contract this one
                    renews, or with one that renews it (Cancelled ones aside).
     overlapping_contract      the new dates overlap another contract of the company
-                   that the old dates did not; overlap_allowed names a separate
-                   subscription, as for create_successor.
+                   (or of a listed twin company) on days the old dates did not;
+                   overlap_allowed names a separate subscription, as for
+                   create_successor. An overlap that existed before and does not
+                   grow is only named (ATTENTION); one that grows must be named in
+                   the file too.
+    planned_terms_overlap     as for create_successor, against a new term the same
+                   group creates.
+                   Contracts re-dated in the same group count with their new dates;
+                   one the same group cancels still counts, cancel it in a run before.
     term_still_running        the new end lies in the past while the old one does
                    not: that ends a running term and needs running_term_reason.
     term_not_started          an Active contract that has started would start in the
@@ -69,7 +77,8 @@ TERM DATES
     custom_text_states_old_date.
   What follows from the dates: the renewal alerts, the renewals page, the
   data-quality lists and a later renewal's start are computed from start_date and
-  end_date and move by themselves. lifecycle_effective_date moves with the start
+  end_date and move by themselves. Overlapping contracts of another company record
+  with the same name or legal name are named (ATTENTION), not refused. lifecycle_effective_date moves with the start
   when it was the old start (finance counts new and renewed contracts by it).
   Everything stored elsewhere stays and is named in the output: zone links, a
   renewal notice already recorded, email sequences and campaigns started from the
@@ -83,7 +92,12 @@ CURRENCY
   rate is stated too, because it follows the currency (7 for THB, otherwise 0, as
   for a new contract; another rate is taken but gives a WARNING). Refused:
   tax_rate_changed, invoices_in_other_currency (an invoice of this contract is in
-  another currency than the new one), custom_text_states_old_currency. A new term
+  another currency than the new one), custom_text_states_old_currency,
+  billing_entity_unresolved. The issuer, its tax id and its bank details on the PDF
+  follow the billing entity (the contract's, else the company's), never the
+  currency: a contract of BMAsia Limited changed to THB still shows the Hong Kong
+  company and its HSBC account. The output names the issuer, with a WARNING when
+  THB meets the Hong Kong company or another currency the Thai one. A new term
   in another currency than the previous one is a new contract, not a change of the
   old one: create_contract, then set_renewed_from and mark_renewed in a second file.
 
@@ -127,12 +141,13 @@ from django.db.models import Q
 from django.utils import timezone
 
 from crm_app.dates import business_today
-from crm_app.models import Contract, ContractServiceLocation
+from crm_app.models import Company, Contract, ContractServiceLocation
 from crm_app.services.contract_corrections_v2 import (
     PLATFORMS, SERVICE_TYPES, Refused, _check_expected, _date, _iso, _keys, _malformed, _money,
     _new_contract_tax_rate, _overlap_detail, _overlap_record, _overlapping, _tax, _text, _uuid, check_allowed_overlaps,
-    contract_state,
+    contract_state, planned_dates, planned_overlapping,
 )
+from crm_app.services.document_context import document_region, effective_billing_entity
 from crm_app.services.contract_service_locations import row_tuple, rows_digest, service_location_pricing_mismatch
 
 CUSTOMER_COPY = ('shows_new_terms', 'shows_old_terms')
@@ -143,7 +158,7 @@ AMOUNTS = (*MONEY, 'tax_rate')
 DATES = ('start_date', 'end_date', 'lifecycle_effective_date')
 # Contract fields this operation may change (besides notes and the rows).
 OWN_FIELDS = (*AMOUNTS, *DATES, 'currency', 'renewal_period_months', 'service_type')
-DATE_ONLY_KEYS = ('overlap_allowed', 'running_term_reason', 'early_start_reason')
+DATE_ONLY_KEYS = ('overlap_allowed', 'twin_company_ids', 'running_term_reason', 'early_start_reason')
 _EXPECTED_TERMS = {'value', 'currency', 'price_per_zone', 'service_type', 'service_locations'}
 _NEW_ROW_REQUIRED = {'location_name', 'platform', 'price'}
 _REASON_MAX = 300
@@ -565,15 +580,51 @@ def _summary(contract, rows, terms, final):
     return '; '.join(bits) or 'zone names or order'
 
 
-def _linked_terms(contract):
-    """[(contract, True when this one renews it)]: the earlier and later terms linked to this one."""
+def _linked_terms(contract, members=()):
+    """[(contract, True when this one renews it)]: the earlier and later terms linked to this one, with the
+    links and the dates they have once the group (``members``) is applied."""
     linked = Contract.objects.select_for_update().exclude(status='Cancelled').exclude(pk=contract.pk).order_by('pk')
     earlier = linked.filter(pk=contract.renewed_from_id) if contract.renewed_from_id else []
-    return [(c, True) for c in earlier] + [(c, False) for c in linked.filter(renewed_from_id=contract.pk)]
+    linked_now = [m.contract_id for m in members
+                  if m.op == 'set_renewed_from' and m.renewed_from_id == str(contract.pk)]
+    unlinked = [m.contract_id for m in members if m.op == 'clear_renewed_from']
+    later = linked.filter(Q(renewed_from_id=contract.pk) | Q(pk__in=linked_now)).exclude(pk__in=unlinked)
+    rows = [(c, True) for c in earlier] + [(c, False) for c in later]
+    planned = planned_dates(members)
+    for c, _ in rows:
+        c.start_date, c.end_date = planned.get(str(c.pk), (c.start_date, c.end_date))
+    return rows
 
 
-def _check_dates(entry, contract, locked, renewal_months):
-    """Refuse new term dates that contradict other records. Returns (allowed overlaps, linked terms, output lines)."""
+def _shared_days(contract, start, end):
+    """(first, last) day the contract shares with start..end (end None = open)."""
+    return max(contract.start_date, start), min(contract.end_date or date.max, end or date.max)
+
+
+def _within(days, *spans):
+    return any(span and span[0] <= days[0] and days[1] <= span[1] for span in spans)
+
+
+def _span(days):
+    return f'{days[0].isoformat()}..{"open" if days[1] == date.max else days[1].isoformat()}'
+
+
+def _same_client_overlaps(contract, start, end, known_companies):
+    """Overlapping contracts of other company records with this company's name or legal name."""
+    company = contract.company
+    same = Q()
+    for name in {(company.name or '').strip(), (company.legal_entity_name or '').strip()} - {''}:
+        same |= Q(name__iexact=name) | Q(legal_entity_name__iexact=name)
+    if not same:
+        return []
+    others = Company.objects.filter(same).exclude(pk__in=known_companies).values_list('pk', flat=True)
+    return list(_overlapping(list(others), start, end, [contract.pk]).order_by('contract_number'))
+
+
+def _check_dates(entry, contract, locked, renewal_months, members):
+    """Refuse new term dates that contradict other records.
+
+    Returns (allowed overlaps, what a revert must know, output lines)."""
     from crm_app.models import SequenceEnrollment, TASK_OPEN_STATUSES
     from crm_app.services.renewals_page_service import is_term_2025, term_months
     terms = entry.terms
@@ -581,19 +632,40 @@ def _check_dates(entry, contract, locked, renewal_months):
         raise Refused('placeholder_not_redated', {
             entry.index: 'a 2025 placeholder stays as the closed previous term; create the current term with '
                          'create_successor'})
-    linked = _linked_terms(contract)
+    linked = _linked_terms(contract, members)
     for other, is_earlier in linked:
         if (other.end_date is None or other.end_date >= terms.start) if is_earlier else other.start_date <= terms.end:
             raise Refused('overlaps_linked_term', {
                 entry.index: f'{"renews" if is_earlier else "renewed by"} {other.contract_number} '
                              f'({other.status} {_iso(other.start_date)}..{_iso(other.end_date) or "open"})'})
 
-    # Contracts the old dates overlapped already are not made worse; the file may still name them.
+    # An overlap the old dates had already may stay or shrink; one that grows must be named in the file.
+    companies = [str(contract.company_id), *entry.twin_company_ids]
+    if str(contract.company_id) in entry.twin_company_ids:
+        raise Refused('company_is_own_twin')
+    if Company.objects.filter(pk__in=companies).count() != len(companies):
+        raise Refused('missing_twin_company')
+    before = {str(c.pk): _shared_days(c, contract.start_date, contract.end_date) for c in _overlapping(
+        companies, contract.start_date, contract.end_date or date.max, [contract.pk])}
     named = set(entry.overlap_allowed_ids)
-    before = _overlapping([contract.company_id], contract.start_date, contract.end_date or date.max, [contract.pk])
-    known = [pk for pk in before.values_list('pk', flat=True) if str(pk) not in named]
-    allowed = check_allowed_overlaps(entry, contract.company_id, [contract.company_id], locked, [contract.pk, *known],
-                                     terms.start, terms.end)
+    overlapping, overlap_lines = [], []
+    for other in planned_overlapping(companies, terms.start, terms.end, [contract.pk], planned_dates(members)):
+        pk, days = str(other.pk), _shared_days(other, terms.start, terms.end)
+        grows = not _within(days, before.get(pk))
+        if grows or pk in named:
+            overlapping.append(other)
+        if pk in before:
+            overlap_lines.append(
+                f'ATTENTION: the overlap with {other.contract_number} ({other.status}) '
+                + (f'changes from {_span(before[pk])} to {_span(days)}.' if days != before[pk] else
+                   f'stays: {_span(days)}.'))
+    allowed = check_allowed_overlaps(entry, contract.company_id, locked, overlapping)
+    twins = _same_client_overlaps(contract, terms.start, terms.end, companies)
+    if twins:
+        overlap_lines.append(
+            'ATTENTION: another company record with the same name or legal name has overlapping contracts: '
+            + ', '.join(f'{c.contract_number} ({c.status} {_iso(c.start_date)}..{_iso(c.end_date) or "open"})'
+                        for c in twins[:5]) + (f' and {len(twins) - 5} more' if len(twins) > 5 else '') + '.')
 
     covered = set(contract.get_term_links().values_list('pk', flat=True))
     kept_dates = contract.start_date, contract.end_date
@@ -605,7 +677,8 @@ def _check_dates(entry, contract, locked, renewal_months):
     if lost:
         raise Refused('zone_link_outside_term', {entry.index: f'{len(lost)} zone link(s) would fall outside the new term'})
 
-    lines = ['Renewal alerts, the renewals page and a later renewal follow the new dates by themselves.']
+    lines = [*overlap_lines,
+             'Renewal alerts, the renewals page and a later renewal follow the new dates by themselves.']
     if contract.lifecycle_effective_date and contract.lifecycle_effective_date == contract.start_date:
         lines.append(f'The finance date of the contract (lifecycle_effective_date) moves to {terms.start.isoformat()}.')
     links = contract.contract_zones.count()
@@ -633,14 +706,19 @@ def _check_dates(entry, contract, locked, renewal_months):
     if months != renewal_months:
         lines.append(f'ATTENTION: the new term is {months} month(s), but a renewal would get {renewal_months} month(s) '
                      f'(renewal_period_months).')
-    return allowed, linked, lines
+    record = {'linked_terms': sorted(str(c.pk) for c, _ in linked), 'companies': companies,
+              'old_overlaps': {pk: [d.isoformat() for d in days] for pk, days in sorted(before.items())},
+              'zone_links': sorted(str(pk) for pk in contract.contract_zones.values_list('pk', flat=True))}
+    return allowed, record, lines
 
 
-def check(entry, contract, locked, sent_in_group=False):
+def check(entry, contract, locked, members, sent_in_group=False):
     """The plan for one entry, or Refused."""
     terms = entry.terms
     rows = _rows_of(contract, lock=True)
     if _at_target(contract, rows, entry):
+        if contract.status == 'Cancelled':
+            raise Refused('status_changed', {entry.index: 'holds the new terms, but is Cancelled now'})
         return {'state': 'target', 'detail': ''}
     _check_expected(contract, entry.expected, lambda c: False)
     if contract.value != terms.exp_value:
@@ -682,7 +760,8 @@ def check(entry, contract, locked, sent_in_group=False):
             contract.service_type = kept
 
     months = contract.renewal_period_months if terms.renewal_months is None else terms.renewal_months
-    allowed, linked, date_lines = (_check_dates(entry, contract, locked, months) if terms.redated else ([], [], []))
+    allowed, record, date_lines = (
+        _check_dates(entry, contract, locked, months, members) if terms.redated else ([], {}, []))
 
     tax_rate = contract.tax_rate if terms.tax_rate is None else terms.tax_rate
     tax_amount, total = _tax(terms.value, tax_rate)
@@ -720,6 +799,18 @@ def check(entry, contract, locked, sent_in_group=False):
     if terms.currency and terms.tax_rate != _new_contract_tax_rate(terms.currency):
         lines.append(f'WARNING: tax rate {_amount(terms.tax_rate)}% is not the usual one for {terms.currency} '
                      f'({_new_contract_tax_rate(terms.currency)}%).')
+    if terms.currency:
+        try:
+            issuer = effective_billing_entity(contract)
+        except ValueError:
+            raise Refused('billing_entity_unresolved')
+        usual = (terms.currency == 'THB') == (document_region(contract) == 'TH')
+        lines.append(f'{"ATTENTION" if usual else "WARNING"}: the PDF keeps the issuer, tax id and bank details of '
+                     f'{issuer}; they follow the billing entity, not the currency'
+                     f'{"" if usual else f", and {terms.currency} is not usual for this issuer"}.')
+        events = contract.revenue_events.count()
+        if events:
+            lines.append(f'ATTENTION: {events} revenue event(s) keep their amounts in {contract.currency}.')
     if issued:
         lines.append(f'ISSUED DOCUMENT ({", ".join(issued)}): stored documents stay as they are and nothing is sent; '
                      f'a contract PDF made from now on shows the new terms under the same number.')
@@ -742,7 +833,7 @@ def check(entry, contract, locked, sent_in_group=False):
                      f'{" (states an old " + ", ".join(hits) + "; checked according to the file)" if hits else ""}.')
     return {'state': 'expected', 'detail': '\n      '.join([detail, *lines]), 'rows': rows, 'final': final,
             'issued': issued, 'summary': summary, 'tax': (tax_amount, total), 'money': money,
-            'overlap_allowed': allowed, 'linked': sorted(str(c.pk) for c, _ in linked)}
+            'overlap_allowed': allowed, 'dates_record': record}
 
 
 def date_checks(entry, contract, as_of):
@@ -808,7 +899,7 @@ def write(runner, group, entry, contract, plan):
         extra['custom_text_checked'] = terms.text_checked
     runner._audit('UPDATE', contract.pk, changes, group, entry, extra)
     return {'op': entry.op, 'class': entry.cls, 'evidence': entry.evidence, 'contract_id': entry.contract_id,
-            'before': before, 'after': after, 'linked_terms': plan['linked'], **_overlap_record(plan),
+            'before': before, 'after': after, **plan['dates_record'], **_overlap_record(plan),
             'invoices': sorted(str(pk) for pk in contract.invoices.values_list('pk', flat=True)),
             **({'issued_document': extra['issued_document']} if plan['issued'] else {})}
 
@@ -822,7 +913,23 @@ def _holds(contract, rows, side):
     return all(own[name] == side[name] for name in own if name in side)  # an older journal knows fewer fields
 
 
-def op_state(op, contract):
+def _old_dates_taken(op, contract, group_ids):
+    """True when something since the run relies on the days the old dates would claim again, or stands
+    outside them: a linked term, another contract, a zone link. ``group_ids``: contracts of the journal group,
+    which are reverted together."""
+    if {str(c.pk) for c, _ in _linked_terms(contract)} - set(op.get('linked_terms', [])) - group_ids:
+        return True
+    start, end = (date.fromisoformat(d) if d else None for d in (op['before']['start_date'], op['before']['end_date']))
+    known = {pk: tuple(map(date.fromisoformat, days)) for pk, days in op.get('old_overlaps', {}).items()}
+    now = _overlapping(op.get('companies', [contract.company_id]), start, end or date.max, group_ids)
+    new_term = contract.start_date, contract.end_date or date.max
+    if any(not _within(_shared_days(c, start, end), known.get(str(c.pk)), new_term) for c in now):
+        return True
+    outside = Q(end_date__lt=start) | (Q(start_date__gt=end) if end else Q())
+    return contract.contract_zones.filter(outside).exclude(pk__in=op.get('zone_links', [])).exists()
+
+
+def op_state(op, contract, group_ids):
     """'after' | 'invoiced' | 'before' | 'changed'. ``after`` has no updated_at when a later op of the
     same group also wrote to this contract; that op then judges the version."""
     rows = _rows_of(contract)
@@ -831,9 +938,8 @@ def op_state(op, contract):
             stamp is None or contract.updated_at == datetime.fromisoformat(stamp)):
         def moved(*names):
             return any(op['before'].get(name) != op['after'].get(name) for name in names)
-        if moved('start_date', 'end_date') and \
-                {str(c.pk) for c, _ in _linked_terms(contract)} - set(op.get('linked_terms', [])):
-            return 'changed'  # a term linked since then was checked against the new dates
+        if moved('start_date', 'end_date') and _old_dates_taken(op, contract, group_ids):
+            return 'changed'
         if moved(*AMOUNTS, 'currency', 'start_date', 'end_date') and contract.invoices.exclude(pk__in=op.get('invoices', [])).exists():
             return 'invoiced'  # the customer was billed on the new terms
         return 'after'

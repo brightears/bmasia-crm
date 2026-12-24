@@ -40,6 +40,14 @@ OPERATIONS (one per entry, ``op``)
                      update (no save(), no signals). Zone links are NOT
                      touched: an expired term's links stay as they are, for a
                      later renewal to take over or a human to close.
+                     Optional ``covered_by_company_id``, for a placeholder on a
+                     second record of one client: the company that holds the
+                     client's real term. Refused unless that company has an
+                     Active contract running on the day
+                     (no_running_term_at_other_company), so the client is never
+                     left without one, also when an earlier file was not run or
+                     refused that line. covered_by_own_company: it names the
+                     contract's own company.
   add_note           Appends ``text`` (one line, 1-500 characters, no control
                      characters or line separators such as U+0085/U+2028) to
                      the contract's notes, on a new line when
@@ -352,6 +360,8 @@ OVERLAP ALLOWED (create_successor and create_contract, optional)
   one company still may not overlap, whatever overlap_allowed says. The named
   contracts count as contracts the group relies on, so they may not appear in
   another group of the file (contract_in_two_groups); they are not changed.
+  When the same group gives a contract new term dates (change_terms), every
+  overlap in the group is judged on those new dates, in both directions.
   The output line ends with "overlap allowed with <number> (<status>
   <start>..<end>)" per named contract; the CREATE audit row's additional_data
   and the journal op carry the same list under ``overlap_allowed`` (contract
@@ -391,8 +401,10 @@ REVERT
                      values; otherwise changed_since_apply.
                      Refused as invoiced_since_apply when money, currency or dates
                      changed and an invoice was linked to the contract after the
-                     run, and as changed_since_apply when the dates changed and a
-                     renewal was linked since.
+                     run, and as changed_since_apply when the dates changed and
+                     since then a renewal was linked, another contract took days
+                     the old dates would claim again, or a zone was linked
+                     outside the old term.
     create_contract  DELETES the created contract (and its service-location
                      rows) under the same conditions as create_successor:
                      same updated_at and status, still no renewed_from, same
@@ -493,13 +505,13 @@ _OP_KEYS = {
     'hand_over_zone_links': ({'contract_id', 'expected', 'successor_id', 'successor_expected'},
                              {'copy_missing_links'}),
     'redate_zone_link_end': ({'contract_id', 'expected', 'closed_on'}, set()),
-    'mark_expired': ({'contract_id', 'expected'}, set()),
+    'mark_expired': ({'contract_id', 'expected'}, {'covered_by_company_id'}),
     'add_note': ({'contract_id', 'expected', 'text'}, set()),
     'set_sent_date': ({'contract_id', 'expected', 'expected_sent_date', 'sent_date'}, set()),
     'create_contract': ({'company_id', 'new'}, {'twin_company_ids', 'overlap_allowed'}),
     'change_terms': ({'contract_id', 'expected', 'expected_terms', 'new_terms'},
                      {'remove_location_ids', 'issued_document', 'custom_text_checked', 'overlap_allowed',
-                      'running_term_reason', 'early_start_reason'}),
+                      'running_term_reason', 'early_start_reason', 'twin_company_ids'}),
 }
 # Operations that close a contract; only these take running_term_reason.
 CLOSING_OPS = ('mark_cancelled', 'mark_renewed', 'create_successor')
@@ -585,6 +597,7 @@ class EntryV2:
     running_term_reason: Optional[str] = None  # CLOSING_OPS only
     early_start_reason: Optional[str] = None   # CREATE_OPS only
     terms: Optional[object] = None       # change_terms only: contract_change_terms.Terms
+    covered_by_company_id: Optional[str] = None  # mark_expired only: the company record with the running term
 
     @property
     def label_id(self):
@@ -867,6 +880,12 @@ def parse_v2(data):
                 if 'overlap_allowed' in raw:
                     entry.overlap_allowed = _overlap_allowed(raw['overlap_allowed'], f'{where} overlap_allowed',
                                                              own_id=contract_id)
+                twins = raw.get('twin_company_ids', [])
+                if not isinstance(twins, list):
+                    raise _malformed(f'{where} twin_company_ids: want a list of UUIDs')
+                entry.twin_company_ids = sorted({_uuid(t, f'{where} twin_company_ids') for t in twins})
+            elif op == 'mark_expired' and 'covered_by_company_id' in raw:
+                entry.covered_by_company_id = _uuid(raw['covered_by_company_id'], f'{where} covered_by_company_id')
             elif op == 'set_renewed_from':
                 entry.renewed_from_id = _uuid(raw['renewed_from_id'], f'{where} renewed_from_id')
                 entry.renewed_from_expected = _expected(raw['renewed_from_expected'], f'{where} renewed_from_expected')
@@ -1114,16 +1133,35 @@ def _overlapping(company_ids, start, end, exclude_ids):
     )
 
 
-def _check_overlap(e, company_id, company_ids, locked, exclude_ids):
-    return check_allowed_overlaps(e, company_id, company_ids, locked, exclude_ids, e.new.start, e.new.end)
+def planned_dates(members):
+    """{contract_id: (start, end)} the group's change_terms entries give their contracts."""
+    return {m.contract_id: (m.terms.start, m.terms.end) for m in members if m.op == 'change_terms' and m.terms.redated}
 
 
-def check_allowed_overlaps(e, company_id, company_ids, locked, exclude_ids, start, end):
-    """Refuse overlapping_contract unless every overlap is listed in overlap_allowed.
+def planned_overlapping(company_ids, start, end, exclude_ids, planned):
+    """The contracts that overlap start..end once the group is applied: those in ``planned``
+    are judged on (and returned with) their new dates, all others on the dates they hold."""
+    rows = list(_overlapping(company_ids, start, end, [*exclude_ids, *planned]).order_by('pk'))
+    moved = Contract.objects.filter(pk__in=planned, company_id__in=company_ids).exclude(status='Cancelled')
+    for c in moved.exclude(pk__in=exclude_ids).order_by('pk'):
+        c.start_date, c.end_date = planned[str(c.pk)]
+        if c.start_date <= end and c.end_date >= start:
+            rows.append(c)
+    return rows
+
+
+def _check_overlap(e, company_id, company_ids, locked, exclude_ids, members):
+    return check_allowed_overlaps(e, company_id, locked, planned_overlapping(
+        company_ids, e.new.start, e.new.end, exclude_ids, planned_dates(members)))
+
+
+def check_allowed_overlaps(e, company_id, locked, overlapping):
+    """Refuse overlapping_contract unless every contract in ``overlapping`` is listed in overlap_allowed.
 
     Each listed contract must exist, belong to ``company_id`` itself (not a twin), still hold
     the file's expected state and really overlap the new term. Returns one row per allowed
     overlap for the output line, the audit row and the journal."""
+    found = {str(c.pk): c for c in overlapping}
     rows = []
     for cid, exp in e.overlap_allowed:
         other = locked.get(cid)
@@ -1135,12 +1173,15 @@ def check_allowed_overlaps(e, company_id, company_ids, locked, exclude_ids, star
             _check_expected(other, exp, lambda x: False)
         except Refused:
             raise Refused('overlap_allowed_changed')
-        if not _overlapping(company_ids, start, end, exclude_ids).filter(pk=other.pk).exists():
+        if cid not in found:
             raise Refused('overlap_allowed_not_overlapping')
+        other = found.pop(cid)
         rows.append({'contract_id': cid, 'contract_number': other.contract_number, 'status': other.status,
                      'start_date': _iso(other.start_date), 'end_date': _iso(other.end_date)})
-    if _overlapping(company_ids, start, end, [*exclude_ids, *e.overlap_allowed_ids]).exists():
-        raise Refused('overlapping_contract')
+    if found:
+        raise Refused('overlapping_contract', {e.index: 'overlaps ' + ', '.join(
+            f'{c.contract_number} ({c.status} {_iso(c.start_date)}..{_iso(c.end_date) or "open"})'
+            for c in found.values())})
     return rows
 
 
@@ -1396,6 +1437,17 @@ class V2Runner:
         if planned_overlaps([(e.index, {e.company_id or str(locked[e.contract_id].company_id), *e.twin_company_ids},
                               e.new.start, e.new.end) for e in creates]):
             raise Refused('planned_terms_overlap')
+        # Nor a contract this group re-dates, when only the re-dating entry names the other company as a twin
+        # (every other pair was judged on the planned dates by the entry's own check).
+        for e in creates:
+            for m in members:
+                if m.op == 'change_terms' and m.terms.redated and m.contract_id not in e.overlap_allowed_ids \
+                        and planned_overlaps([
+                            (0, {e.company_id or str(locked[e.contract_id].company_id), *e.twin_company_ids},
+                             e.new.start, e.new.end),
+                            (1, {str(locked[m.contract_id].company_id), *m.twin_company_ids},
+                             m.terms.start, m.terms.end)]):
+                    raise Refused('planned_terms_overlap')
         # A zone may be released only if no contract that stays live holds it.
         cancelled_in_group = {e.contract_id for e in members if e.op == 'mark_cancelled'}
         for e in members:
@@ -1524,7 +1576,7 @@ class V2Runner:
         if e.twin_company_ids and \
                 Company.objects.filter(pk__in=e.twin_company_ids).count() != len(e.twin_company_ids):
             raise Refused('missing_twin_company')
-        allowed = _check_overlap(e, c.company_id, [c.company_id, *e.twin_company_ids], locked, [c.pk])
+        allowed = _check_overlap(e, c.company_id, [c.company_id, *e.twin_company_ids], locked, [c.pk], members)
         # A zone the new term copies from the old one must not stay actively linked to an allowed
         # contract: the zone would end with two active links (new term and allowed contract).
         if e.overlap_allowed_ids and ContractZone.objects.filter(
@@ -1615,8 +1667,18 @@ class V2Runner:
             # A later Active term of the same company without a link may well be this term's renewal; Expired
             # means lapsed with no successor, so a human links it (and marks this Renewed) instead.
             raise Refused('later_active_contract')
+        covered = ''
+        if e.covered_by_company_id:
+            if e.covered_by_company_id == str(c.company_id):
+                raise Refused('covered_by_own_company')
+            running = _overlapping([e.covered_by_company_id], self.as_of, self.as_of, [c.pk]).filter(status='Active') \
+                .order_by('start_date', 'pk').first()
+            if running is None:
+                raise Refused('no_running_term_at_other_company')
+            covered = (f'; the running term is {running.contract_number} ({running.start_date.isoformat()}..'
+                       f'{_iso(running.end_date) or "open"}) at the other company record')
         plan['detail'] = (f'Active -> Expired (status only, ended {c.end_date.isoformat()}); '
-                          f'is_active {c.is_active} -> False; zone links untouched')
+                          f'is_active {c.is_active} -> False; zone links untouched{covered}')
         return plan
 
     def _check_add_note(self, e, c, locked, members):
@@ -1665,7 +1727,8 @@ class V2Runner:
     def _check_change_terms(self, e, c, locked, members):
         from crm_app.services import contract_change_terms
         return contract_change_terms.check(
-            e, c, locked, sent_in_group=any(m.op == 'set_sent_date' and m.contract_id == e.contract_id for m in members))
+            e, c, locked, members,
+            sent_in_group=any(m.op == 'set_sent_date' and m.contract_id == e.contract_id for m in members))
 
     def _check_create_contract(self, e, c, locked, members):
         new = e.new
@@ -1683,7 +1746,7 @@ class V2Runner:
         if e.twin_company_ids and \
                 Company.objects.filter(pk__in=e.twin_company_ids).count() != len(e.twin_company_ids):
             raise Refused('missing_twin_company')
-        allowed = _check_overlap(e, company.pk, [company.pk, *e.twin_company_ids], locked, [])
+        allowed = _check_overlap(e, company.pk, [company.pk, *e.twin_company_ids], locked, [], members)
         if self._pricing_mismatch(new, planned):
             raise Refused('service_location_pricing_mismatch')
         platforms = Counter(loc['platform'] for loc in new.locations)
@@ -2173,7 +2236,7 @@ class V2Runner:
             return 'changed'
         if op['op'] == 'change_terms':
             from crm_app.services import contract_change_terms
-            return contract_change_terms.op_state(op, c)
+            return contract_change_terms.op_state(op, c, set(locked))
         restorable = {k: v for k, v in op['before'].items() if k != 'updated_at'}
         if op['op'] == 'hand_over_zone_links':
             links = handed_over_links_state(op['zone_links'])

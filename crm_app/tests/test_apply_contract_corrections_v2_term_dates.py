@@ -133,7 +133,7 @@ def test_an_unlinked_contract_that_newly_overlaps_must_be_named(tmp_path):
 
 def test_a_contract_the_old_dates_overlapped_already_is_no_new_problem(tmp_path):
     c = _subject(**OLD)
-    _contract(c.company, start=date(2026, 9, 1), end=date(2027, 8, 31))
+    _contract(c.company, start=date(2026, 9, 1), end=date(2027, 3, 31))
     assert '[WOULD-APPLY]' in _outcome(tmp_path, _dates(c))
 
 
@@ -327,7 +327,7 @@ def test_an_unusual_tax_rate_is_taken_with_a_warning(tmp_path):
     c = _subject(tax='0.00', **OLD)
     assert 'WARNING: tax rate 0.00% is not the usual one for THB (7.00%)' in _outcome(tmp_path, _to_currency(c, 'THB'))
     out, _ = _execute(tmp_path, _file(tmp_path, [_to_currency(c, 'THB', '7.00')]))
-    assert 'WARNING' not in out
+    assert 'WARNING: tax rate' not in out
     c.refresh_from_db()
     assert (c.tax_amount, c.total_value) == (Decimal('31.50'), Decimal('481.50'))
 
