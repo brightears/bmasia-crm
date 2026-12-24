@@ -135,9 +135,10 @@ OPERATIONS (one per entry, ``op``)
   change_terms       Corrects value, service-location rows and price_per_zone of a
                      Draft, Sent or Active contract together (and tax_amount and
                      total_value with them), so the PDF, its zone table and its
-                     total agree. Needs an explicit statement when the customer
-                     may already hold a document. Keys, refusals and what happens
-                     to an issued contract: contract_change_terms.py.
+                     total agree; with them, when the file says so, the term dates,
+                     or the currency and tax rate. Needs an explicit statement
+                     when the customer may already hold a document. Keys, refusals
+                     and what happens to an issued contract: contract_change_terms.py.
 
 NOT BEFORE (optional, whole file or one entry)
   "not_before": "YYYY-MM-DD" at the top level applies to every entry; on an entry
@@ -151,6 +152,7 @@ NOT BEFORE (optional, whole file or one entry)
   refused as usual (updated_at_changed) and needs a fresh entry.
 
 A TERM THAT IS STILL RUNNING
+  (change_terms applies this and the next section to new term dates, see there.)
   mark_cancelled, mark_renewed and create_successor refuse term_still_running when
   the contract they close ends today (Bangkok) or later, or has no end date. When
   closing it early is right (terminated mid-term, replaced by a new agreement), the
@@ -383,11 +385,14 @@ REVERT
                      (queryset update), only while sent_date and updated_at still
                      equal the after values; otherwise changed_since_apply.
     change_terms     restores value, tax_amount, total_value, price_per_zone,
-                     service_type, notes and the exact rows (removed rows come back
-                     with their ids), only while the terms, the rows and updated_at
-                     still equal the after values; otherwise changed_since_apply.
-                     Refused as invoiced_since_apply when the money terms changed
-                     and an invoice was linked to the contract after the run.
+                     service_type, notes, term dates, currency, tax rate and the
+                     exact rows (removed rows come back with their ids), only while
+                     the terms, the rows and updated_at still equal the after
+                     values; otherwise changed_since_apply.
+                     Refused as invoiced_since_apply when money, currency or dates
+                     changed and an invoice was linked to the contract after the
+                     run, and as changed_since_apply when the dates changed and a
+                     renewal was linked since.
     create_contract  DELETES the created contract (and its service-location
                      rows) under the same conditions as create_successor:
                      same updated_at and status, still no renewed_from, same
@@ -493,7 +498,8 @@ _OP_KEYS = {
     'set_sent_date': ({'contract_id', 'expected', 'expected_sent_date', 'sent_date'}, set()),
     'create_contract': ({'company_id', 'new'}, {'twin_company_ids', 'overlap_allowed'}),
     'change_terms': ({'contract_id', 'expected', 'expected_terms', 'new_terms'},
-                     {'remove_location_ids', 'issued_document', 'custom_text_checked'}),
+                     {'remove_location_ids', 'issued_document', 'custom_text_checked', 'overlap_allowed',
+                      'running_term_reason', 'early_start_reason'}),
 }
 # Operations that close a contract; only these take running_term_reason.
 CLOSING_OPS = ('mark_cancelled', 'mark_renewed', 'create_successor')
@@ -858,6 +864,9 @@ def parse_v2(data):
             elif op == 'change_terms':
                 from crm_app.services import contract_change_terms
                 entry.terms = contract_change_terms.parse(raw, where)
+                if 'overlap_allowed' in raw:
+                    entry.overlap_allowed = _overlap_allowed(raw['overlap_allowed'], f'{where} overlap_allowed',
+                                                             own_id=contract_id)
             elif op == 'set_renewed_from':
                 entry.renewed_from_id = _uuid(raw['renewed_from_id'], f'{where} renewed_from_id')
                 entry.renewed_from_expected = _expected(raw['renewed_from_expected'], f'{where} renewed_from_expected')
@@ -960,11 +969,21 @@ def _changes(before, after, fields=CONTRACT_FIELDS):
     return {f: {'old': before[f], 'new': after[f]} for f in fields if before[f] != after[f]}
 
 
-def _check_expected(contract, exp, in_target):
-    """Return 'expected' or 'target', or raise Refused."""
-    dates_ok = contract.start_date == exp.start and contract.end_date == exp.end
+def _new_dates(e, members):
+    """(start, end) a change_terms entry of the group gives this entry's contract, or None."""
+    return next(((m.terms.start, m.terms.end) for m in members
+                 if m.op == 'change_terms' and m.contract_id == e.contract_id and m.terms.redated), None)
+
+
+def _check_expected(contract, exp, in_target, new_dates=None):
+    """Return 'expected' or 'target', or raise Refused. ``new_dates``: the dates the contract has
+    once the group was applied, when another entry of the group changes them."""
+    dates = contract.start_date, contract.end_date
+    dates_ok = dates == (exp.start, exp.end)
     if contract.status == exp.status and dates_ok and contract.updated_at == exp.updated_at:
         return 'expected'
+    if new_dates and dates == new_dates:
+        dates_ok = True
     if dates_ok and in_target(contract):
         return 'target'
     if contract.status != exp.status:
@@ -1096,12 +1115,15 @@ def _overlapping(company_ids, start, end, exclude_ids):
 
 
 def _check_overlap(e, company_id, company_ids, locked, exclude_ids):
+    return check_allowed_overlaps(e, company_id, company_ids, locked, exclude_ids, e.new.start, e.new.end)
+
+
+def check_allowed_overlaps(e, company_id, company_ids, locked, exclude_ids, start, end):
     """Refuse overlapping_contract unless every overlap is listed in overlap_allowed.
 
     Each listed contract must exist, belong to ``company_id`` itself (not a twin), still hold
     the file's expected state and really overlap the new term. Returns one row per allowed
     overlap for the output line, the audit row and the journal."""
-    new = e.new
     rows = []
     for cid, exp in e.overlap_allowed:
         other = locked.get(cid)
@@ -1113,11 +1135,11 @@ def _check_overlap(e, company_id, company_ids, locked, exclude_ids):
             _check_expected(other, exp, lambda x: False)
         except Refused:
             raise Refused('overlap_allowed_changed')
-        if not _overlapping(company_ids, new.start, new.end, exclude_ids).filter(pk=other.pk).exists():
+        if not _overlapping(company_ids, start, end, exclude_ids).filter(pk=other.pk).exists():
             raise Refused('overlap_allowed_not_overlapping')
         rows.append({'contract_id': cid, 'contract_number': other.contract_number, 'status': other.status,
                      'start_date': _iso(other.start_date), 'end_date': _iso(other.end_date)})
-    if _overlapping(company_ids, new.start, new.end, [*exclude_ids, *e.overlap_allowed_ids]).exists():
+    if _overlapping(company_ids, start, end, [*exclude_ids, *e.overlap_allowed_ids]).exists():
         raise Refused('overlapping_contract')
     return rows
 
@@ -1385,12 +1407,15 @@ class V2Runner:
                     raise Refused('zone_shared_with_live_contract')
         # Last, so every other refusal keeps its name: a running term is closed, and a term that
         # has not started goes live, only with a reason.
+        from crm_app.services import contract_change_terms
         pending = [e for e in members if plans[e.index]['state'] == 'expected']
         notes = date_notes(
             [(e.index, early_start_note, e.new.start, e.early_start_reason, self.as_of)
              for e in pending if e.op in CREATE_OPS]
             + [(e.index, running_term_note, locked[e.contract_id], e.running_term_reason, self.as_of)
-               for e in pending if e.op in CLOSING_OPS])
+               for e in pending if e.op in CLOSING_OPS]
+            + [check for e in pending if e.op == 'change_terms'
+               for check in contract_change_terms.date_checks(e, locked[e.contract_id], self.as_of)])
         for index, text in notes.items():
             plans[index]['detail'] += text
         return plans
@@ -1598,7 +1623,7 @@ class V2Runner:
         def in_target(x):
             return e.text in (x.notes or '').splitlines()
 
-        state = _check_expected(c, e.expected, in_target)
+        state = _check_expected(c, e.expected, in_target, _new_dates(e, members))
         if state == 'expected' and in_target(c):
             state = 'target'  # the line is there already; never add it twice
         plan = {'state': state, 'detail': ''}
@@ -1614,7 +1639,8 @@ class V2Runner:
         def in_target(x):
             return x.sent_date == e.sent_date
 
-        state = _check_expected(c, e.expected, in_target)
+        new_dates = _new_dates(e, members)
+        state = _check_expected(c, e.expected, in_target, new_dates)
         if state == 'expected' and in_target(c):
             state = 'target'  # the date is there already; nothing to write
         plan = {'state': state, 'detail': ''}
@@ -1626,7 +1652,7 @@ class V2Runner:
             raise Refused('sent_date_in_future')
         if c.signed_date and e.sent_date > c.signed_date:
             raise Refused('sent_date_after_signed')
-        if (c.start_date - e.sent_date).days > SENT_DATE_MAX_DAYS_BEFORE_START:
+        if ((new_dates or (c.start_date,))[0] - e.sent_date).days > SENT_DATE_MAX_DAYS_BEFORE_START:
             raise Refused('sent_date_too_early')
         moved_to = _status_set_in_group(e, members)
         status = (f'status {c.status} -> {moved_to} in this group' if moved_to else f'status stays {c.status}')
@@ -1639,7 +1665,7 @@ class V2Runner:
     def _check_change_terms(self, e, c, locked, members):
         from crm_app.services import contract_change_terms
         return contract_change_terms.check(
-            e, c, sent_in_group=any(m.op == 'set_sent_date' and m.contract_id == e.contract_id for m in members))
+            e, c, locked, sent_in_group=any(m.op == 'set_sent_date' and m.contract_id == e.contract_id for m in members))
 
     def _check_create_contract(self, e, c, locked, members):
         new = e.new
@@ -2309,7 +2335,7 @@ class V2Runner:
                 additional_data=self._revert_meta(group, cls, op, reverted_batch,
                                                   'Correction reverted: contract terms restored'),
             )
-            return 'value, zone rows and per-zone price restored'
+            return 'contract terms restored'
         if op['op'] in LINK_OPS:
             if op['op'] == 'hand_over_zone_links':
                 made = [z['id'] for z in op.get('links_created', [])]
