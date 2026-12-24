@@ -51,7 +51,11 @@ WRITE PATH
       when its priced service-location rows would no longer add up to the new
       value (value_contradicts_location_prices). When "currency" is given it
       must equal the contract's currency (currency_differs); the amounts are
-      before tax. Currency is never changed;
+      before tax. Currency is never changed. Only for a Draft nobody outside can
+      hold: with a final number, a sent or signed date, a stored document, a
+      logged email or status Sent the group is refused
+      (issued_document_use_change_terms); correct such a contract with the v2
+      operation change_terms first and activate it with a fresh entry;
     - set_renewed_from links the successor to the old term of its pair only
       when the successor has no link yet (a different link refuses the group);
     - the lifecycle rule close_renewed_predecessor() is then called exactly
@@ -74,7 +78,10 @@ NOT BEFORE, AND TERMS THAT ARE STILL RUNNING (both formats)
   <date>" and nothing is written. The latest date in a group counts for the group.
   An old term that ends today or later is never closed silently
   (term_still_running): its Renewed entry must carry "running_term_reason", one
-  line saying why it is closed early. Both are described in the docstring of
+  line saying why it is closed early. A contract is not made Active before its
+  start date (term_not_started) unless its Active entry carries
+  "early_start_reason", one line; or give the pair "not_before" with the start
+  date. All are described in the docstring of
   contract_corrections_v2.py and behave the same here.
 
 FORMAT v2
@@ -123,6 +130,7 @@ FILE FORMAT v1 (JSON, ids and values only; unknown keys are rejected)
                                                       (optional, Active only; currency optional)
           "not_before": "YYYY-MM-DD",                         (optional)
           "running_term_reason": "<one line>",                (optional, Renewed only)
+          "early_start_reason": "<one line>",                 (optional, Active only)
           "evidence": "<short reference, e.g. sheet / tab / row N>"
         }
       ]
@@ -133,9 +141,12 @@ FILE FORMAT v1 (JSON, ids and values only; unknown keys are rejected)
   before anything is read from the database.
 
 JOURNAL AND REVERT
-  --execute requires --journal <path> (a new file). After each applied group
-  the journal is rewritten with, per changed contract, its id and the before
-  and after values of every field touched, including updated_at.
+  --execute requires --journal <path> (a new file). Inside each group's
+  transaction, before the commit, the journal is rewritten with, per changed
+  contract, its id and the before and after values of every field touched,
+  including updated_at. An error at COMMIT itself is reported as
+  COMMIT-UNCERTAIN and the group stays in the journal, flagged; --revert checks
+  the current state first, so it writes nothing for a group that is not there.
   --revert <journal> (dry-run by default, --execute to write) restores the
   before values, group by group, only where every contract of the group still
   matches the journal's after values; anything else is reported as skipped.
@@ -187,7 +198,8 @@ STATUSES = {value for value, _ in Contract.CONTRACT_STATUS_CHOICES}
 
 _TOP_KEYS = {'format', 'source_pulled_at', 'not_before', 'entries'}
 _ENTRY_REQUIRED = {'contract_id', 'class', 'group', 'expected', 'target_status', 'evidence'}
-_ENTRY_OPTIONAL = {'signed_date', 'set_renewed_from', 'set_value', 'not_before', 'running_term_reason'}
+_ENTRY_OPTIONAL = {'signed_date', 'set_renewed_from', 'set_value', 'not_before', 'running_term_reason',
+                   'early_start_reason'}
 _EXPECTED_KEYS = {'status', 'start_date', 'end_date', 'updated_at'}
 _GROUP_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9:._-]{0,79}')
 _EVIDENCE_MAX = 300
@@ -202,11 +214,12 @@ MONEY_FIELDS = ('value', 'tax_amount', 'total_value')
 
 
 class _Refused(Exception):
-    """A group cannot be applied; the reason is a short name."""
+    """A group cannot be applied; the reason is a short name. ``detail`` ({contract id: text}) is printed."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, detail=None):
         super().__init__(reason)
         self.reason = reason
+        self.detail = detail or {}
 
 
 @dataclass
@@ -228,6 +241,7 @@ class Entry:
     value_currency: Optional[str] = None
     not_before: Optional[date] = None  # the later of the entry's and the file's date
     running_term_reason: Optional[str] = None
+    early_start_reason: Optional[str] = None
 
 
 # --------------------------------------------------------------------------
@@ -332,6 +346,8 @@ def parse_corrections(data):
             raise _malformed(f'{where}: signed_date, set_renewed_from and set_value apply to Active targets only')
         if target != 'Renewed' and 'running_term_reason' in raw:
             raise _malformed(f'{where}: running_term_reason applies to Renewed targets only')
+        if target != 'Active' and 'early_start_reason' in raw:
+            raise _malformed(f'{where}: early_start_reason applies to Active targets only')
         value_from = value_to = value_currency = None
         if 'set_value' in raw:
             sv = raw['set_value']
@@ -357,7 +373,8 @@ def parse_corrections(data):
             target=target, signed_date=signed_date, set_renewed_from=set_renewed_from,
             evidence=evidence, value_from=value_from, value_to=value_to, value_currency=value_currency,
             not_before=v2.entry_not_before(raw, file_date, where),
-            running_term_reason=v2.running_term_reason(raw, where),
+            running_term_reason=v2.reason_text(raw, 'running_term_reason', where),
+            early_start_reason=v2.reason_text(raw, 'early_start_reason', where),
         ))
 
     for group, members in group_entries(entries).items():
@@ -556,6 +573,7 @@ class Command(BaseCommand):
         not_selected = 0
         today = business_today()
         waiting_dates = set()
+        uncertain = set()
         for group, members in groups.items():
             cls = members[0].cls
             if cls not in selected:
@@ -573,11 +591,15 @@ class Command(BaseCommand):
                          'already_applied': 'ALREADY-APPLIED'}.get(outcome, f'SKIPPED:{outcome}')
                 if outcome.startswith('not_yet'):
                     label = v2.not_yet_label(outcome)
+                if outcome.startswith('commit_uncertain'):
+                    label = f'COMMIT-UNCERTAIN:{outcome}'
+                    uncertain.add(group)
                 self.stdout.write(
                     f'  [{label}] {cls} {entry.contract_id} {number or "-"}: '
                     f'{entry.exp_status} -> {entry.target}{"; " + detail if detail else ""}')
                 key = outcome if outcome in ('would_apply', 'applied', 'already_applied') \
-                    or outcome.startswith('not_yet') else f'skipped:{outcome}'
+                    or outcome.startswith('not_yet') \
+                    else 'commit_uncertain' if outcome.startswith('commit_uncertain') else f'skipped:{outcome}'
                 tally[cls][key] += 1
 
         self.stdout.write(f'\nsummary [{self.mode}] batch {self.batch_id}')
@@ -592,6 +614,8 @@ class Command(BaseCommand):
             self.stdout.write(f'  not selected by --only-class: {not_selected} entries')
         if self.execute_mode:
             self.stdout.write(f'journal: {journal_path}')
+        if uncertain:
+            self.stdout.write(v2.uncertain_warning(uncertain))
         elif total.get('would_apply'):
             self.stdout.write('re-run with --execute --journal <path> to apply.')
 
@@ -627,14 +651,23 @@ class Command(BaseCommand):
                     return 'would_apply', rows(plan['details'])
                 details, journal_rows = self._write_group(group, members, locked, plan)
                 numbers.update({cid: c.contract_number for cid, c in locked.items()})
+                # Journal before commit, as format v2 does: a crash after this point leaves either
+                # nothing applied (revert then finds the before state) or the changes with their revert data.
+                self.journal['groups'].append({'group': group, 'class': members[0].cls, 'contracts': journal_rows})
+                try:
+                    _write_json_atomic(self.journal_path, self.journal)
+                except OSError:
+                    self.journal['groups'].pop()
+                    raise _Refused('journal_write_failed')
         except _Refused as refused:
-            return refused.reason, rows()
+            return refused.reason, rows(refused.detail)
         except DatabaseError as exc:
+            if self.journal['groups'] and self.journal['groups'][-1]['group'] == group:
+                # The error came at COMMIT: the server may have committed although the client saw an error.
+                self.journal['groups'][-1]['commit_uncertain'] = True
+                _write_json_atomic(self.journal_path, self.journal)
+                return f'commit_uncertain({exc.__class__.__name__})', rows()
             return f'write_failed({exc.__class__.__name__})', rows()
-
-        # Committed: record it in the journal before moving on.
-        self.journal['groups'].append({'group': group, 'class': members[0].cls, 'contracts': journal_rows})
-        _write_json_atomic(self.journal_path, self.journal)
         return 'applied', rows(details)
 
     def _check_group(self, members, locked):
@@ -707,6 +740,12 @@ class Command(BaseCommand):
             if activation.value_to is not None:
                 if activation.value_currency is not None and activation.value_currency != s.currency:
                     raise _Refused('currency_differs')
+                from crm_app.services.contract_change_terms import _issued_evidence
+                issued = _issued_evidence(s)
+                if issued:
+                    raise _Refused('issued_document_use_change_terms', {activation.contract_id: (
+                        f'the customer may hold a document ({", ".join(issued)}); change the value with '
+                        f'format v2, change_terms, and activate afterwards')})
                 if s.line_items.exists():
                     raise _Refused('value_has_line_items')
                 from crm_app.services.contract_service_locations import service_location_pricing_mismatch
@@ -747,18 +786,27 @@ class Command(BaseCommand):
                 plan['successor_for_a'] = successor
                 plan['details'][renewal.contract_id] = (
                     f'closed by the lifecycle rule for Active successor {successor.pk} {successor.contract_number}')
-            try:
-                plan['details'][renewal.contract_id] += v2.running_term_note(
-                    o, renewal.running_term_reason, self.as_of)
-            except v2.Refused as refused:
-                raise _Refused(refused.reason)
+        # Last, so every other refusal keeps its name.
+        checks = []
+        if activation:
+            checks.append((activation.contract_id, v2.early_start_note, locked[activation.contract_id].start_date,
+                           activation.early_start_reason, self.as_of))
+        if renewal:
+            checks.append((renewal.contract_id, v2.running_term_note, locked[renewal.contract_id],
+                           renewal.running_term_reason, self.as_of))
+        try:
+            plan['notes'] = v2.date_notes(checks)
+        except v2.Refused as refused:
+            raise _Refused(refused.reason, refused.detail)
+        for cid, text in plan['notes'].items():
+            plan['details'][cid] += text
         return 'apply', plan
 
     def _audit_meta(self, group, entry):
         return {
             'command': COMMAND, 'batch_id': self.batch_id, 'group': group,
             'class': entry.cls, 'evidence': entry.evidence, 'file_sha256': self.file_sha256,
-            **({'running_term_reason': entry.running_term_reason} if entry.running_term_reason else {}),
+            **v2.V2Runner._reasons(entry),
         }
 
     def _write_group(self, group, members, locked, plan):
@@ -824,15 +872,15 @@ class Command(BaseCommand):
                 'before': {f: before[f] for f in touched},
                 'after': {f: after[f] for f in touched},
             }
-            if e.running_term_reason:
-                row['running_term_reason'] = e.running_term_reason
+            row.update(v2.V2Runner._reasons(e))
             if closure.outcome == CLOSED and closure.predecessor_id == e.contract_id and closure.zone_links_closed:
                 # The lifecycle rule handed the old term's zone links over; --revert reopens them.
                 row['zone_links_closed'] = list(closure.zone_links_closed)
             journal_rows.append(row)
             changes = _changes(before, after)
             details[e.contract_id] = ', '.join(
-                f'{f} {v["old"]} -> {v["new"]}' for f, v in changes.items() if f != 'status')
+                f'{f} {v["old"]} -> {v["new"]}' for f, v in changes.items() if f != 'status') \
+                + plan['notes'].get(e.contract_id, '')
         return details, journal_rows
 
     # ---- revert ----------------------------------------------------------

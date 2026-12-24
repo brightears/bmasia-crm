@@ -14,7 +14,7 @@ from pypdf import PdfReader
 
 from crm_app.models import (
     AuditLog, Contract, ContractDocument, ContractLineItem, ContractServiceLocation, DocumentAttachment, EmailLog,
-    User,
+    Invoice, User,
 )
 from crm_app.services.contract_player_boxes import (
     BEAT_BREEZE_YEARLY_EXCLUDES_PLAYERS, BEAT_BREEZE_YEARLY_VARIANTS,
@@ -389,3 +389,50 @@ def test_not_before_works_with_change_terms(tmp_path):
     assert '[NOT-YET]' in out and 'not yet, from 2999-01-01' in out
     c.refresh_from_db()
     assert c.value == Decimal('300.00')
+
+
+@pytest.mark.parametrize('wrong', [{'tax_amount': 0}, {'total_value': Decimal('360.00')}])
+def test_right_value_with_a_wrong_tax_or_total_is_not_called_already_applied(tmp_path, wrong):
+    c = _subject()
+    path = _file(tmp_path, [_entry(c, '360.00', '120.00', _all(c, price='120.00'))])
+    _execute(tmp_path, path)
+    assert '[ALREADY-APPLIED]' in _run('--file', path)
+    Contract.objects.filter(pk=c.pk).update(**wrong)
+    assert '[SKIPPED:updated_at_changed]' in _run('--file', path)
+
+
+def _invoice(c, number):
+    return Invoice.objects.create(company=c.company, contract=c, invoice_number=number, issue_date=date(2025, 2, 1),
+                                  due_date=date(2025, 3, 1), amount=1, total_amount=1)
+
+
+def test_new_money_terms_are_not_reverted_once_they_were_invoiced(tmp_path):
+    c = _subject()
+    _invoice(c, 'TEST-INV-OLD')  # an invoice from before the change does not matter
+    _, journal = _execute(tmp_path, _file(tmp_path, [_entry(c, '360.00', '120.00', _all(c, price='120.00'))]))
+    assert '[WOULD-REVERT]' in _run('--revert', journal)
+    new = _invoice(c, 'TEST-INV-NEW')
+    before = _state(c)
+    assert '[SKIPPED:invoiced_since_apply]' in _run('--revert', journal, '--execute')
+    assert _state(c) == before
+    new.delete()
+    assert '[REVERTED]' in _run('--revert', journal, '--execute')
+
+
+def test_a_change_of_platform_alone_can_be_reverted_after_an_invoice(tmp_path):
+    c = _subject()
+    _, journal = _execute(tmp_path, _file(tmp_path, [_entry(c, '300.00', '100.00', _all(c, platform='beatbreeze'))]))
+    _invoice(c, 'TEST-INV-NEW')
+    assert '[REVERTED]' in _run('--revert', journal, '--execute')
+
+
+@pytest.mark.parametrize('text, named', [
+    ('Music for 3 zones on site', True), ('3 music zones', True), ('Three (3) Zones', True),
+    ('Payable within 3 months', False), ('13 zones worldwide', False)])
+def test_custom_text_with_the_old_zone_count_is_named(tmp_path, text, named):
+    c = _subject(custom_terms=text)
+    rows = _all(c)
+    out = _run('--file', _file(tmp_path, [
+        _entry(c, '200.00', '100.00', rows[:2], remove_location_ids=[rows[2]['id']])]))
+    assert '[WOULD-APPLY]' in out
+    assert ('ATTENTION: custom text mentions the old zone count (3): custom_terms' in out) is named

@@ -430,7 +430,8 @@ def test_create_contract_and_create_successor_overlapping_are_refused(tmp_path):
 def test_create_contracts_with_consecutive_terms_both_apply(tmp_path):
     company = _company()
     entries = [_create_new(company, group='C:1'),
-               _create_new(company, group='C:2', start_date='2027-03-01', end_date='2028-02-29')]
+               {**_create_new(company, group='C:2', start_date='2027-03-01', end_date='2028-02-29'),
+                'early_start_reason': 'Fixture: agreed in advance'}]
     out, _ = _execute(tmp_path, _file(tmp_path, entries))
     assert out.count('[APPLIED]') == 2
 

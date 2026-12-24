@@ -251,8 +251,19 @@ def _snapshot(contract, rows):
             'service_locations': [_row_json(r) for r in rows]}
 
 
-def _at_target(contract, rows, terms):
-    """True when the contract already holds the file's new terms (a re-run)."""
+def _money_in_file(terms):
+    """True when the entry states a change of money, so tax and total must follow from the value."""
+    return (terms.value != terms.exp_value or terms.price != terms.exp_price or bool(terms.remove)
+            or any(i is None or 'price' in given for i, given in terms.rows))
+
+
+def _at_target(contract, rows, terms, plain=None):
+    """True when the contract already holds the file's new terms (a re-run). ``plain``: tax and
+    total must follow from the value too (a change of platform or name alone leaves odd totals)."""
+    if plain is None:
+        plain = _money_in_file(terms)
+    if plain and (contract.tax_amount, contract.total_value) != _tax(terms.value, contract.tax_rate):
+        return False
     if contract.value != terms.value or contract.price_per_zone != terms.price or len(rows) != len(terms.rows):
         return False
     wanted = terms.exp_service_type if terms.service_type is None else terms.service_type
@@ -372,6 +383,14 @@ def _texts_with_old_amount(contract, terms, old_amounts):
     return hits, sorted(name for name, text in texts.items() if text.strip())
 
 
+def _texts_with_old_count(contract, count):
+    """Custom texts that mention the old number of zones: "3 zones", "3 music zones", "(3) areas"."""
+    pattern = re.compile(rf'(?<![\d.,]){count}\)?\s+(?:[a-z-]+\s+)?(?:zone|area|outlet|location)s?\b', re.I)
+    texts = {name: getattr(contract, name) or '' for name in CUSTOM_TEXTS}
+    texts['custom_service_items'] = json.dumps(contract.custom_service_items or [])
+    return [name for name, text in texts.items() if pattern.search(text)]
+
+
 def _platforms(rows):
     named = Counter(r['custom_service_name'] or 'custom' if r['platform'] == 'custom' else r['platform'] for r in rows)
     return ', '.join(f'{k} {v}' for k, v in sorted(named.items())) or 'none'
@@ -471,11 +490,14 @@ def check(entry, contract, sent_in_group=False):
         links = contract.contract_zones.filter(is_active=True).count()
         if links:
             lines.append(f'{links} active zone link(s) are not changed.')
+        stale = _texts_with_old_count(contract, len(rows)) if rows else []
+        if stale:
+            lines.append(f'ATTENTION: custom text mentions the old zone count ({len(rows)}): {", ".join(stale)}')
     if texts:
         lines.append(f'Custom text is not changed: {", ".join(texts)}'
                      f'{" (states an old amount; checked according to the file)" if hits else ""}.')
     return {'state': 'expected', 'detail': '\n      '.join([detail, *lines]), 'rows': rows, 'final': final,
-            'issued': issued, 'summary': summary, 'tax': (tax_amount, total)}
+            'issued': issued, 'summary': summary, 'tax': (tax_amount, total), 'money': money}
 
 
 # --------------------------------------------------------------------------
@@ -507,7 +529,7 @@ def write(runner, group, entry, contract, plan):
     contract.refresh_from_db()
 
     after_rows = _rows_of(contract)
-    if not _at_target(contract, after_rows, terms):
+    if not _at_target(contract, after_rows, terms, plain=plan['money']):
         raise Refused('unexpected_side_effect')
     if service_location_pricing_mismatch(contract):
         raise Refused('service_location_pricing_mismatch')
@@ -523,6 +545,7 @@ def write(runner, group, entry, contract, plan):
     runner._audit('UPDATE', contract.pk, changes, group, entry, extra)
     return {'op': entry.op, 'class': entry.cls, 'evidence': entry.evidence, 'contract_id': entry.contract_id,
             'before': before, 'after': after,
+            'invoices': sorted(str(pk) for pk in contract.invoices.values_list('pk', flat=True)),
             **({'issued_document': extra['issued_document']} if plan['issued'] else {})}
 
 
@@ -536,12 +559,15 @@ def _holds(contract, rows, side):
 
 
 def op_state(op, contract):
-    """'after' | 'before' | 'changed'. ``after`` has no updated_at when a later op of the
+    """'after' | 'invoiced' | 'before' | 'changed'. ``after`` has no updated_at when a later op of the
     same group also wrote to this contract; that op then judges the version."""
     rows = _rows_of(contract)
     stamp = op['after'].get('updated_at')
     if _holds(contract, rows, op['after']) and (
             stamp is None or contract.updated_at == datetime.fromisoformat(stamp)):
+        money = any(op['before'][name] != op['after'][name] for name in MONEY)
+        if money and contract.invoices.exclude(pk__in=op.get('invoices', [])).exists():
+            return 'invoiced'  # the customer was billed on the new terms
         return 'after'
     return 'before' if _holds(contract, rows, op['before']) else 'changed'
 

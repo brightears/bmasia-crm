@@ -155,10 +155,22 @@ A TERM THAT IS STILL RUNNING
   the contract they close ends today (Bangkok) or later, or has no end date. When
   closing it early is right (terminated mid-term, replaced by a new agreement), the
   entry says why: "running_term_reason": "<one line, up to 300 characters>". The
-  reason is printed and kept in the audit row and the journal. A Draft or Sent
-  contract without a signature, an active zone link or an invoice was never
-  concluded, so no term is running: it is cancelled without a reason, as before,
-  and the output says so.
+  reason is printed and kept in the audit row and the journal. This holds for every
+  status, a Draft or Sent offer included: the CRM often holds no sign of an
+  acceptance that is in the mailbox or in QuickBooks. What it does hold is printed
+  as ATTENTION lines, with or without a reason: an accepted quote (the contract's
+  or its opportunity's), a signature, stored documents, logged emails, active zone
+  links, invoices, a start date that has passed; for a Draft or Sent contract with
+  no sign of agreement "no acceptance recorded in the CRM; check email and
+  QuickBooks".
+
+A TERM THAT HAS NOT STARTED
+  create_successor and create_contract refuse term_not_started when the new term
+  starts after today (Bangkok): it would count as live, and close the old term, too
+  early. Either give the group "not_before" with the start date, or say why it goes
+  live early: "early_start_reason": "<one line, up to 300 characters>", printed and
+  kept like the reason above. A not_before earlier than the start is not enough on
+  its own: a date for the whole file must not let a later contract go live early.
 
 ONE CONTRACT, SEVERAL ENTRIES
   A contract may carry, in one group, one entry of any operation except
@@ -233,7 +245,8 @@ REFUSALS (named reasons; nothing in the group is written)
   expected_differs (entries for one contract state different expected states),
   sent_date_changed, sent_date_in_future, sent_date_after_signed,
   sent_date_too_early (set_sent_date),
-  term_still_running (see A TERM THAT IS STILL RUNNING), and those of change_terms
+  term_still_running (see A TERM THAT IS STILL RUNNING), term_not_started (see
+  A TERM THAT HAS NOT STARTED), and those of change_terms
   (contract_change_terms.py).
   create_contract also refuses missing_twin_company, overlapping_contract,
   service_location_pricing_mismatch, billing_entity_unresolved,
@@ -373,6 +386,8 @@ REVERT
                      service_type, notes and the exact rows (removed rows come back
                      with their ids), only while the terms, the rows and updated_at
                      still equal the after values; otherwise changed_since_apply.
+                     Refused as invoiced_since_apply when the money terms changed
+                     and an invoice was linked to the contract after the run.
     create_contract  DELETES the created contract (and its service-location
                      rows) under the same conditions as create_successor:
                      same updated_at and status, still no renewed_from, same
@@ -501,9 +516,12 @@ CONTRACT_FIELDS = ('status', 'is_active', 'renewed_from')
 
 
 class Refused(Exception):
-    def __init__(self, reason):
+    """A group cannot be applied. ``detail`` ({entry index: text}) is printed on the refused lines."""
+
+    def __init__(self, reason, detail=None):
         super().__init__(reason)
         self.reason = reason
+        self.detail = detail or {}
 
 
 @dataclass
@@ -559,6 +577,7 @@ class EntryV2:
     overlap_allowed: list = field(default_factory=list)
     not_before: Optional[date] = None    # the later of the entry's and the file's date
     running_term_reason: Optional[str] = None  # CLOSING_OPS only
+    early_start_reason: Optional[str] = None   # CREATE_OPS only
     terms: Optional[object] = None       # change_terms only: contract_change_terms.Terms
 
     @property
@@ -664,10 +683,9 @@ def entry_not_before(raw, file_date, where):
     return max((d for d in (own, file_date) if d), default=None)
 
 
-def running_term_reason(raw, where):
-    if 'running_term_reason' not in raw:
-        return None
-    return _text(raw['running_term_reason'], f'{where} running_term_reason', _EVIDENCE_MAX)
+def reason_text(raw, key, where):
+    """A one-line reason (running_term_reason, early_start_reason) or None. Shared with format v1."""
+    return _text(raw[key], f'{where} {key}', _EVIDENCE_MAX) if key in raw else None
 
 
 def _keys(raw, required, optional, where):
@@ -777,7 +795,8 @@ def parse_v2(data):
         if op not in OPS:
             raise _malformed(f'{where}: op must be one of {list(OPS)}')
         required, optional = _OP_KEYS[op]
-        optional = optional | {'not_before'} | ({'running_term_reason'} if op in CLOSING_OPS else set())
+        optional = (optional | {'not_before'} | ({'running_term_reason'} if op in CLOSING_OPS else set())
+                    | ({'early_start_reason'} if op in CREATE_OPS else set()))
         _keys(raw, _COMMON | required, optional, where)
         if not isinstance(raw['class'], str) or not _CLASS_RE.fullmatch(raw['class']):
             raise _malformed(f'{where}: class must match {_CLASS_RE.pattern}')
@@ -849,7 +868,8 @@ def parse_v2(data):
             if contract_id in entry.referenced_ids:
                 raise _malformed(f'{where}: a contract cannot reference itself')
         entry.not_before = entry_not_before(raw, file_date, where)
-        entry.running_term_reason = running_term_reason(raw, where)
+        entry.running_term_reason = reason_text(raw, 'running_term_reason', where)
+        entry.early_start_reason = reason_text(raw, 'early_start_reason', where)
         entries.append(entry)
 
     for group, members in group_entries(entries).items():
@@ -967,8 +987,8 @@ def as_not_yet(outcome, rows, until):
     text = f'not yet, from {until.isoformat()}'
     if outcome == 'would_apply':
         return 'not_yet', [(e, n, f'{text}; then: {detail}' if detail else text) for e, n, detail in rows]
-    return f'not_yet:{outcome}', [(e, n, f'{text}; on today\'s data it would be refused ({outcome})')
-                                  for e, n, _ in rows]
+    return f'not_yet:{outcome}', [(e, n, f'{text}; on today\'s data it would be refused ({outcome})'
+                                         f'{"; " + detail if detail else ""}') for e, n, detail in rows]
 
 
 def not_yet_label(outcome):
@@ -980,24 +1000,89 @@ def not_yet_hint(dates):
             f'{", ".join(d.isoformat() for d in sorted(dates))} (with a new journal).')
 
 
-def _never_concluded(contract):
-    """A Draft or Sent contract with no sign that the customer agreed to it."""
-    return (contract.status in ('Draft', 'Sent') and not contract.signed_date
-            and not ContractZone.objects.filter(contract=contract, is_active=True).exists()
-            and not contract.invoices.exists())
+def uncertain_warning(groups):
+    return (f'WARNING: {len(groups)} group(s) hit an error at COMMIT and may or may not have been written: '
+            f'{", ".join(sorted(groups))}. Check those contracts on the CRM; the journal keeps their '
+            f'entries (commit_uncertain) and --revert reverts them only where the change is present.')
 
 
-def running_term_note(contract, reason, as_of):
+def _acceptance_signs(contract, as_of):
+    """(attention texts, True when one of them shows that the customer agreed)."""
+    from crm_app.models import Quote
+    from django.db.models import Q
+    linked = Q(contracts=contract)
+    if contract.opportunity_id:
+        linked |= Q(opportunity_id=contract.opportunity_id)
+    quotes = sorted(set(Quote.objects.filter(linked, status='Accepted').values_list('quote_number', flat=True)))
+    signed_files = contract.contract_documents.filter(is_signed=True).count()
+    files = contract.contract_documents.filter(is_signed=False).count() + contract.documents.count()
+    links = contract.contract_zones.filter(is_active=True).count()
+    invoices = contract.invoices.count()
+    agreed = [f'accepted quote {number}' for number in quotes]
+    if contract.signed_date:
+        agreed.append(f'signed {contract.signed_date.isoformat()}')
+    if signed_files:
+        agreed.append(f'{signed_files} signed document(s) stored')
+    if links:
+        agreed.append(f'{links} active zone link(s)')
+    if invoices:
+        agreed.append(f'{invoices} invoice(s)')
+    other = [f'{files} document(s) stored'] if files else []
+    emails = contract.email_logs.count()
+    if emails:
+        other.append(f'{emails} email(s) logged')
+    if contract.start_date and contract.start_date < as_of:
+        other.append(f'start date {contract.start_date.isoformat()} has passed')
+    return agreed + other, bool(agreed)
+
+
+def _attention(contract, as_of):
+    signs, agreed = _acceptance_signs(contract, as_of)
+    if not agreed and contract.status in ('Draft', 'Sent'):
+        signs.append('no acceptance recorded in the CRM; check email and QuickBooks')
+    return ''.join(f'\n      ATTENTION: {sign}' for sign in signs)
+
+
+def running_term_note(contract, reason, as_of, key=None):
     """Text for the output line of a contract about to be closed. Refused (term_still_running)
-    when its term runs on ``as_of`` or later and the file gives no reason. Shared with format v1."""
+    when its term runs on ``as_of`` or later and the file gives no reason, whatever the status.
+    ``key`` is the entry the refusal's text belongs to. Shared with format v1."""
     if contract.end_date is not None and contract.end_date < as_of:
         return ''
     ends = contract.end_date.isoformat() if contract.end_date else 'open'
-    if reason:
-        return f'; TERM STILL RUNNING (ends {ends}), closed early: {reason}'
-    if _never_concluded(contract):
-        return f'; never concluded (no signature, active zone or invoice), dates run to {ends}'
-    raise Refused('term_still_running')
+    if not reason:
+        raise Refused('term_still_running', {
+            key: f'ends {ends}; closing it needs running_term_reason{_attention(contract, as_of)}'})
+    return f'; TERM STILL RUNNING (ends {ends}), closed early: {reason}{_attention(contract, as_of)}'
+
+
+def early_start_note(start, reason, as_of, key=None):
+    """Text for the output line of a term about to go live. Refused (term_not_started) when it
+    starts after ``as_of`` and the file gives no reason. Shared with format v1."""
+    if start <= as_of:
+        return ''
+    if not reason:
+        raise Refused('term_not_started', {
+            key: f'starts {start.isoformat()}; give not_before {start.isoformat()}, or early_start_reason'})
+    return f'; TERM NOT STARTED (starts {start.isoformat()}), active early: {reason}'
+
+
+def date_notes(checks):
+    """{key: text} of the notes above for [(key, note function, first argument, reason, as_of)]. When
+    any of them refuses, every problem of the group is named in one refusal. Shared with format v1."""
+    parts, reasons = {}, []
+    for key, note, subject, reason, as_of in checks:
+        try:
+            text = note(subject, reason, as_of, key)
+        except Refused as refused:
+            reasons.append(refused.reason)
+            text = refused.detail[key]
+        if text:
+            parts.setdefault(key, []).append(text.removeprefix('; '))
+    if reasons:
+        raise Refused('term_still_running' if 'term_still_running' in reasons else reasons[0],
+                      {key: '; '.join(texts) for key, texts in parts.items()})
+    return {key: ''.join(f'; {text}' for text in texts) for key, texts in parts.items()}
 
 
 def _overlapping(company_ids, start, end, exclude_ids):
@@ -1188,10 +1273,7 @@ class V2Runner:
         if cmd.execute_mode:
             self.out.write(f'journal: {cmd.journal_path}')
         if uncertain:
-            self.out.write(
-                f'WARNING: {len(uncertain)} group(s) hit an error at COMMIT and may or may not have been written: '
-                f'{", ".join(sorted(uncertain))}. Check those contracts on the CRM; the journal keeps their '
-                f'entries (commit_uncertain) and --revert reverts them only where the change is present.')
+            self.out.write(uncertain_warning(uncertain))
         elif total.get('would_apply'):
             self.out.write('re-run with --execute --journal <path> to apply.')
 
@@ -1240,8 +1322,7 @@ class V2Runner:
                 journal_ops, written = [], {}
                 for e in _in_write_order(members):
                     written[e.index] = self._write(group, e, locked, plans[e.index])
-                    if e.running_term_reason:
-                        written[e.index]['running_term_reason'] = e.running_term_reason
+                    written[e.index].update(self._reasons(e))
                     journal_ops.append(written[e.index])
                 for e in members:
                     if e.op in CREATE_OPS:
@@ -1257,7 +1338,7 @@ class V2Runner:
                     self.journal['groups'].pop()
                     raise Refused('journal_write_failed')
         except Refused as refused:
-            return refused.reason, rows()
+            return refused.reason, rows(refused.detail)
         except DatabaseError as exc:
             if self.journal['groups'] and self.journal['groups'][-1]['group'] == group:
                 # The error came at COMMIT: the server may have committed although the
@@ -1302,11 +1383,16 @@ class V2Runner:
                 if ContractZone.objects.filter(zone_id__in=zone_ids, is_active=True) \
                         .exclude(contract_id__in=cancelled_in_group).exclude(contract__status='Cancelled').exists():
                     raise Refused('zone_shared_with_live_contract')
-        # Last, so every other refusal keeps its name: a running term is closed only with a reason.
-        for e in members:
-            if e.op in CLOSING_OPS and plans[e.index]['state'] == 'expected':
-                plans[e.index]['detail'] += running_term_note(
-                    locked[e.contract_id], e.running_term_reason, self.as_of)
+        # Last, so every other refusal keeps its name: a running term is closed, and a term that
+        # has not started goes live, only with a reason.
+        pending = [e for e in members if plans[e.index]['state'] == 'expected']
+        notes = date_notes(
+            [(e.index, early_start_note, e.new.start, e.early_start_reason, self.as_of)
+             for e in pending if e.op in CREATE_OPS]
+            + [(e.index, running_term_note, locked[e.contract_id], e.running_term_reason, self.as_of)
+               for e in pending if e.op in CLOSING_OPS])
+        for index, text in notes.items():
+            plans[index]['detail'] += text
         return plans
 
     def _check_mark_cancelled(self, e, c, locked, members):
@@ -1609,12 +1695,16 @@ class V2Runner:
             additional_data={**self._meta(group, e), **(extra or {}), 'timestamp': timezone.now().isoformat()},
         )
 
+    @staticmethod
+    def _reasons(e):
+        return {key: getattr(e, key) for key in ('running_term_reason', 'early_start_reason') if getattr(e, key)}
+
     def _meta(self, group, e):
         return {
             'command': self.cmd.COMMAND_NAME, 'batch_id': self.cmd.batch_id, 'group': group,
             'class': e.cls, 'op': e.op, 'evidence': e.evidence, 'file_sha256': self.file_sha256,
             'file_format': FILE_FORMAT_V2,
-            **({'running_term_reason': e.running_term_reason} if e.running_term_reason else {}),
+            **self._reasons(e),
         }
 
     def _write(self, group, e, locked, plan):
@@ -2157,8 +2247,10 @@ class V2Runner:
                     return 'already_reverted', notes
                 if 'touched' in states:
                     return 'created_contract_touched', notes
-                if any(s != 'after' for s in states):
+                if any(s not in ('after', 'invoiced') for s in states):
                     return 'changed_since_apply', notes
+                if 'invoiced' in states:
+                    return 'invoiced_since_apply', notes
                 if not self.cmd.execute_mode:
                     return 'would_revert', notes
                 for op in reversed(ops):

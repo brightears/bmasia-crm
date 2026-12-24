@@ -745,7 +745,8 @@ def test_creates_for_one_company_with_consecutive_terms_both_apply(tmp_path):
     old_a = _contract(company, status='Expired', start=date(2025, 1, 1))
     old_b = _contract(company, status='Expired', start=date(2025, 2, 1))
     entries = [_create(old_a, group='G:1'),
-               _create(old_b, group='G:2', start_date='2027-03-01', end_date='2028-02-29')]
+               {**_create(old_b, group='G:2', start_date='2027-03-01', end_date='2028-02-29'),
+                'early_start_reason': 'Fixture: agreed in advance'}]
     out, _ = _execute(tmp_path, _file(tmp_path, entries))
     assert out.count('[APPLIED]') == 2
 
