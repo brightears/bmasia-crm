@@ -132,6 +132,34 @@ OPERATIONS (one per entry, ``op``)
                      (the company row is locked instead). See CREATE and
                      OVERLAP ALLOWED below.
 
+  change_terms       Corrects value, service-location rows and price_per_zone of a
+                     Draft, Sent or Active contract together (and tax_amount and
+                     total_value with them), so the PDF, its zone table and its
+                     total agree. Needs an explicit statement when the customer
+                     may already hold a document. Keys, refusals and what happens
+                     to an issued contract: contract_change_terms.py.
+
+NOT BEFORE (optional, whole file or one entry)
+  "not_before": "YYYY-MM-DD" at the top level applies to every entry; on an entry
+  it applies to that entry, and the later of the two counts. A group waits for the
+  latest date among its entries (all or nothing). Until that day in Bangkok the
+  output says NOT-YET "not yet, from <date>", in a dry run and in a real run, and
+  nothing of the group is written or journalled. The group is still checked, as if
+  its date had come: a problem already visible is named (NOT-YET:<reason>). Run the
+  same file again (with a new journal) on or after the date; groups applied earlier
+  are then reported as already applied. A contract edited in the meantime is
+  refused as usual (updated_at_changed) and needs a fresh entry.
+
+A TERM THAT IS STILL RUNNING
+  mark_cancelled, mark_renewed and create_successor refuse term_still_running when
+  the contract they close ends today (Bangkok) or later, or has no end date. When
+  closing it early is right (terminated mid-term, replaced by a new agreement), the
+  entry says why: "running_term_reason": "<one line, up to 300 characters>". The
+  reason is printed and kept in the audit row and the journal. A Draft or Sent
+  contract without a signature, an active zone link or an invoice was never
+  concluded, so no term is running: it is cancelled without a reason, as before,
+  and the output says so.
+
 ONE CONTRACT, SEVERAL ENTRIES
   A contract may carry, in one group, one entry of any operation except
   create_successor, create_contract, hand_over_zone_links and
@@ -204,7 +232,9 @@ REFUSALS (named reasons; nothing in the group is written)
   missing_company (create_contract: company_id does not exist),
   expected_differs (entries for one contract state different expected states),
   sent_date_changed, sent_date_in_future, sent_date_after_signed,
-  sent_date_too_early (set_sent_date).
+  sent_date_too_early (set_sent_date),
+  term_still_running (see A TERM THAT IS STILL RUNNING), and those of change_terms
+  (contract_change_terms.py).
   create_contract also refuses missing_twin_company, overlapping_contract,
   service_location_pricing_mismatch, billing_entity_unresolved,
   number_reservation_failed and planned_terms_overlap.
@@ -339,6 +369,10 @@ REVERT
     set_sent_date    restores the sent_date from before the run, the same way
                      (queryset update), only while sent_date and updated_at still
                      equal the after values; otherwise changed_since_apply.
+    change_terms     restores value, tax_amount, total_value, price_per_zone,
+                     service_type, notes and the exact rows (removed rows come back
+                     with their ids), only while the terms, the rows and updated_at
+                     still equal the after values; otherwise changed_since_apply.
     create_contract  DELETES the created contract (and its service-location
                      rows) under the same conditions as create_successor:
                      same updated_at and status, still no renewed_from, same
@@ -384,6 +418,7 @@ from django.core.management.base import CommandError
 from django.db import DatabaseError, transaction
 from django.utils import timezone
 
+from crm_app.dates import business_today
 from crm_app.models import (
     AuditLog, Company, Contract, ContractServiceLocation, ContractZone, Zone,
 )
@@ -396,7 +431,7 @@ FILE_FORMAT_V2 = 'contract-corrections/v2'
 JOURNAL_FORMAT_V2 = 'contract-corrections-journal/v2'
 OPS = ('mark_cancelled', 'mark_renewed', 'set_renewed_from', 'create_successor',
        'hand_over_zone_links', 'redate_zone_link_end', 'mark_expired', 'add_note', 'create_contract',
-       'clear_renewed_from', 'set_sent_date')
+       'clear_renewed_from', 'set_sent_date', 'change_terms')
 # May share a contract with one other entry of the same group (ONE CONTRACT, SEVERAL ENTRIES).
 COMPANION_OPS = ('set_sent_date', 'add_note')
 # Write order for the entries of one contract: set_sent_date, the other operation, add_note.
@@ -420,13 +455,14 @@ def _in_write_order(members):
 LINK_OPS = ('hand_over_zone_links', 'redate_zone_link_end')
 CREATE_OPS = ('create_successor', 'create_contract')
 CANCELLABLE = {'Draft', 'Sent', 'Active'}
+CHANGE_TERMS_STATUSES = {'Draft', 'Sent', 'Active'}
 CREATE_FROM = {'Active', 'Expired'}
 RENEW_FROM = {'Active', 'Expired'}
 STATUSES = {value for value, _ in Contract.CONTRACT_STATUS_CHOICES}
 SERVICE_TYPES = {value for value, _ in Contract.SERVICE_TYPE_CHOICES}
 PLATFORMS = {value for value, _ in ContractServiceLocation.PLATFORM_CHOICES}
 
-_TOP_KEYS = {'format', 'source_pulled_at', 'entries'}
+_TOP_KEYS = {'format', 'source_pulled_at', 'not_before', 'entries'}
 _COMMON = {'op', 'class', 'group', 'evidence'}
 _OP_KEYS = {
     'mark_cancelled': ({'contract_id', 'expected'}, set()),
@@ -441,7 +477,11 @@ _OP_KEYS = {
     'add_note': ({'contract_id', 'expected', 'text'}, set()),
     'set_sent_date': ({'contract_id', 'expected', 'expected_sent_date', 'sent_date'}, set()),
     'create_contract': ({'company_id', 'new'}, {'twin_company_ids', 'overlap_allowed'}),
+    'change_terms': ({'contract_id', 'expected', 'expected_terms', 'new_terms'},
+                     {'remove_location_ids', 'issued_document', 'custom_text_checked'}),
 }
+# Operations that close a contract; only these take running_term_reason.
+CLOSING_OPS = ('mark_cancelled', 'mark_renewed', 'create_successor')
 _EXPECTED_KEYS = {'status', 'start_date', 'end_date', 'updated_at'}
 _NEW_REQUIRED = {'status', 'start_date', 'end_date', 'value', 'currency', 'service_locations', 'notes'}
 _NEW_OPTIONAL = {'signed_date', 'billing_frequency', 'auto_renew', 'service_type', 'price_per_zone'}
@@ -517,6 +557,9 @@ class EntryV2:
     # create_successor / create_contract only: [(contract_id, Expected)] of contracts of the same
     # company that are separate subscriptions and may overlap the new term.
     overlap_allowed: list = field(default_factory=list)
+    not_before: Optional[date] = None    # the later of the entry's and the file's date
+    running_term_reason: Optional[str] = None  # CLOSING_OPS only
+    terms: Optional[object] = None       # change_terms only: contract_change_terms.Terms
 
     @property
     def label_id(self):
@@ -609,6 +652,22 @@ def _expected(raw, where):
         end=_date(raw['end_date'], f'{where}.end_date', nullable=True),
         updated_at=_instant(raw['updated_at'], f'{where}.updated_at'),
     )
+
+
+def file_not_before(data):
+    """The file's own not_before, or None. Shared with format v1."""
+    return _date(data['not_before'], 'not_before') if 'not_before' in data else None
+
+
+def entry_not_before(raw, file_date, where):
+    own = _date(raw['not_before'], f'{where} not_before') if 'not_before' in raw else None
+    return max((d for d in (own, file_date) if d), default=None)
+
+
+def running_term_reason(raw, where):
+    if 'running_term_reason' not in raw:
+        return None
+    return _text(raw['running_term_reason'], f'{where} running_term_reason', _EVIDENCE_MAX)
 
 
 def _keys(raw, required, optional, where):
@@ -708,6 +767,7 @@ def parse_v2(data):
     if not isinstance(raw_entries, list) or not raw_entries:
         raise _malformed('entries must be a non-empty list')
 
+    file_date = file_not_before(data)
     entries = []
     for index, raw in enumerate(raw_entries):
         where = f'entry {index}'
@@ -717,6 +777,7 @@ def parse_v2(data):
         if op not in OPS:
             raise _malformed(f'{where}: op must be one of {list(OPS)}')
         required, optional = _OP_KEYS[op]
+        optional = optional | {'not_before'} | ({'running_term_reason'} if op in CLOSING_OPS else set())
         _keys(raw, _COMMON | required, optional, where)
         if not isinstance(raw['class'], str) or not _CLASS_RE.fullmatch(raw['class']):
             raise _malformed(f'{where}: class must match {_CLASS_RE.pattern}')
@@ -775,6 +836,9 @@ def parse_v2(data):
                                                  nullable=True)
                 if entry.expected_sent_date == entry.sent_date:
                     raise _malformed(f'{where}: sent_date equals expected_sent_date; nothing to set')
+            elif op == 'change_terms':
+                from crm_app.services import contract_change_terms
+                entry.terms = contract_change_terms.parse(raw, where)
             elif op == 'set_renewed_from':
                 entry.renewed_from_id = _uuid(raw['renewed_from_id'], f'{where} renewed_from_id')
                 entry.renewed_from_expected = _expected(raw['renewed_from_expected'], f'{where} renewed_from_expected')
@@ -784,6 +848,8 @@ def parse_v2(data):
                     raise _malformed(f'{where}: a contract cannot reference itself')
             if contract_id in entry.referenced_ids:
                 raise _malformed(f'{where}: a contract cannot reference itself')
+        entry.not_before = entry_not_before(raw, file_date, where)
+        entry.running_term_reason = running_term_reason(raw, where)
         entries.append(entry)
 
     for group, members in group_entries(entries).items():
@@ -886,6 +952,52 @@ def _check_expected(contract, exp, in_target):
     if not dates_ok:
         raise Refused('dates_changed')
     raise Refused('updated_at_changed')
+
+
+def waiting_until(members, today):
+    """The date a group waits for, or None when it may run today. Shared with format v1."""
+    latest = max((e.not_before for e in members if e.not_before), default=None)
+    return latest if latest and latest > today else None
+
+
+def as_not_yet(outcome, rows, until):
+    """Report a checked group that waits for its date: (outcome, rows). Shared with format v1."""
+    if outcome == 'already_applied':
+        return outcome, rows
+    text = f'not yet, from {until.isoformat()}'
+    if outcome == 'would_apply':
+        return 'not_yet', [(e, n, f'{text}; then: {detail}' if detail else text) for e, n, detail in rows]
+    return f'not_yet:{outcome}', [(e, n, f'{text}; on today\'s data it would be refused ({outcome})')
+                                  for e, n, _ in rows]
+
+
+def not_yet_label(outcome):
+    return 'NOT-YET' + outcome[len('not_yet'):]
+
+
+def not_yet_hint(dates):
+    return (f'waiting for their date, nothing written: run this file again on or after '
+            f'{", ".join(d.isoformat() for d in sorted(dates))} (with a new journal).')
+
+
+def _never_concluded(contract):
+    """A Draft or Sent contract with no sign that the customer agreed to it."""
+    return (contract.status in ('Draft', 'Sent') and not contract.signed_date
+            and not ContractZone.objects.filter(contract=contract, is_active=True).exists()
+            and not contract.invoices.exists())
+
+
+def running_term_note(contract, reason, as_of):
+    """Text for the output line of a contract about to be closed. Refused (term_still_running)
+    when its term runs on ``as_of`` or later and the file gives no reason. Shared with format v1."""
+    if contract.end_date is not None and contract.end_date < as_of:
+        return ''
+    ends = contract.end_date.isoformat() if contract.end_date else 'open'
+    if reason:
+        return f'; TERM STILL RUNNING (ends {ends}), closed early: {reason}'
+    if _never_concluded(contract):
+        return f'; never concluded (no signature, active zone or invoice), dates run to {ends}'
+    raise Refused('term_still_running')
 
 
 def _overlapping(company_ids, start, end, exclude_ids):
@@ -1033,23 +1145,34 @@ class V2Runner:
 
         tally = OrderedDict()
         uncertain = set()
+        waiting_dates = set()
+        today = business_today()
         not_selected = 0
         for group, members in groups.items():
             cls = members[0].cls
             if cls not in selected:
                 not_selected += len(members)
                 continue
-            outcome, rows = self._apply_group(group, members, conflicts.get(group))
+            until = waiting_until(members, today)
+            self.as_of = until or today  # the day the group's checks are judged on
+            outcome, rows = self._apply_group(group, members, conflicts.get(group), waiting=bool(until))
+            if until:
+                outcome, rows = as_not_yet(outcome, rows, until)
+                if outcome != 'already_applied':
+                    waiting_dates.add(until)
             for entry, number, detail in rows:
                 label = {'would_apply': 'WOULD-APPLY', 'applied': 'APPLIED',
                          'already_applied': 'ALREADY-APPLIED'}.get(outcome, f'SKIPPED:{outcome}')
                 if outcome.startswith('commit_uncertain'):
                     label = f'COMMIT-UNCERTAIN:{outcome}'
                     uncertain.add(group)
+                if outcome.startswith('not_yet'):
+                    label = not_yet_label(outcome)
                 self.out.write(
                     f'  [{label}] {cls} {entry.op} {entry.label_id} {number or "-"}'
                     f'{": " + detail if detail else ""}')
                 key = (outcome if outcome in ('would_apply', 'applied', 'already_applied')
+                       or outcome.startswith('not_yet')
                        else 'commit_uncertain' if outcome.startswith('commit_uncertain') else f'skipped:{outcome}')
                 tally.setdefault(f'{cls}/{entry.op}', Counter())[key] += 1
 
@@ -1058,6 +1181,8 @@ class V2Runner:
             self.out.write(f'  {key}: ' + ' '.join(f'{k}={v}' for k, v in sorted(counter.items())))
         total = sum(tally.values(), Counter())
         self.out.write('  total: ' + (' '.join(f'{k}={v}' for k, v in sorted(total.items())) or 'nothing'))
+        if waiting_dates:
+            self.out.write('  ' + not_yet_hint(waiting_dates))
         if not_selected:
             self.out.write(f'  not selected by --only-class: {not_selected} entries')
         if cmd.execute_mode:
@@ -1070,7 +1195,7 @@ class V2Runner:
         elif total.get('would_apply'):
             self.out.write('re-run with --execute --journal <path> to apply.')
 
-    def _apply_group(self, group, members, conflict):
+    def _apply_group(self, group, members, conflict, waiting=False):
         numbers = {}
 
         def rows(details=None):
@@ -1096,6 +1221,8 @@ class V2Runner:
                 return 'transition_not_allowed', rows()
             if e.op == 'redate_zone_link_end' and e.expected.status != 'Cancelled':
                 return 'transition_not_allowed', rows()
+            if e.op == 'change_terms' and e.expected.status not in CHANGE_TERMS_STATUSES:
+                return 'transition_not_allowed', rows()
         try:
             with transaction.atomic():
                 locked = {str(c.pk): c for c in
@@ -1108,11 +1235,13 @@ class V2Runner:
                 if any(p['state'] == 'target' for p in plans.values()):
                     raise Refused('partially_applied')
                 details = {i: p['detail'] for i, p in plans.items()}
-                if not self.cmd.execute_mode:
+                if waiting or not self.cmd.execute_mode:
                     return 'would_apply', rows(details)
                 journal_ops, written = [], {}
                 for e in _in_write_order(members):
                     written[e.index] = self._write(group, e, locked, plans[e.index])
+                    if e.running_term_reason:
+                        written[e.index]['running_term_reason'] = e.running_term_reason
                     journal_ops.append(written[e.index])
                 for e in members:
                     if e.op in CREATE_OPS:
@@ -1173,6 +1302,11 @@ class V2Runner:
                 if ContractZone.objects.filter(zone_id__in=zone_ids, is_active=True) \
                         .exclude(contract_id__in=cancelled_in_group).exclude(contract__status='Cancelled').exists():
                     raise Refused('zone_shared_with_live_contract')
+        # Last, so every other refusal keeps its name: a running term is closed only with a reason.
+        for e in members:
+            if e.op in CLOSING_OPS and plans[e.index]['state'] == 'expected':
+                plans[e.index]['detail'] += running_term_note(
+                    locked[e.contract_id], e.running_term_reason, self.as_of)
         return plans
 
     def _check_mark_cancelled(self, e, c, locked, members):
@@ -1360,7 +1494,7 @@ class V2Runner:
             return plan
         if c.end_date is None:
             raise Refused('no_end_date')
-        if c.end_date >= timezone.localdate():
+        if c.end_date >= self.as_of:
             raise Refused('term_not_ended')
         if Contract.objects.filter(renewed_from_id=c.pk).exclude(status='Cancelled').exists():
             raise Refused('renewal_exists')
@@ -1402,8 +1536,7 @@ class V2Runner:
             return plan
         if c.sent_date != e.expected_sent_date:
             raise Refused('sent_date_changed')
-        from crm_app.dates import business_today
-        if e.sent_date > business_today():
+        if e.sent_date > self.as_of:
             raise Refused('sent_date_in_future')
         if c.signed_date and e.sent_date > c.signed_date:
             raise Refused('sent_date_after_signed')
@@ -1416,6 +1549,11 @@ class V2Runner:
         if c.status == 'Draft' and not moved_to:
             plan['detail'] += f'\n      {DRAFT_SENT_DATE_WARNING}'
         return plan
+
+    def _check_change_terms(self, e, c, locked, members):
+        from crm_app.services import contract_change_terms
+        return contract_change_terms.check(
+            e, c, sent_in_group=any(m.op == 'set_sent_date' and m.contract_id == e.contract_id for m in members))
 
     def _check_create_contract(self, e, c, locked, members):
         new = e.new
@@ -1476,6 +1614,7 @@ class V2Runner:
             'command': self.cmd.COMMAND_NAME, 'batch_id': self.cmd.batch_id, 'group': group,
             'class': e.cls, 'op': e.op, 'evidence': e.evidence, 'file_sha256': self.file_sha256,
             'file_format': FILE_FORMAT_V2,
+            **({'running_term_reason': e.running_term_reason} if e.running_term_reason else {}),
         }
 
     def _write(self, group, e, locked, plan):
@@ -1709,6 +1848,10 @@ class V2Runner:
         return {'op': e.op, 'class': e.cls, 'evidence': e.evidence, 'contract_id': e.contract_id,
                 'before': before, 'after': after}
 
+    def _write_change_terms(self, group, e, c, locked, plan):
+        from crm_app.services import contract_change_terms
+        return contract_change_terms.write(self, group, e, c, plan)
+
     def _write_create_contract(self, group, e, _none, locked, plan):
         from crm_app.services.rene_phase2 import RenePhase2Error, _reserve_final_contract_number
         new = e.new
@@ -1912,6 +2055,9 @@ class V2Runner:
             if current == op['before'][field_name]:
                 return 'before'
             return 'changed'
+        if op['op'] == 'change_terms':
+            from crm_app.services import contract_change_terms
+            return contract_change_terms.op_state(op, c)
         restorable = {k: v for k, v in op['before'].items() if k != 'updated_at'}
         if op['op'] == 'hand_over_zone_links':
             links = handed_over_links_state(op['zone_links'])
@@ -2062,6 +2208,16 @@ class V2Runner:
                                                   'Correction reverted: added notes line removed'),
             )
             return 'notes restored'
+        if op['op'] == 'change_terms':
+            from crm_app.services import contract_change_terms
+            c = locked[op['contract_id']]
+            changes = contract_change_terms.revert(op, c)
+            AuditLog.objects.create(
+                user=self.cmd.actor, action='UPDATE', model_name='Contract', record_id=str(c.pk), changes=changes,
+                additional_data=self._revert_meta(group, cls, op, reverted_batch,
+                                                  'Correction reverted: contract terms restored'),
+            )
+            return 'value, zone rows and per-zone price restored'
         if op['op'] in LINK_OPS:
             if op['op'] == 'hand_over_zone_links':
                 made = [z['id'] for z in op.get('links_created', [])]

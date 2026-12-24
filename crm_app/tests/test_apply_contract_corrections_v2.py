@@ -247,7 +247,9 @@ def test_cancel_allows_a_zone_shared_with_a_contract_cancelled_in_the_same_group
     renewal = _contract(company, status='Sent', start=date(2026, 1, 1), renewed_from=old)
     zone, _ = _zone_link(old)
     ContractZone.objects.create(contract=renewal, zone=zone, start_date=renewal.start_date)
-    out, _ = _execute(tmp_path, _file(tmp_path, [_cancel(old, 'D:x'), _cancel(renewal, 'D:x')]))
+    # The renewal has an active zone and ends 31 Dec 2026: closing it before then needs a reason.
+    entries = [_cancel(old, 'D:x'), {**_cancel(renewal, 'D:x'), 'running_term_reason': 'Fixture: terminated early'}]
+    out, _ = _execute(tmp_path, _file(tmp_path, entries))
     assert out.count('[APPLIED]') == 2
     _reload(old, renewal, zone)
     assert old.status == renewal.status == 'Cancelled' and zone.status == 'cancelled'
