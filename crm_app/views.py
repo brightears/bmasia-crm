@@ -1442,11 +1442,12 @@ class ContractViewSet(BaseModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
-        # Email service updates the status, refresh from DB
+        # A Draft is Sent now; every other contract kept its status.
+        old_status = contract.status
         contract.refresh_from_db()
 
         self.log_action('UPDATE', contract, {
-            'status': {'old': contract.status, 'new': 'Sent'},
+            **({'status': {'old': old_status, 'new': contract.status}} if contract.status != old_status else {}),
             'action': 'Email sent',
             'recipients': recipients
         })
