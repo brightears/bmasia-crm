@@ -23,7 +23,7 @@ export const useSendAgain = (kind: SendKind, id: string | undefined, open: boole
         <FormControlLabel
           sx={{ display: 'flex', mt: 0.5 }}
           control={<Checkbox size="small" checked={checked} onChange={(e) => setChecked(e.target.checked)} />}
-          label="I have checked the email history: it did not go out"
+          label="I have checked the email history and want to send it"
         />
       </Alert>
     ) : null,

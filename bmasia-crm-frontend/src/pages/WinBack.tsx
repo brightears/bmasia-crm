@@ -31,7 +31,7 @@ import {
 import { AutoAwesome, Insights, MarkEmailRead, Search, Send } from '@mui/icons-material';
 import ApiService from '../services/api';
 import { NoAnswerError } from '../utils/documentEmail';
-import { forgetUnanswered, rememberUnanswered } from '../utils/unansweredSends';
+import { trackSend } from '../utils/unansweredSends';
 import { useSendAgain } from '../hooks/useSendAgain';
 import { ChurnInsightReport, WinBackCandidate, WinBackStatus, WinBackSummary } from '../types';
 
@@ -194,7 +194,7 @@ const WinBack: React.FC = () => {
     const { id, contact_email: address } = reviewFor;
     let unanswered = false;
     const done = await run(
-      () => ApiService.approveWinBack(id, { subject, body_html: body }).then(() => forgetUnanswered('winback', id), (err) => {
+      () => trackSend('winback', id, () => ApiService.approveWinBack(id, { subject, body_html: body })).catch((err) => {
         unanswered = err instanceof NoAnswerError;
         throw err;
       }),
@@ -202,7 +202,6 @@ const WinBack: React.FC = () => {
     );
     // The email may have gone out: no second Send here, the list shows how it stands now.
     if (unanswered) {
-      rememberUnanswered('winback', id);
       setToast(null);
       setWarning(`The email to ${address} may have gone out: no answer came from the server. Check the email history before sending it again.`);
       load();
@@ -507,7 +506,7 @@ const WinBack: React.FC = () => {
               <Button onClick={send} disabled={busy || sendAgain.blocked || !subject.trim() || !body.trim()} startIcon={<Send />}>
                 {sendAgain.label('Send now from the CRM')}
               </Button>
-              <Button variant="contained" onClick={approveForGmail} disabled={busy || !subject.trim() || !body.trim()}
+              <Button variant="contained" onClick={approveForGmail} disabled={busy || sendAgain.blocked || !subject.trim() || !body.trim()}
                 startIcon={busy ? <CircularProgress size={16} /> : <MarkEmailRead />}>
                 Approve for Gmail draft
               </Button>

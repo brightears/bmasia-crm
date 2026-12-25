@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from '@mui/material';
 import { NoAnswerError } from '../../utils/documentEmail';
 import { useSendAgain } from '../../hooks/useSendAgain';
-import { forgetUnanswered, rememberUnanswered, SendKind } from '../../utils/unansweredSends';
+import { SendKind, trackSend } from '../../utils/unansweredSends';
 import { apiErrorMessage, logApiError } from '../../utils/logApiError';
 
 interface ConfirmDialogProps {
@@ -36,12 +36,10 @@ const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ open, title, children, co
     setWorking(true);
     setError('');
     try {
-      await onConfirm();
-      if (sendKey?.id) forgetUnanswered(sendKey.kind, sendKey.id);
+      await (sendKey ? trackSend(sendKey.kind, sendKey.id, onConfirm) : onConfirm());
       onClose();
     } catch (err) {
       logApiError(`${confirmLabel} failed:`, err);
-      if (err instanceof NoAnswerError && sendKey?.id) rememberUnanswered(sendKey.kind, sendKey.id);
       setUnanswered(err instanceof NoAnswerError);
       setError(err instanceof NoAnswerError ? err.message : apiErrorMessage(err, 'That did not work. Please try again.'));
     } finally {

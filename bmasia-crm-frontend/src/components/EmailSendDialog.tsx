@@ -24,7 +24,7 @@ import {
 import { Contact } from '../types';
 import { defaultRecipients, DocumentKind, EMAIL_SETTING } from '../utils/defaultRecipients';
 import { canBeEmailed, describeSend, NoAnswerError, SendAnswer } from '../utils/documentEmail';
-import { forgetUnanswered, rememberUnanswered } from '../utils/unansweredSends';
+import { trackSend } from '../utils/unansweredSends';
 import { useSendAgain } from '../hooks/useSendAgain';
 
 export interface EmailSendData {
@@ -261,11 +261,10 @@ BMAsia Music Team`;
       setError('');
 
       // In standard mode no subject or message is posted: the server uses its standard ones.
-      const answer = await onSendEmail(standardEmail
+      const answer = await trackSend(documentType, documentId, () => onSendEmail(standardEmail
         ? { recipients: selectedContacts, cc: allCc }
-        : { recipients: selectedContacts, cc: allCc, subject: subject.trim(), body: body.trim() });
+        : { recipients: selectedContacts, cc: allCc, subject: subject.trim(), body: body.trim() }));
 
-      forgetUnanswered(documentType, documentId);
       const name = documentType.charAt(0).toUpperCase() + documentType.slice(1);
       const result = describeSend(name, selectedContacts, answer);
       if (result.partial) {
@@ -277,7 +276,6 @@ BMAsia Music Team`;
     } catch (err: any) {
       if (err instanceof NoAnswerError) {
         // Not "failed": the server may have sent it. No second Send here, only the way to find out.
-        rememberUnanswered(documentType, documentId);
         const kind = documentType === 'receipt' ? 'invoice' : documentType;
         setUnanswered(true);
         setPartial(`No answer came from the server. ${documentNumber} may or may not have been sent to ${[...selectedContacts, ...allCc].join(', ')}. Wait a minute and look at the email history of this ${kind} before sending it again.`);

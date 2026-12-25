@@ -12,7 +12,7 @@ jest.mock('../services/api', () => ({ __esModule: true, default: {
   markInvoicePaid: jest.fn(), getInterruptedSequenceSteps: jest.fn(), getOverdueSequenceSteps: jest.fn(), sendSequenceStepNow: jest.fn(),
 } }));
 const api = ApiService as any;
-beforeEach(() => { jest.spyOn(console, 'error').mockImplementation(() => {}); });
+beforeEach(() => { sessionStorage.clear(); jest.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => jest.restoreAllMocks());
 
 test('a confirmed send without an answer leaves only Close; another failure can be tried again', async () => {
@@ -38,11 +38,22 @@ test('a payment without an answer says that it may be recorded, and the page loa
 
 test('an overdue step sent without an answer says that the email may have gone out', async () => {
   api.getInterruptedSequenceSteps.mockResolvedValue([]);
-  api.getOverdueSequenceSteps.mockResolvedValue([{ id: 'x-1', enrollment: 'e-1', step_name: 'Hello', sequence_name: 'Welcome', contact_name: 'Kim Test', scheduled_for: '2026-11-01T00:00:00Z' }]);
+  const step = { id: 'x-1', enrollment: 'e-1', step_name: 'Hello', sequence_name: 'Welcome', contact_name: 'Kim Test', scheduled_for: '2026-11-01T00:00:00Z' };
+  api.getOverdueSequenceSteps.mockResolvedValue([step, { ...step, id: 'x-2', step_name: 'Second' }]);
   api.sendSequenceStepNow.mockRejectedValue(new NoAnswerError());
   render(<MemoryRouter><InterruptedSteps /></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button', { name: 'Send now' }));
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Send now' }))[0]);
   fireEvent.click(screen.getByRole('button', { name: 'Yes, email Kim Test now' }));
   await waitFor(() => expect(api.sendSequenceStepNow).toHaveBeenCalledWith('e-1'));
   expect(await screen.findByText(/may have gone out/)).toBeInTheDocument();
+
+  // The same step again: only after the tick. The other step of this contact was never sent: no reminder there.
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Send now' })[0]).toBeEnabled());
+  fireEvent.click(screen.getAllByRole('button', { name: 'Send now' })[0]);
+  expect(screen.getByRole('button', { name: 'Send anyway' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /checked the email history/ }));
+  expect(screen.getByRole('button', { name: 'Send anyway' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Send now' })[1]);
+  expect(screen.getByRole('button', { name: 'Yes, email Kim Test now' })).toBeEnabled();
 });

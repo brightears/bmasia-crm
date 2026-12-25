@@ -41,7 +41,7 @@ beforeEach(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
   [onClose, onSave, onLateProblem, onMaybeSaved, api.updateQuote, api.updateContract].forEach((mock) => mock.mockReset());
 });
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
 describe.each(forms)('%s form', (kind, call, number, button, form) => {
   let finish: { resolve: (value: any) => void; reject: (error: any) => void };
@@ -107,6 +107,9 @@ test('a source quote that arrives late does not fill the contract that is open b
   api.getCompaniesSimple = jest.fn().mockResolvedValue([company]);
   api.getQuotes = jest.fn().mockResolvedValue({ results: [] });
   api.getQuote = jest.fn().mockImplementation(() => new Promise((resolve) => { arrive = resolve; }));
+  // The form asks for the quote half a second after its company is filled in. That is test time here: on the real clock
+  // it was half of what `waitFor` allows, and a slow machine used up the rest.
+  jest.useFakeTimers();
   const { rerender } = render(<ContractForm open mode="create" contract={null} initialCompanyId="co-1" initialQuoteId="q-9" onClose={onClose} onSave={onSave} />);
   await waitFor(() => expect(api.getQuote).toHaveBeenCalledWith('q-9'));
   rerender(<ContractForm open={false} mode="create" contract={null} onClose={onClose} onSave={onSave} />);

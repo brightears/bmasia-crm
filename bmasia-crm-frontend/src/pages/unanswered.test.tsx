@@ -13,6 +13,7 @@ import WinBack from './WinBack';
 import InvoiceDetail from '../components/InvoiceDetail';
 import ApiService from '../services/api';
 import { NoAnswerError } from '../utils/documentEmail';
+import { rememberUnanswered, unansweredSince } from '../utils/unansweredSends';
 
 jest.mock('react-quill-new', () => ({ __esModule: true, default: () => null }));
 jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-1', role: 'Admin', is_active: true } }) }));
@@ -41,9 +42,7 @@ const chooseInMenu = async (cell: string, item: string) => {
 const expectLastingWarning = async (text: RegExp) => {
   const alert = (await screen.findByText(text)).closest('[role="alert"]')!;
   expect(alert.className).toMatch(/Warning/);
-  jest.useFakeTimers();
   act(() => { jest.advanceTimersByTime(20000); });
-  jest.useRealTimers();
   expect(screen.getByText(text)).toBeInTheDocument();
   fireEvent.click(within(alert as HTMLElement).getByRole('button', { name: 'Close' }));
   expect(screen.queryByText(text)).toBeNull();
@@ -61,13 +60,17 @@ const expectSendAnyway = async (send: jest.Mock) => {
   expect(again).toBeDisabled();
   expect(screen.queryByRole('button', { name: 'Send Email' })).toBeNull();
   expect(screen.getByText(/earlier send.*got no answer/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('checkbox', { name: /checked the email history/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'I have checked the email history and want to send it' }));
   send.mockResolvedValue({ message: 'sent successfully to 1 recipient(s)' });
   fireEvent.click(again);
   await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
 };
 
+// The clock of these tests stands still while the machine works: a window's closing time and every wait here are counted
+// in test time. On the real clock a slow machine got only two looks at the page before the wait was over.
+afterEach(() => { jest.useRealTimers(); });
 beforeEach(() => {
+  jest.useFakeTimers();
   jest.spyOn(console, 'error').mockImplementation(() => {});
   sessionStorage.clear();
   Object.keys(api).forEach((name) => delete api[name]);
@@ -152,7 +155,7 @@ test.each([
   fireEvent.click(screen.getByRole('button', { name: 'Record and email receipt' }));
   await screen.findByText(text);
   await waitFor(() => expect(api.getInvoice).toHaveBeenCalledTimes(2));
-  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); });
+  await act(async () => { jest.advanceTimersByTime(50); });
   expect(screen.getByText(text)).toBeInTheDocument();
   expect(screen.getByLabelText('Payment reference')).toHaveValue('typed ref');
   expect(screen.queryByRole('button', { name: /^Record/ })).toBeNull();
@@ -167,10 +170,27 @@ test('a payment with receipt that got no answer also marks the receipt', async (
   fireEvent.click(screen.getByRole('button', { name: 'Mark as Paid' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Record and email receipt' }));
   await screen.findByText(/payment may be recorded/);
-  fireEvent.click(within(screen.getByRole('dialog', { name: /receipt|payment/i })).getByRole('button', { name: 'Close' }));
+  const payment = screen.getByRole('dialog', { name: 'Record payment' });
+  fireEvent.click(within(payment).getByRole('button', { name: 'Close' }));
+  // Until the payment window has finished closing, the invoice window behind it is hidden from everybody, tests included.
+  await waitFor(() => expect(payment).not.toBeInTheDocument());
   await waitFor(() => expect(screen.getByRole('button', { name: 'Send Receipt' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Send Receipt' }));
   expect(await screen.findByRole('button', { name: 'Send anyway' })).toBeDisabled();
+});
+
+test('a payment that was recorded with its receipt leaves no reminder', async () => {
+  rememberUnanswered('receipt', 'i-1');
+  const paid = invoice({ status: 'Paid', receipt_number: 'REC-9' });
+  api.getInvoice = jest.fn().mockResolvedValueOnce(invoice({ status: 'Sent' })).mockResolvedValue(paid);
+  api.markInvoicePaid = jest.fn().mockResolvedValue({ ...paid, receipt_email_status: 'sent' });
+  render(<InvoiceDetail open invoice={invoice({ status: 'Sent' })} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Mark as Paid' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Mark as Paid' }));
+  const payment = await screen.findByRole('dialog', { name: 'Record payment' });
+  fireEvent.click(within(payment).getByRole('button', { name: 'Record and email receipt' }));
+  await waitFor(() => expect(payment).not.toBeInTheDocument());
+  expect(unansweredSince('receipt', 'i-1')).toBe('');
 });
 
 test('campaign', async () => {
@@ -206,17 +226,26 @@ test('AI draft', async () => {
   await expectSendAnyway(api.approveAIEmailDraft);
 });
 
-test('win-back email', async () => {
-  api.getWinBackSummary = jest.fn().mockResolvedValue({ drafter: 'api', counts: {} });
+test.each([['api', 'Approve and send'], ['session', 'Send now from the CRM']])('win-back email, drafted by %s', async (drafter, button) => {
+  api.getWinBackSummary = jest.fn().mockResolvedValue({ drafter, counts: {} });
   api.getWinBackCandidates = list({ id: 'w-1', company_name: 'Test Resort', product: 'beatbreeze', product_display: 'Beat Breeze', churned_on: '2026-09-26', currency: 'THB', zones: 4, contact_name: 'Kim Test', contact_email: 'kim@example.com', status: 'pending_review', status_display: 'To review', draft_subject: 'Hi', draft_body_html: '<p>x</p>' });
   api.approveWinBack = unanswered();
   render(<MemoryRouter><WinBack /></MemoryRouter>);
   const review = async () => fireEvent.click(await screen.findByRole('button', { name: /^Review/ }));
   await review();
-  fireEvent.click(await screen.findByRole('button', { name: 'Approve and send' }));
+  fireEvent.click(await screen.findByRole('button', { name: button }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await expectLastingWarning(/may have gone out/);
   await review();
+  if (drafter === 'session') {
+    // The same email could go out a second time through Gmail.
+    await screen.findByRole('button', { name: 'Send anyway' });
+    const gmail = () => screen.getByRole('button', { name: 'Approve for Gmail draft' });
+    expect(gmail()).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /checked the email history/ }));
+    expect(gmail()).toBeEnabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /checked the email history/ }));
+  }
   await expectSendAnyway(api.approveWinBack);
 });
 

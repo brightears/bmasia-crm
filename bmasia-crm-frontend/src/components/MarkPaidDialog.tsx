@@ -18,7 +18,7 @@ import { Invoice } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import { formatMoney } from '../theme';
 import { NoAnswerError } from '../utils/documentEmail';
-import { rememberUnanswered } from '../utils/unansweredSends';
+import { trackSend } from '../utils/unansweredSends';
 
 export const PAYMENT_METHODS = ['Bank Transfer', 'Cash', 'Check', 'Credit Card', 'Online Payment', 'Other'];
 
@@ -116,18 +116,18 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
     setSubmitting(true);
     setError('');
     try {
-      const result = await ApiService.markInvoicePaid(invoice.id, {
+      const post = () => ApiService.markInvoicePaid(invoice.id, {
         paid_date: keepsOwnDate ? undefined : paidDate,
         send_receipt: sendReceipt,
         payment_method: paymentMethod || undefined,
         transaction_id: transactionId.trim() || undefined,
         notes: notes.trim() || undefined,
       });
+      const result = await (sendReceipt ? trackSend('receipt', invoice.id, post) : post());
       onRecorded(result);
     } catch (err: any) {
       const data = err?.response?.data;
       if (err instanceof NoAnswerError) {
-        if (sendReceipt) rememberUnanswered('receipt', invoice.id);
         setOver(true);
         setError('No answer came from the server. The payment may be recorded and the receipt sent. Close this window and look at the invoice before trying again.');
         onConflict?.();

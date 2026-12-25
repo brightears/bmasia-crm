@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { logApiError } from '../utils/logApiError';
 import { isUnanswered, maybeSavedMessage, NoAnswerError } from '../utils/documentEmail';
-import { forgetUnanswered, rememberUnanswered } from '../utils/unansweredSends';
+import { trackSend } from '../utils/unansweredSends';
 import { useSendAgain } from '../hooks/useSendAgain';
 import {
   Dialog,
@@ -670,8 +670,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       // Send email if requested
       if (sendEmail && savedInvoice.id) {
         try {
-          await ApiService.sendInvoice(savedInvoice.id);
-          forgetUnanswered('invoice', savedInvoice.id);
+          await trackSend('invoice', savedInvoice.id, () => ApiService.sendInvoice(savedInvoice.id));
         } catch (emailError) {
           // The invoice is saved either way. When no contact is set to receive
           // invoices, say so and let the user choose the recipients.
@@ -684,7 +683,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
             return;
           }
           logApiError('Failed to send invoice email:', emailError);
-          if (emailError instanceof NoAnswerError) rememberUnanswered('invoice', savedInvoice.id);
           // The invoice is saved and the form closes, so the page says what happened to the email.
           onLateProblem?.(`Invoice ${savedInvoice.invoice_number} is saved${emailError instanceof NoAnswerError
             ? '. No answer came from the server, so the email may or may not have gone out. Wait a minute and look at the email history of the invoice before sending it again.'
