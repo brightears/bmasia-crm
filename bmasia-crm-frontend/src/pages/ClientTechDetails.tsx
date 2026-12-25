@@ -1,887 +1,283 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  TextField,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  Chip,
-  IconButton,
-  InputAdornment,
-  Alert,
-  CircularProgress,
-  Menu,
-  MenuItem,
-  ListItemIcon,
-  ListItemText,
-  Divider,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Snackbar,
-  Autocomplete,
-  Link,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputAdornment, Link, Menu, MenuItem,
+  Paper, Skeleton, Snackbar, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  Add,
-  Search,
-  Edit,
-  Visibility,
-  Delete,
-  MoreVert,
-  Computer,
-  Business,
-  LocationOn,
-  OpenInNew,
-  PictureAsPdf,
-  ContentCopy,
-  KeyboardArrowDown,
-  KeyboardArrowRight,
-  UnfoldMore,
-  UnfoldLess,
-} from '@mui/icons-material';
-import { Company, ClientTechDetail, ApiResponse } from '../types';
+import { Add, Close, ComputerOutlined, MoreVert, Search } from '@mui/icons-material';
 import ApiService from '../services/api';
 import ClientTechDetailForm from '../components/ClientTechDetailForm';
-import { logApiError } from '../utils/logApiError';
+import CompanyFilter from '../components/CompanyFilter';
+import { ConfirmDialog, DetailField, EmptyState, PageHeader, ProductChip } from '../components/ui';
+import { idFromList, ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
+import { useListSearchBox } from '../hooks/useListSearchBox';
+import { formatDate, visuallyHidden } from '../theme';
+import { ClientTechDetail, Company } from '../types';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
+const SYSTEMS: Record<string, string> = { single: 'Single zone', multi: 'Multi zone' };
+const PLANS: Record<string, string> = { essential: 'Essential', unlimited: 'Unlimited' };
+
+const Product: React.FC<{ value: string }> = ({ value }) => {
+  if (value === 'soundtrack' || value === 'beatbreeze') return <ProductChip value={value} />;
+  return value ? <Chip size="small" variant="outlined" label={value.toUpperCase()} /> : <>—</>;
+};
+
+const link = (url?: string) => url && <Link href={url} target="_blank" rel="noopener noreferrer" color="inherit">Open link</Link>;
+
+/** The record in sections; a field without a value is left out. */
+const sections = (d: ClientTechDetail): { title: string; fields: [string, React.ReactNode][] }[] => [
+  { title: 'Remote access', fields: [
+    ['AnyDesk ID', d.anydesk_id], ['UltraViewer ID', d.ultraviewer_id], ['TeamViewer ID', d.teamviewer_id], ['Other remote ID', d.other_remote_id],
+  ] },
+  { title: 'System', fields: [
+    ['Product', d.platform_type && <Product value={d.platform_type} />], ['Soundtrack plan', PLANS[d.syb_account_type || '']], ['System', SYSTEMS[d.system_type]],
+    ['Music zone', d.zone_name], ['Soundcard channel', d.soundcard_channel], ['BMS license', d.bms_license], ['Additional hardware', d.additional_hardware],
+  ] },
+  { title: 'Dates and licensing', fields: [
+    ['Installed', d.install_date && formatDate(d.install_date)], ['Commencement', d.commencement_date && formatDate(d.commencement_date)],
+    ['Soundtrack activated', d.activation_date && formatDate(d.activation_date)], ['Expires', d.expiry_date && formatDate(d.expiry_date)], ['LIM source', d.lim_source],
+  ] },
+  { title: 'Computer', fields: [
+    ['Name', d.pc_name], ['Operating system', [d.operating_system, d.os_type].filter(Boolean).join(', ')], ['Make', d.pc_make], ['Model', d.pc_model],
+    ['Type', d.pc_type], ['Memory', d.ram], ['Processor', [d.cpu_type, d.cpu_speed, d.cpu_cores].filter(Boolean).join(', ')], ['Drive C', d.hdd_c], ['Drive D', d.hdd_d],
+    ['Network', d.network_type],
+  ] },
+  { title: 'Audio equipment', fields: [
+    ['Amplifiers', d.amplifiers], ['Distribution', d.distribution], ['Speakers', d.speakers], ['Other equipment', d.other_equipment],
+  ] },
+  { title: 'Links and notes', fields: [
+    ['Music specification', link(d.music_spec_link)], ['Soundtrack schedules', link(d.syb_schedules_link)], ['Comments', d.comments],
+  ] },
+];
 
 const ClientTechDetails: React.FC = () => {
-  // Data state
   const [details, setDetails] = useState<ClientTechDetail[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [clientCount, setClientCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-
-  // Pagination
-  const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(25);
-  const [totalCount, setTotalCount] = useState(0);
-
-  // Filters
-  const [search, setSearch] = useState('');
-  const [selectedCompanyId, setSelectedCompanyId] = useState('');
-  const [selectedCompanyObj, setSelectedCompanyObj] = useState<Company | null>(null);
-
-  // Dialog state
+  const [message, setMessage] = useState('');
   const [formOpen, setFormOpen] = useState(false);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [selectedDetail, setSelectedDetail] = useState<ClientTechDetail | null>(null);
-  const [deletingId, setDeletingId] = useState('');
-  const [deletingLabel, setDeletingLabel] = useState('');
-  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [editing, setEditing] = useState<ClientTechDetail | null>(null);
+  const [viewing, setViewing] = useState<ClientTechDetail | null>(null);
+  const [toDelete, setToDelete] = useState<ClientTechDetail | null>(null);
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; detail: ClientTechDetail } | null>(null);
 
-  // Stats
-  const [stats, setStats] = useState({ total_zones: 0, total_clients: 0 });
+  // Search, company and page live in the address, so Back returns to the same view.
+  const list = useListState({ q: '', company: '', page: 0, size: 25 }, { company: idFromList(companies) }, companies.length);
+  const { q, company, page, size } = list.values;
+  const searchBox = useListSearchBox(q, (text) => { list.set('q', text); list.set('page', 0); });
+  const filtersActive = Boolean(q || company);
 
-  // Action menu
-  const [actionMenuAnchor, setActionMenuAnchor] = useState<null | HTMLElement>(null);
-  const [actionMenuDetail, setActionMenuDetail] = useState<ClientTechDetail | null>(null);
-
-  // Group by company — expand/collapse
-  const [expandedCompanies, setExpandedCompanies] = useState<Set<string>>(new Set());
-  const [allExpanded, setAllExpanded] = useState(false);
-
-  // ---- Data loading ----
-
-  const loadData = useCallback(async (silent = false) => {
+  const latest = useRef(0);
+  const loadData = useCallback(async () => {
+    const request = ++latest.current;
+    setLoading(true);
+    setError('');
+    const filters = { ...(q && { search: q }), ...(company && { company }) };
     try {
-      if (!silent) setLoading(true);
-      const params: any = {
-        page: page + 1,
-        page_size: rowsPerPage,
-        ordering: 'company__name,outlet_name',
-      };
-      if (search) params.search = search;
-      if (selectedCompanyId) params.company = selectedCompanyId;
-      const [response, statsData] = await Promise.all([
-        ApiService.getClientTechDetails(params),
-        ApiService.getClientTechDetailStats(
-          search || selectedCompanyId
-            ? { ...(search && { search }), ...(selectedCompanyId && { company: selectedCompanyId }) }
-            : undefined
-        ),
+      const [response, stats] = await Promise.all([
+        ApiService.getClientTechDetails({ page: page + 1, page_size: size, ordering: 'company__name,outlet_name', ...filters }),
+        ApiService.getClientTechDetailStats(filtersActive ? filters : undefined),
       ]);
+      if (request !== latest.current) return;
       setDetails(response.results || []);
       setTotalCount(response.count || 0);
-      setStats(statsData);
+      setClientCount(stats.total_clients);
     } catch (err: any) {
-      setError('Failed to load tech details');
-      logApiError('ClientTechDetails error:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [page, rowsPerPage, search, selectedCompanyId]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  useEffect(() => {
-    const loadCompanies = async () => {
-      try {
-        const companiesData = await ApiService.getCompaniesSimple();
-        setCompanies(companiesData as any[]);
-      } catch (err) {
-        logApiError('Failed to load companies:', err);
+      if (request !== latest.current) return;
+      // The page in the address is past the end, for example after a delete.
+      if (err.response?.status === 404 && page > 0) {
+        list.set('page', 0);
+        return;
       }
-    };
-    loadCompanies();
+      logApiError('Failed to load tech details:', err);
+      setError('The tech details could not be loaded.');
+      setDetails([]);
+    } finally {
+      if (request === latest.current) setLoading(false);
+    }
+    // list.set keeps its identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, company, page, size, filtersActive]);
+
+  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    ApiService.getCompaniesSimple()
+      .then((options) => setCompanies(options as Company[]))
+      .catch((err) => logApiError('Failed to load companies:', err));
   }, []);
 
-  // ---- Handlers ----
-
-  const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setSearch(event.target.value);
-    setPage(0);
-  };
-
-  const handleCompanyChange = (_event: React.SyntheticEvent, value: Company | null) => {
-    setSelectedCompanyObj(value);
-    setSelectedCompanyId(value ? value.id : '');
-    setPage(0);
-  };
-
-  const handleChangePage = (_event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
-
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleCreate = () => {
-    setSelectedDetail(null);
+  const openForm = (detail: ClientTechDetail | null) => {
+    setEditing(detail);
     setFormOpen(true);
   };
 
-  const handleEdit = (detail: ClientTechDetail) => {
-    setSelectedDetail(detail);
-    setFormOpen(true);
-    setActionMenuAnchor(null);
-  };
-
-  const handleView = (detail: ClientTechDetail) => {
-    setSelectedDetail(detail);
-    setDetailOpen(true);
-    setActionMenuAnchor(null);
-  };
-
-  const handleDeletePrompt = (detail: ClientTechDetail) => {
-    setDeletingId(detail.id);
-    setDeletingLabel(detail.outlet_name || detail.company_name || 'this record');
-    setDeleteDialogOpen(true);
-    setActionMenuAnchor(null);
-  };
-
-  const handleDelete = async () => {
-    if (!deletingId) return;
+  const downloadPdf = async (detail: ClientTechDetail) => {
     try {
-      setDeleteLoading(true);
-      await ApiService.deleteClientTechDetail(deletingId);
-      setSuccess('Tech detail deleted');
-      setDeleteDialogOpen(false);
-      setDeletingId('');
-      loadData(true);
-    } catch (err) {
-      setError('Failed to delete tech detail');
-    } finally {
-      setDeleteLoading(false);
-    }
-  };
-
-  const handleDownloadPDF = async (detail: ClientTechDetail) => {
-    try {
-      const blob = await ApiService.downloadClientTechDetailPDF(detail.id);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      const safeCompany = (detail.company_name || 'Unknown').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 50);
-      const safeOutlet = (detail.outlet_name || 'Unknown').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 50);
-      link.download = `TechDetail_${safeCompany}_${safeOutlet}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const url = window.URL.createObjectURL(await ApiService.downloadClientTechDetailPDF(detail.id));
+      const anchor = document.createElement('a');
+      const safe = (name?: string) => (name || 'Unknown').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 50);
+      anchor.href = url;
+      anchor.download = `TechDetail_${safe(detail.company_name)}_${safe(detail.outlet_name)}.pdf`;
+      anchor.click();
       window.URL.revokeObjectURL(url);
-      setActionMenuAnchor(null);
     } catch (err) {
-      setError('Failed to download PDF');
+      logApiError('Failed to download PDF:', err);
+      setError('The PDF could not be made. Please try again.');
     }
   };
 
-  const handleFormSave = () => {
-    setFormOpen(false);
-    loadData(true);
-  };
-
-  const handleActionMenuOpen = (event: React.MouseEvent<HTMLElement>, detail: ClientTechDetail) => {
-    event.stopPropagation();
-    setActionMenuAnchor(event.currentTarget);
-    setActionMenuDetail(detail);
-  };
-
-  const handleActionMenuClose = () => {
-    setActionMenuAnchor(null);
-    setActionMenuDetail(null);
-  };
-
-  const handleDuplicate = async (detail: ClientTechDetail) => {
-    setActionMenuAnchor(null);
+  const duplicate = async (detail: ClientTechDetail) => {
     try {
-      const cloned = await ApiService.cloneClientTechDetail(detail.id);
-      setSuccess(`Duplicated "${detail.outlet_name}" — edit the copy below`);
-      await loadData(true);
-      setSelectedDetail(cloned);
-      setFormOpen(true);
+      const copy = await ApiService.cloneClientTechDetail(detail.id);
+      setMessage(`Copy of “${detail.outlet_name}” added. Change what is different.`);
+      await loadData();
+      openForm(copy);
     } catch (err) {
-      setError('Failed to duplicate tech detail');
+      logApiError('Failed to duplicate tech details:', err);
+      setError(apiErrorMessage(err, 'The copy could not be made.'));
     }
   };
 
-  const toggleCompany = (companyName: string) => {
-    setExpandedCompanies((prev) => {
-      const next = new Set(prev);
-      if (next.has(companyName)) {
-        next.delete(companyName);
-      } else {
-        next.add(companyName);
-      }
-      return next;
-    });
-  };
-
-  const toggleAllExpanded = () => {
-    if (allExpanded) {
-      // Collapse all multi-outlet companies
-      setExpandedCompanies(new Set());
-      setAllExpanded(false);
-    } else {
-      // Expand all
-      const allNames = new Set(details.map((d) => d.company_name || ''));
-      setExpandedCompanies(allNames);
-      setAllExpanded(true);
-    }
-  };
-
-  // Group details by company for rendering
-  const groupedDetails = React.useMemo(() => {
-    const groups: { companyName: string; items: ClientTechDetail[] }[] = [];
-    const map = new Map<string, ClientTechDetail[]>();
-    for (const d of details) {
-      const key = d.company_name || 'Unknown';
-      if (!map.has(key)) {
-        map.set(key, []);
-        groups.push({ companyName: key, items: map.get(key)! });
-      }
-      map.get(key)!.push(d);
-    }
-    return groups;
-  }, [details]);
-
-  // ---- Helpers ----
-
-  const getSystemTypeChip = (systemType: string) => {
-    if (systemType === 'single') {
-      return (
-        <Chip
-          label="Single"
-          size="small"
-          sx={{ backgroundColor: '#2196f3', color: 'white', fontWeight: 600 }}
-        />
-      );
-    }
-    if (systemType === 'multi') {
-      return (
-        <Chip
-          label="Multi"
-          size="small"
-          sx={{ backgroundColor: '#4caf50', color: 'white', fontWeight: 600 }}
-        />
-      );
-    }
-    return <Typography variant="body2" color="text.secondary">-</Typography>;
-  };
-
-  const getPlatformTypeChip = (platformType: string) => {
-    if (platformType === 'soundtrack') {
-      return (
-        <Chip
-          label="SYB"
-          size="small"
-          sx={{ backgroundColor: '#FF8C00', color: 'white', fontWeight: 600 }}
-        />
-      );
-    }
-    if (platformType === 'beatbreeze') {
-      return (
-        <Chip
-          label="Beat Breeze"
-          size="small"
-          sx={{ backgroundColor: '#9c27b0', color: 'white', fontWeight: 600 }}
-        />
-      );
-    }
-    if (platformType === 'bms') {
-      return (
-        <Chip
-          label="BMS"
-          size="small"
-          sx={{ backgroundColor: '#1565C0', color: 'white', fontWeight: 600 }}
-        />
-      );
-    }
-    if (platformType === 'dm') {
-      return (
-        <Chip
-          label="DM"
-          size="small"
-          sx={{ backgroundColor: '#2e7d32', color: 'white', fontWeight: 600 }}
-        />
-      );
-    }
-    return <Typography variant="body2" color="text.secondary">-</Typography>;
-  };
-
-  const formatField = (value: string | null | undefined): string => {
-    if (!value || value.trim() === '') return '-';
-    return value;
-  };
-
-  // ---- Detail dialog sections ----
-
-  const DetailSection: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
-    <Box sx={{ mb: 3 }}>
-      <Typography
-        variant="subtitle1"
-        fontWeight={600}
-        sx={{
-          mb: 1,
-          pb: 0.5,
-          borderBottom: '1px solid',
-          borderColor: 'divider',
-          color: 'primary.main',
-        }}
-      >
-        {title}
-      </Typography>
-      {children}
-    </Box>
-  );
-
-  const DetailRow: React.FC<{ label: string; value: React.ReactNode }> = ({ label, value }) => (
-    <Box sx={{ display: 'flex', py: 0.5, gap: 1 }}>
-      <Typography variant="body2" color="text.secondary" sx={{ minWidth: 180, flexShrink: 0 }}>
-        {label}
-      </Typography>
-      <Typography variant="body2" sx={{ flex: 1, wordBreak: 'break-word' }}>
-        {value}
-      </Typography>
-    </Box>
-  );
-
-  // ---- Render ----
+  const fromMenu = (action: (detail: ClientTechDetail) => void) => () => { if (menu) action(menu.detail); setMenu(null); };
+  const filled = viewing ? sections(viewing).map((s) => ({ ...s, fields: s.fields.filter(([, value]) => value) })).filter((s) => s.fields.length > 0) : [];
 
   return (
     <Box>
-      {/* Header */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Typography variant="h4" component="h1">
-          Client Tech Details
-        </Typography>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={handleCreate}
-          sx={{ backgroundColor: '#FF8C00', '&:hover': { backgroundColor: '#e67e00' } }}
-        >
-          New
-        </Button>
-      </Box>
-
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-          {error}
-        </Alert>
-      )}
-
-      {/* Filter bar */}
-      <Paper sx={{ mb: 2 }}>
-        <Box sx={{ p: 2, display: 'flex', gap: 2, alignItems: 'center' }}>
-          <TextField
-            fullWidth
-            size="small"
-            placeholder="Search by outlet, AnyDesk ID, company..."
-            value={search}
-            onChange={handleSearchChange}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <Search />
-                </InputAdornment>
-              ),
-            }}
-          />
-          <Autocomplete
-            size="small"
-            sx={{ minWidth: 240 }}
-            options={companies}
-            getOptionLabel={(option) => option.name}
-            value={selectedCompanyObj}
-            onChange={handleCompanyChange}
-            renderInput={(params) => (
-              <TextField {...params} label="Company" placeholder="All companies" />
-            )}
-            isOptionEqualToValue={(option, value) => option.id === value.id}
-          />
-        </Box>
-      </Paper>
-
-      {/* Summary counts + expand/collapse */}
-      <Box sx={{ display: 'flex', gap: 1.5, mb: 2, alignItems: 'center' }}>
-        <Chip
-          icon={<Business />}
-          label={`${stats.total_clients} Clients`}
-          variant="outlined"
-          color="primary"
-        />
-        <Chip
-          icon={<LocationOn />}
-          label={`${stats.total_zones} Zones`}
-          variant="outlined"
-          color="primary"
-        />
-        <Box sx={{ flex: 1 }} />
-        <Button
-          size="small"
-          startIcon={allExpanded ? <UnfoldLess /> : <UnfoldMore />}
-          onClick={toggleAllExpanded}
-          sx={{ textTransform: 'none' }}
-        >
-          {allExpanded ? 'Collapse All' : 'Expand All'}
-        </Button>
-      </Box>
-
-      {/* Table */}
-      <TableContainer component={Paper}>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Outlet / Zone</TableCell>
-              <TableCell>AnyDesk</TableCell>
-              <TableCell>UltraViewer</TableCell>
-              <TableCell>Platform</TableCell>
-              <TableCell>System Type</TableCell>
-              <TableCell />
-              <TableCell sx={{ width: 80 }}>Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {loading ? (
-              <TableRow>
-                <TableCell colSpan={7} align="center">
-                  <CircularProgress />
-                </TableCell>
-              </TableRow>
-            ) : details.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={7} align="center">
-                  <Box sx={{ py: 4 }}>
-                    <Computer sx={{ fontSize: 48, color: 'text.secondary', mb: 2 }} />
-                    <Typography variant="h6" color="text.secondary">
-                      No tech details found
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      {search || selectedCompanyId
-                        ? 'Try adjusting your filters'
-                        : 'Start by adding your first client tech detail'}
-                    </Typography>
-                  </Box>
-                </TableCell>
-              </TableRow>
-            ) : (
-              groupedDetails.map((group) => {
-                const isExpanded = expandedCompanies.has(group.companyName);
-
-                return (
-                  <React.Fragment key={group.companyName}>
-                    {/* Company header row */}
-                    <TableRow
-                      sx={{
-                        backgroundColor: '#f5f5f5',
-                        cursor: 'pointer',
-                        '&:hover': { backgroundColor: '#ebebeb' },
-                      }}
-                      onClick={() => toggleCompany(group.companyName)}
-                    >
-                      <TableCell colSpan={7} sx={{ py: 1 }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                          {isExpanded ? (
-                            <KeyboardArrowDown sx={{ fontSize: 20, color: 'text.secondary' }} />
-                          ) : (
-                            <KeyboardArrowRight sx={{ fontSize: 20, color: 'text.secondary' }} />
-                          )}
-                          <Business sx={{ fontSize: 18, color: 'text.secondary' }} />
-                          <Typography variant="body2" fontWeight={600}>
-                            {group.companyName}
-                          </Typography>
-                          <Chip
-                            label={`${group.items.length} outlet${group.items.length > 1 ? 's' : ''}`}
-                            size="small"
-                            variant="outlined"
-                            sx={{ height: 22, fontSize: '0.75rem' }}
-                          />
-                        </Box>
-                      </TableCell>
-                    </TableRow>
-
-                    {/* Outlet rows — toggle visibility for all companies */}
-                    {isExpanded &&
-                      group.items.map((detail) => (
-                        <TableRow
-                          key={detail.id}
-                          hover
-                          sx={{ cursor: 'pointer' }}
-                          onClick={() => handleView(detail)}
-                        >
-                          <TableCell sx={{ pl: 6 }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                              <LocationOn sx={{ mr: 0.5, color: 'text.secondary', fontSize: 16 }} />
-                              <Typography variant="body2">
-                                {formatField(detail.outlet_name)}
-                              </Typography>
-                            </Box>
-                          </TableCell>
-                          <TableCell>
-                            <Typography variant="body2" fontFamily="monospace" fontSize="0.8rem">
-                              {formatField(detail.anydesk_id)}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>
-                            <Typography variant="body2" fontFamily="monospace" fontSize="0.8rem">
-                              {formatField(detail.ultraviewer_id)}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>
-                            {getPlatformTypeChip(detail.platform_type)}
-                          </TableCell>
-                          <TableCell>
-                            {getSystemTypeChip(detail.system_type)}
-                          </TableCell>
-                          <TableCell />
-                          <TableCell>
-                            <IconButton
-                              size="small"
-                              onClick={(e) => handleActionMenuOpen(e, detail)}
-                            >
-                              <MoreVert />
-                            </IconButton>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                  </React.Fragment>
-                );
-              })
-            )}
-          </TableBody>
-        </Table>
-        <TablePagination
-          rowsPerPageOptions={[10, 25, 50, 100]}
-          component="div"
-          count={totalCount}
-          rowsPerPage={rowsPerPage}
-          page={page}
-          onPageChange={handleChangePage}
-          onRowsPerPageChange={handleChangeRowsPerPage}
-        />
-      </TableContainer>
-
-      {/* Action menu */}
-      <Menu
-        anchorEl={actionMenuAnchor}
-        open={Boolean(actionMenuAnchor)}
-        onClose={handleActionMenuClose}
-      >
-        <MenuItem onClick={() => handleView(actionMenuDetail!)}>
-          <ListItemIcon>
-            <Visibility fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => handleDownloadPDF(actionMenuDetail!)}>
-          <ListItemIcon>
-            <PictureAsPdf fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Download PDF</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => handleDuplicate(actionMenuDetail!)}>
-          <ListItemIcon>
-            <ContentCopy fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Duplicate</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => handleEdit(actionMenuDetail!)}>
-          <ListItemIcon>
-            <Edit fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Edit</ListItemText>
-        </MenuItem>
-        <Divider />
-        <MenuItem
-          onClick={() => handleDeletePrompt(actionMenuDetail!)}
-          sx={{ color: 'error.main' }}
-        >
-          <ListItemIcon>
-            <Delete fontSize="small" sx={{ color: 'error.main' }} />
-          </ListItemIcon>
-          <ListItemText>Delete</ListItemText>
-        </MenuItem>
-      </Menu>
-
-      {/* Detail dialog */}
-      {selectedDetail && (
-        <Dialog
-          open={detailOpen}
-          onClose={() => setDetailOpen(false)}
-          maxWidth="md"
-          fullWidth
-        >
-          <DialogTitle>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Computer />
-              <Box>
-                <Typography variant="h6">
-                  {selectedDetail.outlet_name || 'Tech Detail'}
-                </Typography>
-                <Typography variant="body2" color="text.secondary">
-                  {selectedDetail.company_name}
-                </Typography>
-              </Box>
-            </Box>
-          </DialogTitle>
-          <DialogContent dividers>
-            {/* Section 1: Client & Location */}
-            <DetailSection title="Client & Location">
-              <DetailRow label="Company" value={formatField(selectedDetail.company_name)} />
-              <DetailRow label="Outlet / Zone Name" value={formatField(selectedDetail.outlet_name)} />
-              {selectedDetail.zone_name && (
-                <DetailRow label="Zone" value={selectedDetail.zone_name} />
-              )}
-              <DetailRow label="Platform Type" value={getPlatformTypeChip(selectedDetail.platform_type)} />
-              <DetailRow label="SYB Account Type" value={
-                selectedDetail.syb_account_type === 'essential' ? 'Essential' :
-                selectedDetail.syb_account_type === 'unlimited' ? 'Unlimited' : '-'
-              } />
-            </DetailSection>
-
-            {/* Section 2: Remote Access */}
-            <DetailSection title="Remote Access">
-              <DetailRow label="AnyDesk ID" value={
-                <Typography variant="body2" fontFamily="monospace">
-                  {formatField(selectedDetail.anydesk_id)}
-                </Typography>
-              } />
-              <DetailRow label="TeamViewer ID" value={
-                <Typography variant="body2" fontFamily="monospace">
-                  {formatField(selectedDetail.teamviewer_id)}
-                </Typography>
-              } />
-              <DetailRow label="UltraViewer ID" value={
-                <Typography variant="body2" fontFamily="monospace">
-                  {formatField(selectedDetail.ultraviewer_id)}
-                </Typography>
-              } />
-              <DetailRow label="Other Remote ID" value={
-                <Typography variant="body2" fontFamily="monospace">
-                  {formatField(selectedDetail.other_remote_id)}
-                </Typography>
-              } />
-            </DetailSection>
-
-            {/* Section 3: System Config */}
-            <DetailSection title="System Configuration">
-              <DetailRow label="System Type" value={getSystemTypeChip(selectedDetail.system_type)} />
-              <DetailRow label="Soundcard Channel" value={formatField(selectedDetail.soundcard_channel)} />
-              <DetailRow label="BMS License" value={formatField(selectedDetail.bms_license)} />
-              <DetailRow label="Additional Hardware" value={formatField(selectedDetail.additional_hardware)} />
-            </DetailSection>
-
-            {/* Section 3b: Dates & Licensing */}
-            <DetailSection title="Dates and Licensing">
-              <DetailRow label="Install Date" value={selectedDetail.install_date
-                ? new Date(selectedDetail.install_date + 'T00:00:00').toLocaleDateString('en-GB')
-                : '-'} />
-              <DetailRow label="Commencement Date" value={selectedDetail.commencement_date
-                ? new Date(selectedDetail.commencement_date + 'T00:00:00').toLocaleDateString('en-GB')
-                : '-'} />
-              <DetailRow label="Activation Date (SYB)" value={selectedDetail.activation_date
-                ? new Date(selectedDetail.activation_date + 'T00:00:00').toLocaleDateString('en-GB')
-                : '-'} />
-              <DetailRow label="LIM Source" value={formatField(selectedDetail.lim_source)} />
-              <DetailRow label="Expiry Date" value={selectedDetail.expiry_date
-                ? new Date(selectedDetail.expiry_date + 'T00:00:00').toLocaleDateString('en-GB')
-                : '-'} />
-            </DetailSection>
-
-            {/* Section 4: PC Specs */}
-            <DetailSection title="PC Specifications">
-              <DetailRow label="PC Name" value={formatField(selectedDetail.pc_name)} />
-              <DetailRow label="Operating System" value={formatField(selectedDetail.operating_system)} />
-              <DetailRow label="OS Type" value={formatField(selectedDetail.os_type)} />
-              <DetailRow label="Make / Brand" value={formatField(selectedDetail.pc_make)} />
-              <DetailRow label="Model" value={formatField(selectedDetail.pc_model)} />
-              <DetailRow label="PC Type" value={formatField(selectedDetail.pc_type)} />
-              <DetailRow label="RAM" value={formatField(selectedDetail.ram)} />
-              <DetailRow label="CPU Type" value={formatField(selectedDetail.cpu_type)} />
-              <DetailRow label="CPU Speed" value={formatField(selectedDetail.cpu_speed)} />
-              <DetailRow label="CPU Cores" value={formatField(selectedDetail.cpu_cores)} />
-              <DetailRow label="HDD C:" value={formatField(selectedDetail.hdd_c)} />
-              <DetailRow label="HDD D:" value={formatField(selectedDetail.hdd_d)} />
-              <DetailRow label="Network Type" value={formatField(selectedDetail.network_type)} />
-            </DetailSection>
-
-            {/* Section 5: Audio Equipment */}
-            <DetailSection title="Audio Equipment">
-              <DetailRow label="Amplifiers" value={formatField(selectedDetail.amplifiers)} />
-              <DetailRow label="Distribution" value={formatField(selectedDetail.distribution)} />
-              <DetailRow label="Speakers" value={formatField(selectedDetail.speakers)} />
-              <DetailRow label="Other Equipment" value={formatField(selectedDetail.other_equipment)} />
-            </DetailSection>
-
-            {/* Section 6: Links & Notes */}
-            <DetailSection title="Links & Notes">
-              <DetailRow
-                label="Music Spec Link"
-                value={
-                  selectedDetail.music_spec_link ? (
-                    <Link
-                      href={selectedDetail.music_spec_link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}
-                    >
-                      Open link
-                      <OpenInNew sx={{ fontSize: 14 }} />
-                    </Link>
-                  ) : (
-                    '-'
-                  )
-                }
-              />
-              <DetailRow
-                label="SYB Schedules Link"
-                value={
-                  selectedDetail.syb_schedules_link ? (
-                    <Link
-                      href={selectedDetail.syb_schedules_link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}
-                    >
-                      Open link
-                      <OpenInNew sx={{ fontSize: 14 }} />
-                    </Link>
-                  ) : (
-                    '-'
-                  )
-                }
-              />
-              <DetailRow label="Comments" value={formatField(selectedDetail.comments)} />
-            </DetailSection>
-          </DialogContent>
-          <DialogActions>
-            <Button
-              startIcon={<PictureAsPdf />}
-              onClick={() => handleDownloadPDF(selectedDetail)}
-              sx={{ color: '#FFA500' }}
-            >
-              Download PDF
-            </Button>
-            <Button
-              startIcon={<Edit />}
-              onClick={() => {
-                setDetailOpen(false);
-                handleEdit(selectedDetail);
-              }}
-            >
-              Edit
-            </Button>
-            <Button
-              startIcon={<Delete />}
-              color="error"
-              onClick={() => {
-                setDetailOpen(false);
-                handleDeletePrompt(selectedDetail);
-              }}
-            >
-              Delete
-            </Button>
-            <Button variant="contained" onClick={() => setDetailOpen(false)}>
-              Close
-            </Button>
-          </DialogActions>
-        </Dialog>
-      )}
-
-      {/* Form dialog */}
-      <ClientTechDetailForm
-        open={formOpen}
-        onClose={() => setFormOpen(false)}
-        onSave={handleFormSave}
-        detail={selectedDetail}
-        companies={companies}
+      <PageHeader
+        title="Site tech details"
+        subtitle={clientCount === null
+          ? 'Remote access, players and audio equipment at each client site.'
+          : `${totalCount} ${totalCount === 1 ? 'site' : 'sites'} at ${clientCount} ${clientCount === 1 ? 'client' : 'clients'}. Remote access, players and audio equipment.`}
+        actions={<Button variant="contained" startIcon={<Add />} onClick={() => openForm(null)}>New Site</Button>}
       />
 
-      {/* Delete confirmation dialog */}
-      <Dialog
-        open={deleteDialogOpen}
-        onClose={() => setDeleteDialogOpen(false)}
-        maxWidth="xs"
-        fullWidth
-      >
-        <DialogTitle>Delete Tech Detail</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete the tech detail for{' '}
-            <strong>{deletingLabel}</strong>? This action cannot be undone.
-          </Typography>
+      {error && (
+        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')} action={<Button color="inherit" size="small" onClick={loadData}>Try again</Button>}>{error}</Alert>
+      )}
+
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <TextField
+            sx={{ flex: '1 1 240px', maxWidth: { md: 380 } }}
+            inputProps={{ 'aria-label': 'Search site tech details' }}
+            placeholder="Search by outlet, company or AnyDesk ID"
+            value={searchBox.value}
+            onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+          />
+          <CompanyFilter companies={companies} value={company} onChange={(id) => { list.set('company', id); list.set('page', 0); }} />
+        </Box>
+
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Site tech details">
+            <TableHead>
+              <TableRow>
+                <TableCell>Outlet</TableCell>
+                <TableCell>AnyDesk</TableCell>
+                <TableCell sx={hideBelowMd}>UltraViewer</TableCell>
+                <TableCell sx={hideBelowSm}>Product</TableCell>
+                <TableCell sx={hideBelowMd}>System</TableCell>
+                <TableCell align="right" sx={hideBelowSm}><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {loading && details.length === 0 ? (
+                Array.from({ length: 6 }).map((_, i) => (
+                  <TableRow key={i}><TableCell colSpan={6}><Skeleton width={`${80 - i * 6}%`} /></TableCell></TableRow>
+                ))
+              ) : details.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6}>
+                    <EmptyState
+                      icon={<ComputerOutlined />}
+                      title={filtersActive ? 'No sites match this search' : 'No tech details yet'}
+                      description={filtersActive ? 'Try a different search or another company.' : 'Add the remote access and equipment of a client site.'}
+                    />
+                  </TableCell>
+                </TableRow>
+              ) : details.map((detail) => (
+                <TableRow key={detail.id} hover sx={{ cursor: 'pointer' }} onClick={() => setViewing(detail)}>
+                  <TableCell>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{detail.outlet_name || 'No outlet name'}</Typography>
+                    <Typography variant="body2" color="text.secondary">{detail.company_name}</Typography>
+                  </TableCell>
+                  <TableCell sx={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{detail.anydesk_id || '—'}</TableCell>
+                  <TableCell sx={{ ...hideBelowMd, fontVariantNumeric: 'tabular-nums' }}>{detail.ultraviewer_id || '—'}</TableCell>
+                  <TableCell sx={hideBelowSm}><Product value={detail.platform_type} /></TableCell>
+                  <TableCell sx={hideBelowMd}>{SYSTEMS[detail.system_type] || '—'}</TableCell>
+                  <TableCell align="right" sx={hideBelowSm} onClick={(e) => e.stopPropagation()}>
+                    <IconButton size="small" aria-label={`More actions for ${detail.outlet_name}`} onClick={(e) => setMenu({ anchor: e.currentTarget, detail })}>
+                      <MoreVert fontSize="small" />
+                    </IconButton>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+        <TablePagination
+          component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={totalCount} rowsPerPage={size}
+          page={Math.min(page, Math.max(0, Math.ceil(totalCount / size) - 1))}
+          onPageChange={(_, next) => list.set('page', next)}
+          onRowsPerPageChange={(e) => { list.set('size', Number(e.target.value)); list.set('page', 0); }}
+        />
+      </Paper>
+
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={fromMenu(openForm)}>Edit</MenuItem>
+        <MenuItem onClick={fromMenu(downloadPdf)}>Download PDF</MenuItem>
+        <MenuItem onClick={fromMenu(duplicate)}>Duplicate</MenuItem>
+        <MenuItem onClick={fromMenu(setToDelete)} sx={{ color: 'error.main' }}>Delete</MenuItem>
+      </Menu>
+
+      <Dialog open={Boolean(viewing)} onClose={() => setViewing(null)} maxWidth="md" fullWidth aria-labelledby="site-title">
+        <DialogTitle component="div" sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography id="site-title" variant="h6" component="h2" sx={{ overflowWrap: 'anywhere' }}>{viewing?.outlet_name}</Typography>
+            <Typography variant="body2" color="text.secondary">{viewing?.company_name}</Typography>
+          </Box>
+          <IconButton aria-label="Close" onClick={() => setViewing(null)}><Close /></IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          {filled.length === 0 && <EmptyState compact title="Nothing recorded yet" description="Add the remote access ID and the equipment with Edit." />}
+          {filled.map((section, i) => (
+            <Box key={section.title} component="section" sx={{ mb: 2.5 }}>
+              {i > 0 && <Divider sx={{ mb: 2 }} />}
+              <Typography variant="subtitle2" component="h3" sx={{ mb: 1.5 }}>{section.title}</Typography>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 2 }}>
+                {section.fields.map(([label, value]) => (
+                  <Box key={label} sx={label === 'Comments' ? { gridColumn: '1 / -1', whiteSpace: 'pre-wrap' } : undefined}><DetailField label={label}>{value}</DetailField></Box>
+                ))}
+              </Box>
+            </Box>
+          ))}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDeleteDialogOpen(false)} disabled={deleteLoading}>
-            Cancel
-          </Button>
-          <Button
-            onClick={handleDelete}
-            color="error"
-            variant="contained"
-            disabled={deleteLoading}
-            startIcon={deleteLoading ? <CircularProgress size={16} /> : <Delete />}
-          >
-            Delete
-          </Button>
+          <Button color="error" sx={{ mr: 'auto' }} onClick={() => { setToDelete(viewing); setViewing(null); }}>Delete</Button>
+          <Button onClick={() => { if (viewing) downloadPdf(viewing); }}>Download PDF</Button>
+          <Button variant="contained" onClick={() => { openForm(viewing); setViewing(null); }}>Edit</Button>
         </DialogActions>
       </Dialog>
 
-      {/* Success snackbar */}
-      <Snackbar
-        open={!!success}
-        autoHideDuration={6000}
-        onClose={() => setSuccess('')}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      <ClientTechDetailForm open={formOpen} onClose={() => setFormOpen(false)} onSave={loadData} detail={editing} companies={companies} />
+
+      <ConfirmDialog
+        open={Boolean(toDelete)} title="Delete these tech details?" confirmLabel="Delete" destructive onClose={() => setToDelete(null)}
+        onConfirm={async () => {
+          if (!toDelete) return;
+          await ApiService.deleteClientTechDetail(toDelete.id);
+          setMessage('Tech details deleted');
+          await loadData();
+        }}
       >
-        <Alert onClose={() => setSuccess('')} severity="success">
-          {success}
-        </Alert>
-      </Snackbar>
+        “{toDelete?.outlet_name}” of {toDelete?.company_name} will be removed. This cannot be undone.
+      </ConfirmDialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={5000} onClose={() => setMessage('')} message={message} />
     </Box>
   );
 };

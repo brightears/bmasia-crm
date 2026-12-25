@@ -1,472 +1,118 @@
 import React, { useState } from 'react';
-import { DragDropContext, Droppable, Draggable, DropResult } from 'react-beautiful-dnd';
-import {
-  Box,
-  Paper,
-  Typography,
-  Chip,
-  IconButton,
-  Avatar,
-  Tooltip,
-  Menu,
-  MenuItem,
-  ListItemIcon,
-  ListItemText,
-  useTheme,
-  Card,
-  CardContent,
-  CardActions,
-  Button,
-} from '@mui/material';
-import {
-  MoreVert,
-  Edit,
-  Delete,
-  Visibility,
-  Person,
-  Schedule,
-  Flag,
-  Business,
-  Link as LinkIcon,
-  CheckCircle,
-  RadioButtonUnchecked,
-  PlayArrow,
-  Pause,
-} from '@mui/icons-material';
+import { DragDropContext, Draggable, Droppable, DropResult } from 'react-beautiful-dnd';
+import { Avatar, Box, Button, Chip, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Tooltip, Typography } from '@mui/material';
+import { DeleteOutline, EditOutlined, MoreVert } from '@mui/icons-material';
 import { Task } from '../types';
-import { format, isToday, isTomorrow, isPast, parseISO } from 'date-fns';
+import { initialsOf, statusTone } from '../theme';
+import { dueLabel } from '../utils/taskList';
 
 interface TaskKanbanBoardProps {
   tasks: Task[];
   onTaskClick: (task: Task) => void;
   onTaskEdit: (task: Task) => void;
-  onTaskDelete: (taskId: string) => void;
+  onTaskDelete: (task: Task) => void;
   onTaskStatusChange: (taskId: string, newStatus: Task['status']) => void;
-  loading?: boolean;
 }
 
-interface KanbanColumn {
-  id: Task['status'];
-  title: string;
-  color: string;
-  icon: React.ReactElement;
-  limit?: number;
-}
+// Cancelled tasks are in the list view; a column for them would only fill up.
+const COLUMNS: Task['status'][] = ['To Do', 'In Progress', 'On Hold', 'Done'];
+const FIRST_CARDS = 25;
 
-const columns: KanbanColumn[] = [
-  {
-    id: 'To Do',
-    title: 'To Do',
-    color: '#e3f2fd',
-    icon: <RadioButtonUnchecked />,
-  },
-  {
-    id: 'In Progress',
-    title: 'In Progress',
-    color: '#fff3e0',
-    icon: <PlayArrow />,
-  },
-  {
-    id: 'Done',
-    title: 'Done',
-    color: '#e8f5e8',
-    icon: <CheckCircle />,
-  },
-];
-
-const TaskCard: React.FC<{
-  task: Task;
-  index: number;
-  onTaskClick: (task: Task) => void;
-  onTaskEdit: (task: Task) => void;
-  onTaskDelete: (taskId: string) => void;
-}> = ({ task, index, onTaskClick, onTaskEdit, onTaskDelete }) => {
-  const theme = useTheme();
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-
-  const handleMenuClick = (event: React.MouseEvent<HTMLElement>) => {
-    event.stopPropagation();
-    setAnchorEl(event.currentTarget);
-  };
-
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-  };
-
-  const getPriorityColor = (priority: Task['priority']) => {
-    switch (priority) {
-      case 'Urgent': return theme.palette.error.main;
-      case 'High': return theme.palette.warning.main;
-      case 'Medium': return theme.palette.info.main;
-      case 'Low': return theme.palette.success.main;
-      default: return theme.palette.grey[400];
-    }
-  };
-
-  const formatDueDate = (dueDate?: string) => {
-    if (!dueDate) return null;
-
-    const date = parseISO(dueDate);
-    if (isToday(date)) return 'Today';
-    if (isTomorrow(date)) return 'Tomorrow';
-    if (isPast(date)) return `Overdue`;
-    return format(date, 'd MMM');
-  };
-
-  const getDueDateColor = (dueDate?: string) => {
-    if (!dueDate) return 'default';
-
-    const date = parseISO(dueDate);
-    if (isPast(date)) return 'error';
-    if (isToday(date)) return 'warning';
-    if (isTomorrow(date)) return 'info';
-    return 'default';
-  };
-
-  const getInitials = (name?: string) => {
-    if (!name) return '?';
-    return name.split(' ').map(n => n[0]).join('').toUpperCase();
-  };
-
+const TaskCard: React.FC<{ task: Task; index: number; onOpen: () => void; onMenu: (anchor: HTMLElement) => void }> = ({ task, index, onOpen, onMenu }) => {
+  const due = dueLabel(task);
   return (
     <Draggable draggableId={task.id} index={index}>
       {(provided, snapshot) => (
-        <Card
+        <Paper
           ref={provided.innerRef}
           {...provided.draggableProps}
           {...provided.dragHandleProps}
-          onClick={() => onTaskClick(task)}
-          sx={{
-            mb: 1,
-            cursor: 'pointer',
-            transform: snapshot.isDragging ? 'rotate(5deg)' : 'none',
-            boxShadow: snapshot.isDragging ? theme.shadows[8] : theme.shadows[1],
-            '&:hover': {
-              boxShadow: theme.shadows[4],
-            },
-            transition: 'all 0.2s ease-in-out',
-          }}
+          onClick={onOpen}
+          onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}
+          elevation={snapshot.isDragging ? 6 : 0}
+          variant={snapshot.isDragging ? 'elevation' : 'outlined'}
+          sx={{ p: 1.5, mb: 1, cursor: 'pointer', '&:hover': { borderColor: 'text.secondary' } }}
         >
-          <CardContent sx={{ pb: 1 }}>
-            {/* Header */}
-            <Box display="flex" justifyContent="space-between" alignItems="flex-start" mb={1}>
-              <Box display="flex" alignItems="center" gap={0.5}>
-                <Flag
-                  sx={{
-                    fontSize: 16,
-                    color: getPriorityColor(task.priority),
-                  }}
-                />
-                {task.task_type && (
-                  <Chip
-                    label={task.task_type}
-                    size="small"
-                    sx={{ fontSize: '0.7rem', height: 20 }}
-                  />
-                )}
-              </Box>
-              <IconButton
-                size="small"
-                onClick={handleMenuClick}
-                sx={{ p: 0.5 }}
-              >
-                <MoreVert fontSize="small" />
-              </IconButton>
-            </Box>
-
-            {/* Title */}
-            <Typography
-              variant="body2"
-              fontWeight="medium"
-              gutterBottom
-              sx={{
-                display: '-webkit-box',
-                WebkitLineClamp: 2,
-                WebkitBoxOrient: 'vertical',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
+          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
+            <Typography sx={{ flex: 1, minWidth: 0, fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{task.title}</Typography>
+            <IconButton
+              size="small" sx={{ mt: -0.5, mr: -0.75 }} aria-label={`More actions for ${task.title}`}
+              onClick={(e) => { e.stopPropagation(); onMenu(e.currentTarget); }}
             >
-              {task.title}
-            </Typography>
-
-            {/* Company */}
-            <Box display="flex" alignItems="center" gap={0.5} mb={1}>
-              <Business sx={{ fontSize: 14, color: theme.palette.text.secondary }} />
-              <Typography variant="caption" color="text.secondary">
-                {task.company_name}
-              </Typography>
-            </Box>
-
-            {/* Related entities */}
-            {(task.related_opportunity_name || task.related_contract_number || task.related_contact_name) && (
-              <Box display="flex" alignItems="center" gap={0.5} mb={1}>
-                <LinkIcon sx={{ fontSize: 14, color: theme.palette.text.secondary }} />
-                <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.7rem' }}>
-                  {task.related_opportunity_name || task.related_contract_number || task.related_contact_name}
-                </Typography>
-              </Box>
-            )}
-          </CardContent>
-
-          <CardActions sx={{ pt: 0, px: 2, pb: 2 }}>
-            <Box display="flex" justifyContent="space-between" alignItems="center" width="100%">
-              {/* Due date */}
-              {task.due_date && (
-                <Chip
-                  label={formatDueDate(task.due_date)}
-                  size="small"
-                  color={getDueDateColor(task.due_date) as any}
-                  icon={<Schedule sx={{ fontSize: 12 }} />}
-                  sx={{ fontSize: '0.7rem', height: 22 }}
-                />
+              <MoreVert fontSize="small" />
+            </IconButton>
+          </Box>
+          <Typography variant="body2" color="text.secondary" noWrap>{task.company_name}</Typography>
+          <Box sx={{ display: 'flex', alignItems: 'flex-end', gap: 1, mt: 1 }}>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, flex: 1, minWidth: 0 }}>
+              {due && <Chip size="small" label={due.tone === 'error' ? `Overdue · ${due.text}` : due.text} color={due.tone} />}
+              {(task.priority === 'High' || task.priority === 'Urgent') && (
+                <Chip size="small" variant="outlined" label={task.priority} color={statusTone(task.priority)} />
               )}
-
-              {/* Assignee */}
-              <Box ml="auto">
-                <Tooltip title={task.assigned_to_name || 'Unassigned'}>
-                  <Avatar
-                    sx={{
-                      width: 24,
-                      height: 24,
-                      fontSize: '0.7rem',
-                      bgcolor: task.assigned_to ? theme.palette.primary.main : theme.palette.grey[400],
-                    }}
-                  >
-                    {getInitials(task.assigned_to_name)}
-                  </Avatar>
-                </Tooltip>
-              </Box>
             </Box>
-          </CardActions>
-
-          {/* Action Menu */}
-          <Menu
-            anchorEl={anchorEl}
-            open={Boolean(anchorEl)}
-            onClose={handleMenuClose}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <MenuItem
-              onClick={(e) => {
-                e.stopPropagation();
-                onTaskClick(task);
-                handleMenuClose();
-              }}
-            >
-              <ListItemIcon>
-                <Visibility fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>View Details</ListItemText>
-            </MenuItem>
-            <MenuItem
-              onClick={(e) => {
-                e.stopPropagation();
-                onTaskEdit(task);
-                handleMenuClose();
-              }}
-            >
-              <ListItemIcon>
-                <Edit fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>Edit Task</ListItemText>
-            </MenuItem>
-            <MenuItem
-              onClick={(e) => {
-                e.stopPropagation();
-                onTaskDelete(task.id);
-                handleMenuClose();
-              }}
-              sx={{ color: theme.palette.error.main }}
-            >
-              <ListItemIcon sx={{ color: 'inherit' }}>
-                <Delete fontSize="small" />
-              </ListItemIcon>
-              <ListItemText>Delete Task</ListItemText>
-            </MenuItem>
-          </Menu>
-        </Card>
+            <Tooltip title={task.assigned_to_name || 'Unassigned'}>
+              <Avatar sx={{ width: 24, height: 24, fontSize: '0.6875rem' }}>{task.assigned_to_name ? initialsOf(task.assigned_to_name) : '?'}</Avatar>
+            </Tooltip>
+          </Box>
+        </Paper>
       )}
     </Draggable>
   );
 };
 
-const KanbanColumn: React.FC<{
-  column: KanbanColumn;
-  tasks: Task[];
-  onTaskClick: (task: Task) => void;
-  onTaskEdit: (task: Task) => void;
-  onTaskDelete: (taskId: string) => void;
-}> = ({ column, tasks, onTaskClick, onTaskEdit, onTaskDelete }) => {
-  const theme = useTheme();
-  const isOverLimit = column.limit && tasks.length > column.limit;
+const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({ tasks, onTaskClick, onTaskEdit, onTaskDelete, onTaskStatusChange }) => {
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; task: Task } | null>(null);
+  const [expanded, setExpanded] = useState<string[]>([]);
+
+  const handleDragEnd = ({ destination, draggableId }: DropResult) => {
+    const task = tasks.find((t) => t.id === draggableId);
+    const status = destination?.droppableId as Task['status'] | undefined;
+    if (task && status && task.status !== status) onTaskStatusChange(task.id, status);
+  };
+  const pick = (action: (task: Task) => void) => () => { if (menu) action(menu.task); setMenu(null); };
 
   return (
-    <Box sx={{ minWidth: 280, mx: 1 }}>
-      <Paper
-        sx={{
-          p: 1,
-          mb: 1,
-          bgcolor: column.color,
-          borderLeft: `4px solid ${theme.palette.primary.main}`,
-        }}
-      >
-        <Box display="flex" alignItems="center" justifyContent="space-between">
-          <Box display="flex" alignItems="center" gap={1}>
-            {column.icon}
-            <Typography variant="subtitle2" fontWeight="bold">
-              {column.title}
-            </Typography>
-            <Chip
-              label={tasks.length}
-              size="small"
-              color={isOverLimit ? 'error' : 'default'}
-              sx={{ height: 20, fontSize: '0.75rem', fontWeight: 'bold' }}
-            />
-          </Box>
-          {column.limit && (
-            <Typography variant="caption" color="text.secondary">
-              Limit: {column.limit}
-            </Typography>
-          )}
-        </Box>
-      </Paper>
-
-      <Droppable droppableId={column.id}>
-        {(provided, snapshot) => (
-          <Box
-            ref={provided.innerRef}
-            {...provided.droppableProps}
-            sx={{
-              minHeight: '60vh',
-              p: 1,
-              borderRadius: 1,
-              bgcolor: snapshot.isDraggingOver ? theme.palette.action.hover : 'transparent',
-              transition: 'background-color 0.2s ease',
-            }}
-          >
-            {tasks.map((task, index) => (
-              <TaskCard
-                key={task.id}
-                task={task}
-                index={index}
-                onTaskClick={onTaskClick}
-                onTaskEdit={onTaskEdit}
-                onTaskDelete={onTaskDelete}
-              />
-            ))}
-            {provided.placeholder}
-
-            {tasks.length === 0 && (
-              <Box
-                sx={{
-                  p: 3,
-                  textAlign: 'center',
-                  color: theme.palette.text.secondary,
-                  border: `2px dashed ${theme.palette.divider}`,
-                  borderRadius: 1,
-                }}
-              >
-                <Typography variant="body2">
-                  Drop tasks here
-                </Typography>
+    <DragDropContext onDragEnd={handleDragEnd}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(240px, 1fr))', gap: 1.5, p: 2, overflowX: 'auto' }}>
+        {COLUMNS.map((status) => {
+          const inColumn = tasks.filter((task) => task.status === status);
+          const shown = expanded.includes(status) ? inColumn : inColumn.slice(0, FIRST_CARDS);
+          return (
+            <Box key={status} component="section" aria-label={`${status}, ${inColumn.length} tasks`} sx={{ bgcolor: 'action.hover', borderRadius: 2, p: 1, minWidth: 0 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, pb: 1 }}>
+                <Typography variant="subtitle2" component="h2" sx={{ fontWeight: 600 }}>{status}</Typography>
+                <Chip size="small" label={inColumn.length} />
               </Box>
-            )}
-          </Box>
-        )}
-      </Droppable>
-    </Box>
-  );
-};
-
-const TaskKanbanBoard: React.FC<TaskKanbanBoardProps> = ({
-  tasks,
-  onTaskClick,
-  onTaskEdit,
-  onTaskDelete,
-  onTaskStatusChange,
-  loading,
-}) => {
-  const theme = useTheme();
-
-  const handleDragEnd = (result: DropResult) => {
-    if (!result.destination) return;
-
-    const { draggableId, destination } = result;
-    const newStatus = destination.droppableId as Task['status'];
-
-    // Find the task
-    const task = tasks.find(t => t.id === draggableId);
-    if (task && task.status !== newStatus) {
-      onTaskStatusChange(draggableId, newStatus);
-    }
-  };
-
-  const getTasksByStatus = (status: Task['status']) => {
-    return tasks.filter(task => task.status === status);
-  };
-
-  return (
-    <Box sx={{ position: 'relative' }}>
-      <DragDropContext onDragEnd={handleDragEnd}>
-        <Box
-          sx={{
-            display: 'flex',
-            overflowX: 'auto',
-            pb: 2,
-            minHeight: '70vh',
-            '&::-webkit-scrollbar': {
-              height: 8,
-            },
-            '&::-webkit-scrollbar-track': {
-              bgcolor: theme.palette.background.default,
-            },
-            '&::-webkit-scrollbar-thumb': {
-              bgcolor: theme.palette.divider,
-              borderRadius: 4,
-              '&:hover': {
-                bgcolor: theme.palette.text.secondary,
-              },
-            },
-          }}
-        >
-          {columns.map((column) => (
-            <KanbanColumn
-              key={column.id}
-              column={column}
-              tasks={getTasksByStatus(column.id)}
-              onTaskClick={onTaskClick}
-              onTaskEdit={onTaskEdit}
-              onTaskDelete={onTaskDelete}
-            />
-          ))}
-        </Box>
-      </DragDropContext>
-
-      {/* Quick stats */}
-      <Box
-        sx={{
-          position: 'absolute',
-          bottom: -50,
-          left: 0,
-          right: 0,
-          display: 'flex',
-          justifyContent: 'center',
-          gap: 2,
-          pt: 2,
-        }}
-      >
-        <Typography variant="caption" color="text.secondary">
-          Total: {tasks.length} tasks
-        </Typography>
-        <Typography variant="caption" color="text.secondary">
-          Overdue: {tasks.filter(t => t.is_overdue).length}
-        </Typography>
-        <Typography variant="caption" color="text.secondary">
-          Completed: {getTasksByStatus('Done').length}
-        </Typography>
+              <Droppable droppableId={status}>
+                {(provided, snapshot) => (
+                  <Box ref={provided.innerRef} {...provided.droppableProps} sx={{ minHeight: 160, borderRadius: 1, bgcolor: snapshot.isDraggingOver ? 'action.selected' : undefined }}>
+                    {shown.map((task, index) => (
+                      <TaskCard key={task.id} task={task} index={index} onOpen={() => onTaskClick(task)} onMenu={(anchor) => setMenu({ anchor, task })} />
+                    ))}
+                    {provided.placeholder}
+                    {inColumn.length === 0 && (
+                      <Typography variant="body2" color="text.secondary" sx={{ textAlign: 'center', py: 4 }}>No tasks here</Typography>
+                    )}
+                  </Box>
+                )}
+              </Droppable>
+              {shown.length < inColumn.length && (
+                <Button size="small" fullWidth onClick={() => setExpanded((all) => [...all, status])}>Show {inColumn.length - shown.length} more</Button>
+              )}
+            </Box>
+          );
+        })}
       </Box>
-    </Box>
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={pick(onTaskEdit)}><ListItemIcon><EditOutlined fontSize="small" /></ListItemIcon><ListItemText>Edit</ListItemText></MenuItem>
+        {COLUMNS.filter((status) => status !== menu?.task.status).map((status) => (
+          <MenuItem key={status} onClick={pick((task) => onTaskStatusChange(task.id, status))}><ListItemText inset>Move to {status}</ListItemText></MenuItem>
+        ))}
+        <MenuItem onClick={pick(onTaskDelete)} sx={{ color: 'error.main' }}>
+          <ListItemIcon sx={{ color: 'inherit' }}><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>Delete</ListItemText>
+        </MenuItem>
+      </Menu>
+    </DragDropContext>
   );
 };
 

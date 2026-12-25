@@ -18,6 +18,14 @@ export const formatDate = (value?: string | Date | null): string => {
   return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
 };
 
+/** A moment, in the reader's own time: "14 Nov 2026, 09:05". */
+export const formatDateTime = (value?: string | Date | null): string => {
+  const day = formatDate(value);
+  if (day === '—') return day;
+  const date = new Date(value as string | Date);
+  return `${day}, ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
 /** "THB 108,000" / "USD 4,450": currency code first, no decimals for whole amounts. */
 export const formatMoney = (amount?: number | string | null, currency: string = 'USD'): string => {
   if (amount === undefined || amount === null || amount === '') return '—';

@@ -80,7 +80,7 @@ const openForEditing = async () => {
   renderAt('/tasks/task-1');
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
   await screen.findByRole('button', { name: 'Update Task' });
-  await waitFor(() => expect(select('Company')).toHaveTextContent('First Test Resort'));
+  await waitFor(() => expect(select('Company')).toHaveValue('First Test Resort'));
 };
 const choose = async (label: string, option: string) => {
   fireEvent.mouseDown(select(label));

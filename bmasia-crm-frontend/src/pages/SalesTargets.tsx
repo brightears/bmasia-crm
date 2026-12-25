@@ -89,12 +89,14 @@ const SalesPerformance: React.FC = () => {
       const wonResponse: ApiResponse<Opportunity> = await ApiService.getOpportunities({
         ...baseParams,
         stage: 'Won',
+        page_size: 1000,
       });
 
       // Load Lost opportunities for win rate calculation
       const lostResponse: ApiResponse<Opportunity> = await ApiService.getOpportunities({
         ...baseParams,
         stage: 'Lost',
+        page_size: 1000,
       });
 
       setWonOpportunities(wonResponse.results);

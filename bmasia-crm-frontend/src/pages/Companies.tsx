@@ -48,6 +48,7 @@ import { initialsOf } from '../theme';
 import { useListState, optionValues } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { hideOnLaptop, hideOnPhone } from '../utils/tableColumns';
 
 const companyInitials = initialsOf;
 
@@ -116,6 +117,18 @@ const Companies: React.FC = () => {
   useEffect(() => {
     loadCompanies();
   }, [loadCompanies]);
+
+  // ?new=true opens the form for a new company (the old /companies/new address leads here).
+  const opensNew = list.searchParams.get('new') === 'true';
+  useEffect(() => {
+    if (!opensNew) return;
+    setEditingCompany(null);
+    setFormOpen(true);
+    const rest = new URLSearchParams(list.searchParams);
+    rest.delete('new');
+    navigate({ search: rest.toString() }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opensNew]);
 
   const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     searchBox.onChange(event.target.value);
@@ -197,6 +210,7 @@ const Companies: React.FC = () => {
   };
 
   const hideOnMobile = { display: { xs: 'none', md: 'table-cell' } };
+  const notOnLaptop = { ...hideOnMobile, ...hideOnLaptop };
   const wideOnly = { display: { xs: 'none', xl: 'table-cell' } };
 
   return (
@@ -270,12 +284,12 @@ const Companies: React.FC = () => {
                 <TableCell>Company</TableCell>
                 <TableCell sx={hideOnMobile}>Product</TableCell>
                 <TableCell sx={hideOnMobile}>Country</TableCell>
-                <TableCell sx={hideOnMobile}>Industry</TableCell>
+                <TableCell sx={notOnLaptop}>Industry</TableCell>
                 <TableCell sx={wideOnly}>Plan</TableCell>
-                <TableCell sx={hideOnMobile} align="right">Opportunities</TableCell>
+                <TableCell sx={notOnLaptop} align="right">Opportunities</TableCell>
                 <TableCell sx={hideOnMobile} align="right">Active contracts</TableCell>
                 <TableCell>Status</TableCell>
-                <TableCell align="right">
+                <TableCell align="right" sx={hideOnPhone}>
                   <Box component="span" sx={visuallyHidden}>Actions</Box>
                 </TableCell>
               </TableRow>
@@ -294,7 +308,7 @@ const Companies: React.FC = () => {
                       </Box>
                     </TableCell>
                     {Array.from({ length: 8 }).map((__, j) => (
-                      <TableCell key={j} sx={j === 3 ? wideOnly : j < 6 ? hideOnMobile : undefined}>
+                      <TableCell key={j} sx={j === 3 ? wideOnly : j === 2 || j === 4 ? notOnLaptop : j < 6 ? hideOnMobile : j === 7 ? hideOnPhone : undefined}>
                         <Skeleton width={j === 7 ? 60 : '70%'} />
                       </TableCell>
                     ))}
@@ -352,13 +366,13 @@ const Companies: React.FC = () => {
                       )}
                     </TableCell>
                     <TableCell sx={hideOnMobile}>{company.country || '—'}</TableCell>
-                    <TableCell sx={hideOnMobile}>{company.industry || '—'}</TableCell>
+                    <TableCell sx={notOnLaptop}>{company.industry || '—'}</TableCell>
                     <TableCell sx={wideOnly}>
                       <Typography variant="body2" color={company.subscription_summary ? 'text.primary' : 'text.secondary'} sx={{ maxWidth: 200 }}>
                         {company.subscription_summary || 'No active subscriptions'}
                       </Typography>
                     </TableCell>
-                    <TableCell sx={{ ...hideOnMobile, fontVariantNumeric: 'tabular-nums' }} align="right">
+                    <TableCell sx={{ ...notOnLaptop, fontVariantNumeric: 'tabular-nums' }} align="right">
                       {company.opportunities_count > 0 ? company.opportunities_count : <Box component="span" sx={{ color: 'text.disabled' }}>0</Box>}
                     </TableCell>
                     <TableCell sx={{ ...hideOnMobile, fontVariantNumeric: 'tabular-nums' }} align="right">
@@ -371,7 +385,7 @@ const Companies: React.FC = () => {
                         color={company.is_active ? 'success' : 'default'}
                       />
                     </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap', py: 0.5 }}>
+                    <TableCell align="right" sx={{ ...hideOnPhone, whiteSpace: 'nowrap', py: 0.5 }}>
                       <Box className="row-actions">
                         <Tooltip title="Open">
                           <IconButton

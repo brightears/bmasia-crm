@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -57,6 +57,7 @@ import { PageHeader, EmptyState } from '../components/ui';
 import EmailSendDialog from '../components/EmailSendDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { hideOnPhone, phoneOnly } from '../utils/tableColumns';
 
 // Statuses where the contract is locked (terminal states only — Active is editable for date/term changes)
 const LOCKED_STATUSES = ['Renewed', 'Expired', 'Cancelled'];
@@ -291,17 +292,24 @@ const Contracts: React.FC = () => {
     return colorMap[statusOption.color] || 'default';
   };
 
+  // The window opens only while the menu it was chosen from is still open: once that menu is closed, or another
+  // contract is chosen, the answer is dropped.
+  const lastSend = useRef(0);
+  useEffect(() => { lastSend.current += 1; }, [actionMenuAnchor]);
   const handleSendEmail = async (contract: Contract) => {
+    const thisSend = ++lastSend.current;
     try {
       // Fetch full contract details with company contacts
       const fullContract = await ApiService.getContract(contract.id);
       const company = await ApiService.getCompany(fullContract.company);
+      if (thisSend !== lastSend.current) return;
 
       setEmailContract(fullContract);
       setEmailContacts(company.contacts || []);
       setEmailDialogOpen(true);
       setActionMenuAnchor(null);
     } catch (err) {
+      if (thisSend !== lastSend.current) return;
       setError('Failed to load contract details');
       logApiError('Error loading contract details:', err);
     }
@@ -310,11 +318,11 @@ const Contracts: React.FC = () => {
   const handleEmailSend = async (data: EmailSendData) => {
     if (!emailContract) return;
 
-    await ApiService.sendContractEmail(emailContract.id, data);
+    return ApiService.sendContractEmail(emailContract.id, data);
   };
 
-  const handleEmailSuccess = () => {
-    setSuccess('Contract email sent successfully');
+  const handleEmailSuccess = (result: string) => {
+    setSuccess(result);
     loadContracts();
     // Auto-dismiss success message after 4 seconds
     setTimeout(() => setSuccess(''), 4000);
@@ -480,9 +488,9 @@ const Contracts: React.FC = () => {
           <TableHead>
             <TableRow>
               <TableCell>Contract</TableCell>
-              <TableCell>Company</TableCell>
+              <TableCell sx={hideOnPhone}>Company</TableCell>
               <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Term</TableCell>
-              <TableCell align="right">Value</TableCell>
+              <TableCell align="right" sx={hideOnPhone}>Value</TableCell>
               <TableCell>Status</TableCell>
               <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Renewal</TableCell>
               <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
@@ -522,8 +530,12 @@ const Contracts: React.FC = () => {
                     <Typography variant="body2" color="text.secondary">
                       {contract.contract_type}
                     </Typography>
+                    <Typography variant="body2" component="div" sx={phoneOnly}>
+                      {contract.company_name}
+                      <Box component="span" sx={{ display: 'block', color: 'text.secondary' }}>{formatCurrency(contract.value, contract.currency)}</Box>
+                    </Typography>
                   </TableCell>
-                  <TableCell sx={{ maxWidth: 260 }}>
+                  <TableCell sx={{ ...hideOnPhone, maxWidth: 260 }}>
                     <Typography variant="body2" sx={{ fontWeight: 500 }} noWrap>
                       {contract.company_name}
                     </Typography>
@@ -548,7 +560,7 @@ const Contracts: React.FC = () => {
                       )}
                     </Typography>
                   </TableCell>
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                  <TableCell align="right" sx={{ ...hideOnPhone, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                     {formatCurrency(contract.value, contract.currency)}
                   </TableCell>
                   <TableCell>

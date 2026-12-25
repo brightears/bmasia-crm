@@ -199,6 +199,8 @@ export interface Contact {
   receives_quote_emails?: boolean;
   receives_contract_emails?: boolean;
   receives_invoice_emails?: boolean;
+  /** Read-only here: kinds of email this contact is meant for, such as 'invoice'. */
+  notification_types?: string[];
 
   // These fields are not in the backend yet but used in frontend for convenience
   first_name?: string; // Computed from name
@@ -242,7 +244,7 @@ export interface Task {
   id: string;
   company: string;
   company_name: string;
-  assigned_to?: string;
+  assigned_to?: string | null;
   assigned_to_name?: string;
   created_by: string;
   created_by_name: string;
@@ -251,9 +253,10 @@ export interface Task {
   priority: 'Low' | 'Medium' | 'High' | 'Urgent';
   status: 'To Do' | 'In Progress' | 'Done' | 'Cancelled' | 'On Hold';
   task_type?: 'Call' | 'Email' | 'Follow-up' | 'Meeting' | 'Other';
-  due_date?: string;
+  due_date?: string | null;
   completed_at?: string;
-  is_overdue: boolean;
+  /** null when the task has no due date */
+  is_overdue: boolean | null;
   related_opportunity?: string | null;
   related_opportunity_name?: string;
   related_contract?: string | null;
@@ -698,6 +701,7 @@ export interface Quote {
   total_value: number;
   currency: string;
   billing_entity?: string;
+  billing_frequency?: string;
   terms_conditions?: string;
   payment_schedule?: string;
   notes?: string;
@@ -890,7 +894,7 @@ export interface TargetPrediction {
 export interface EmailCampaign {
   id: string;
   name: string;
-  campaign_type: 'renewal' | 'payment' | 'quarterly' | 'newsletter' | 'promotion' | 'onboarding' | 'engagement';
+  campaign_type: string; // see utils/campaigns.ts
   campaign_type_display: string;
   subject: string;
   template: string | null;
@@ -990,7 +994,8 @@ export interface EmailSequence {
   name: string;
   description: string;
   status: 'active' | 'paused' | 'archived';
-  sequence_type: 'manual' | 'auto_renewal' | 'auto_payment' | 'auto_quarterly';
+  /** 'manual', or one of the server's auto_ types (see utils/emailAutomations). */
+  sequence_type: string;
   trigger_days_before?: number;
   is_system_default: boolean;
   steps: SequenceStep[];
@@ -1246,16 +1251,15 @@ export interface KBArticle {
   tags: KBTag[];
   status: 'draft' | 'published' | 'archived';
   visibility: 'public' | 'internal';
-  author: {
-    id: string;
-    username: string;
-    full_name: string;
-  };
+  /** The author's id; the name is in author_detail (missing in lists). */
+  author: string | null;
+  author_detail?: { id: string; username: string; full_name: string } | null;
   featured: boolean;
   view_count: number;
   helpful_count: number;
   not_helpful_count: number;
-  helpfulness_ratio: number;
+  /** Already a percentage (0 to 100); null before the first vote. */
+  helpfulness_ratio: number | null;
   published_at: string;
   created_at: string;
   updated_at: string;
@@ -1349,10 +1353,10 @@ export interface Zone {
   company_name?: string;
   name: string;
   platform: 'soundtrack' | 'beatbreeze';
-  status: 'online' | 'offline' | 'no_device' | 'expired' | 'pending';
+  status: 'online' | 'offline' | 'no_device' | 'expired' | 'pending' | 'cancelled';
   status_display?: string;
   soundtrack_zone_id?: string;
-  device?: string; // UUID
+  device?: string | null; // UUID
   device_name?: string;
   notes?: string;
   current_contract?: {

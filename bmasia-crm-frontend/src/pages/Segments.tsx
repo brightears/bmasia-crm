@@ -1,392 +1,134 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Chip,
-  IconButton,
-  Menu,
-  MenuItem,
-  Alert,
-  CircularProgress,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogContentText,
-  DialogActions,
-  Tooltip,
+  Alert, Box, Button, Chip, IconButton, Menu, MenuItem, Paper, Skeleton, Snackbar, Table, TableBody, TableCell, TableContainer, TableHead,
+  TableRow, Typography,
 } from '@mui/material';
-import {
-  Add,
-  MoreVert,
-  Refresh,
-  Edit,
-  Delete,
-  Group,
-  FileCopy,
-  PlaylistAdd,
-  AutoFixHigh,
-  FiberManualRecord,
-} from '@mui/icons-material';
-import { useNavigate } from 'react-router-dom';
+import { Add, GroupOutlined, MoreVert } from '@mui/icons-material';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { CustomerSegment } from '../types';
 import ApiService from '../services/api';
 import EnrollSegmentDialog from '../components/EnrollSegmentDialog';
-import { formatDate as formatDisplayDate, formatMoney } from '../theme';
-import { logApiError } from '../utils/logApiError';
+import { ConfirmDialog, EmptyState, PageHeader } from '../components/ui';
+import { formatDate, humanize, visuallyHidden } from '../theme';
+import { automationTone } from '../utils/emailAutomations';
+import { loadAll } from '../utils/loadAll';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
 
 const Segments: React.FC = () => {
   const navigate = useNavigate();
   const [segments, setSegments] = useState<CustomerSegment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [selectedSegment, setSelectedSegment] = useState<CustomerSegment | null>(null);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [segmentToDelete, setSegmentToDelete] = useState<CustomerSegment | null>(null);
-  const [deleteLoading, setDeleteLoading] = useState(false);
-  const [enrollDialogOpen, setEnrollDialogOpen] = useState(false);
-  const [enrollSegment, setEnrollSegment] = useState<CustomerSegment | null>(null);
+  const [message, setMessage] = useState('');
+  const [failure, setFailure] = useState('');
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; segment: CustomerSegment } | null>(null);
+  const [deleting, setDeleting] = useState<{ open: boolean; segment?: CustomerSegment }>({ open: false });
+  const [adding, setAdding] = useState<CustomerSegment | null>(null);
 
-  const loadSegments = useCallback(async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-      const response = await ApiService.getSegments();
-      setSegments(response.results || []);
-    } catch (err: any) {
+      setSegments(await loadAll<CustomerSegment>((params) => ApiService.getSegments(params)));
+    } catch (err) {
       logApiError('Failed to load segments:', err);
-      setError(`Failed to load segments: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-      setSegments([]);
+      setError('The segments could not be loaded.');
     } finally {
       setLoading(false);
     }
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  useEffect(() => {
-    loadSegments();
-  }, [loadSegments]);
-
-  const handleMenuOpen = (event: React.MouseEvent<HTMLElement>, segment: CustomerSegment) => {
-    setAnchorEl(event.currentTarget);
-    setSelectedSegment(segment);
-  };
-
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-    setSelectedSegment(null);
-  };
-
-  const handleEdit = () => {
-    if (selectedSegment) {
-      navigate(`/segments/${selectedSegment.id}/edit`);
-    }
-    handleMenuClose();
-  };
-
-  const handleRecalculate = async () => {
-    if (!selectedSegment) return;
-
+  const act = async (action: () => Promise<unknown>, done: string, failed: string) => {
+    setMenu(null);
     try {
-      await ApiService.recalculateSegment(selectedSegment.id);
-      await loadSegments(); // Refresh the list
-      handleMenuClose();
-    } catch (err: any) {
-      logApiError('Failed to recalculate segment:', err);
-      setError(`Failed to recalculate segment: ${err.response?.data?.detail || err.message}`);
-      handleMenuClose();
+      await action();
+      setMessage(done);
+      load();
+    } catch (err) {
+      logApiError(failed, err);
+      setFailure(apiErrorMessage(err, failed));
     }
   };
 
-  const handleEnrollInSequence = () => {
-    if (selectedSegment) {
-      setEnrollSegment(selectedSegment);
-      setEnrollDialogOpen(true);
-    }
-    handleMenuClose();
+  const duplicate = (segment: CustomerSegment) => {
+    // The server refuses a name that is taken, so a second copy gets a number.
+    const taken = new Set(segments.map((s) => s.name));
+    let name = `${segment.name} (Copy)`;
+    for (let n = 2; taken.has(name); n += 1) name = `${segment.name} (Copy ${n})`;
+    act(() => ApiService.duplicateSegment(segment.id, { name }), 'Copy made', 'The segment could not be copied.');
   };
-
-  const handleDuplicate = async () => {
-    if (!selectedSegment) return;
-
-    try {
-      const newName = `${selectedSegment.name} (Copy)`;
-      await ApiService.duplicateSegment(selectedSegment.id, { name: newName });
-      await loadSegments(); // Refresh the list
-      handleMenuClose();
-    } catch (err: any) {
-      logApiError('Failed to duplicate segment:', err);
-      setError(`Failed to duplicate segment: ${err.response?.data?.detail || err.message}`);
-      handleMenuClose();
-    }
-  };
-
-  const handleDeleteClick = () => {
-    if (selectedSegment) {
-      setSegmentToDelete(selectedSegment);
-      setDeleteDialogOpen(true);
-    }
-    handleMenuClose();
-  };
-
-  const handleDeleteConfirm = async () => {
-    if (!segmentToDelete) return;
-
-    try {
-      setDeleteLoading(true);
-      await ApiService.deleteSegment(segmentToDelete.id);
-      await loadSegments();
-      setDeleteDialogOpen(false);
-      setSegmentToDelete(null);
-    } catch (err: any) {
-      logApiError('Failed to delete segment:', err);
-      setError(`Failed to delete segment: ${err.response?.data?.detail || err.message}`);
-    } finally {
-      setDeleteLoading(false);
-    }
-  };
-
-  const handleDeleteCancel = () => {
-    setDeleteDialogOpen(false);
-    setSegmentToDelete(null);
-  };
-
-  const handleEnrollSuccess = () => {
-    setEnrollDialogOpen(false);
-    setEnrollSegment(null);
-    loadSegments();
-  };
-
-  const getStatusColor = (status: string): 'success' | 'warning' | 'default' => {
-    switch (status) {
-      case 'active':
-        return 'success';
-      case 'paused':
-        return 'warning';
-      case 'archived':
-        return 'default';
-      default:
-        return 'default';
-    }
-  };
-
-  const getTypeIcon = (type: string) => {
-    return type === 'dynamic' ? <AutoFixHigh fontSize="small" /> : <FiberManualRecord fontSize="small" />;
-  };
-
-  const formatDate = (dateString: string | null) => {
-    if (!dateString) return 'Never';
-    const date = new Date(dateString);
-    return formatDisplayDate(date);
-  };
-
-  if (loading) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress sx={{ color: '#FFA500' }} />
-      </Box>
-    );
-  }
 
   return (
     <Box>
-      {/* Header */}
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
-        <Box>
-          <Typography variant="h4" component="h1" gutterBottom>
-            Customer Segments
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Create and manage customer segments for targeted campaigns
-          </Typography>
-        </Box>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={() => navigate('/segments/new')}
-          sx={{
-            bgcolor: '#FFA500',
-            '&:hover': { bgcolor: '#FF8C00' },
-          }}
-        >
-          New Segment
-        </Button>
-      </Box>
-
-      {/* Error Alert */}
-      {error && (
-        <Alert severity="error" onClose={() => setError('')} sx={{ mb: 3 }}>
-          {error}
-        </Alert>
-      )}
-
-      {/* Table */}
-      <TableContainer component={Paper}>
-        <Table>
-          <TableHead>
-            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
-              <TableCell width="50px">Type</TableCell>
-              <TableCell>Segment</TableCell>
-              <TableCell width="120px">Status</TableCell>
-              <TableCell width="100px" align="center">Members</TableCell>
-              <TableCell width="130px">Last Used</TableCell>
-              <TableCell width="100px" align="center">Times Used</TableCell>
-              <TableCell width="80px" align="center">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {segments.length === 0 ? (
+      <PageHeader
+        title="Segments" subtitle="Groups of contacts for email automations."
+        actions={<Button variant="contained" startIcon={<Add />} component={RouterLink} to="/segments/new">New Segment</Button>}
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
+      <Paper sx={{ overflow: 'hidden' }}>
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Segments">
+            <TableHead>
               <TableRow>
-                <TableCell colSpan={7} align="center" sx={{ py: 8 }}>
-                  <Group sx={{ fontSize: 60, color: 'text.secondary', mb: 2 }} />
-                  <Typography variant="h6" color="text.secondary" gutterBottom>
-                    No segments yet
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-                    Create your first segment to organize and target your customers
-                  </Typography>
-                  <Button
-                    variant="contained"
-                    startIcon={<Add />}
-                    onClick={() => navigate('/segments/new')}
-                    sx={{
-                      bgcolor: '#FFA500',
-                      '&:hover': { bgcolor: '#FF8C00' },
-                    }}
-                  >
-                    Create Segment
-                  </Button>
-                </TableCell>
+                <TableCell>Segment</TableCell>
+                <TableCell sx={hideBelowSm}>Members are</TableCell>
+                <TableCell sx={hideBelowSm}>Status</TableCell>
+                <TableCell align="right">Members</TableCell>
+                <TableCell sx={hideBelowMd}>Last used</TableCell>
+                <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
               </TableRow>
-            ) : (
-              segments.map((segment) => (
-                <TableRow key={segment.id} hover>
+            </TableHead>
+            <TableBody>
+              {loading && segments.length === 0 ? [0, 1, 2, 3].map((i) => (
+                <TableRow key={i}><TableCell colSpan={6}><Skeleton width={`${80 - i * 8}%`} /></TableCell></TableRow>
+              )) : segments.length === 0 ? (
+                <TableRow><TableCell colSpan={6}>
+                  <EmptyState icon={<GroupOutlined />} title="No segments yet" description="Make one with New Segment, for example all hotels in Thailand." />
+                </TableCell></TableRow>
+              ) : segments.map((segment) => (
+                <TableRow key={segment.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/segments/${segment.id}/edit`)}>
                   <TableCell>
-                    <Tooltip title={segment.segment_type === 'dynamic' ? 'Dynamic - Auto-updates' : 'Static - Fixed members'}>
-                      <Box display="flex" alignItems="center" color={segment.segment_type === 'dynamic' ? '#FFA500' : 'text.secondary'}>
-                        {getTypeIcon(segment.segment_type)}
-                      </Box>
-                    </Tooltip>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{segment.name}</Typography>
+                    {segment.description && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{segment.description}</Typography>}
                   </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" fontWeight={500}>
-                      {segment.name}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      {segment.description}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={segment.status.charAt(0).toUpperCase() + segment.status.slice(1)}
-                      color={getStatusColor(segment.status)}
-                      size="small"
-                    />
-                  </TableCell>
-                  <TableCell align="center">
-                    <Typography variant="body2" fontWeight={500}>
-                      {segment.member_count.toLocaleString()}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" color="text.secondary">
-                      {formatDate(segment.last_used_at)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="center">
-                    <Typography variant="body2" color="text.secondary">
-                      {segment.times_used}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="center">
-                    <IconButton
-                      size="small"
-                      onClick={(e) => handleMenuOpen(e, segment)}
-                    >
-                      <MoreVert />
-                    </IconButton>
+                  <TableCell sx={hideBelowSm}>{segment.segment_type === 'dynamic' ? 'Found by rules' : 'A fixed list'}</TableCell>
+                  <TableCell sx={hideBelowSm}><Chip size="small" label={humanize(segment.status)} color={automationTone(segment.status)} /></TableCell>
+                  <TableCell align="right">{segment.member_count.toLocaleString('en-US')}</TableCell>
+                  <TableCell sx={{ ...hideBelowMd, whiteSpace: 'nowrap' }}>{formatDate(segment.last_used_at) || '—'}</TableCell>
+                  <TableCell align="right" onClick={(e) => e.stopPropagation()}>
+                    <IconButton size="small" aria-label={`Actions for ${segment.name}`} onClick={(e) => setMenu({ anchor: e.currentTarget, segment })}><MoreVert fontSize="small" /></IconButton>
                   </TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-      </TableContainer>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      </Paper>
 
-      {/* Action Menu */}
-      <Menu
-        anchorEl={anchorEl}
-        open={Boolean(anchorEl)}
-        onClose={handleMenuClose}
-      >
-        {/* "View Members" removed: it linked to /segments/:id/members, a page that has never existed. */}
-        <MenuItem onClick={handleEdit}>
-          <Edit fontSize="small" sx={{ mr: 1 }} />
-          Edit
-        </MenuItem>
-        {selectedSegment?.segment_type === 'dynamic' && (
-          <MenuItem onClick={handleRecalculate}>
-            <Refresh fontSize="small" sx={{ mr: 1 }} />
-            Recalculate
-          </MenuItem>
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={() => navigate(`/segments/${menu!.segment.id}/edit`)}>Edit</MenuItem>
+        {menu?.segment.segment_type === 'dynamic' && (
+          <MenuItem onClick={() => act(() => ApiService.recalculateSegment(menu.segment.id), 'Members counted again', 'The members could not be counted.')}>Count members again</MenuItem>
         )}
-        <MenuItem onClick={handleEnrollInSequence}>
-          <PlaylistAdd fontSize="small" sx={{ mr: 1 }} />
-          Enroll in Sequence
-        </MenuItem>
-        <MenuItem onClick={handleDuplicate}>
-          <FileCopy fontSize="small" sx={{ mr: 1 }} />
-          Duplicate
-        </MenuItem>
-        <MenuItem onClick={handleDeleteClick} sx={{ color: 'error.main' }}>
-          <Delete fontSize="small" sx={{ mr: 1 }} />
-          Delete
-        </MenuItem>
+        <MenuItem onClick={() => { setAdding(menu!.segment); setMenu(null); }}>Add to automation</MenuItem>
+        <MenuItem onClick={() => duplicate(menu!.segment)}>Duplicate</MenuItem>
+        <MenuItem sx={{ color: 'error.main' }} onClick={() => { setDeleting({ open: true, segment: menu!.segment }); setMenu(null); }}>Delete</MenuItem>
       </Menu>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onClose={handleDeleteCancel}>
-        <DialogTitle>Delete Segment</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            Are you sure you want to delete "{segmentToDelete?.name}"? This action cannot be undone.
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleDeleteCancel} disabled={deleteLoading}>
-            Cancel
-          </Button>
-          <Button
-            onClick={handleDeleteConfirm}
-            color="error"
-            variant="contained"
-            disabled={deleteLoading}
-            startIcon={deleteLoading ? <CircularProgress size={16} /> : <Delete />}
-          >
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Enroll in Sequence Dialog */}
-      {enrollSegment && (
-        <EnrollSegmentDialog
-          open={enrollDialogOpen}
-          onClose={() => {
-            setEnrollDialogOpen(false);
-            setEnrollSegment(null);
-          }}
-          segment={enrollSegment}
-          onSuccess={handleEnrollSuccess}
-        />
-      )}
+      <ConfirmDialog
+        open={deleting.open} destructive title={`Delete ${deleting.segment?.name || ''}?`} confirmLabel="Delete" onClose={() => setDeleting((prev) => ({ ...prev, open: false }))}
+        onConfirm={async () => { await ApiService.deleteSegment(deleting.segment!.id); setMessage('Segment deleted'); load(); }}
+      >
+        The contacts stay in the CRM. This cannot be undone.
+      </ConfirmDialog>
+      {adding && <EnrollSegmentDialog open segment={adding} onClose={() => { setAdding(null); load(); }} />}
+      <Snackbar open={Boolean(message)} autoHideDuration={4000} onClose={() => setMessage('')} message={message} />
+      <Snackbar open={Boolean(failure)} onClose={(_, reason) => { if (reason !== 'clickaway') setFailure(''); }}>
+        <Alert severity="error" variant="filled" onClose={() => setFailure('')}>{failure}</Alert>
+      </Snackbar>
     </Box>
   );
 };

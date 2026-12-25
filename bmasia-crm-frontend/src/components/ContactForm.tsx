@@ -136,7 +136,8 @@ const ContactForm: React.FC<ContactFormProps> = ({
         first_name: '',
         last_name: '',
         title: '',
-        company: '',
+        // Opened from a company's page there is only that company to choose
+        company: companies.length === 1 ? companies[0].id : '',
         email: '',
         phone: '',
         mobile: '',
@@ -168,10 +169,6 @@ const ContactForm: React.FC<ContactFormProps> = ({
 
     if (!formData.first_name.trim()) {
       newErrors.first_name = 'First name is required';
-    }
-
-    if (!formData.last_name.trim()) {
-      newErrors.last_name = 'Last name is required';
     }
 
     if (!formData.company) {
@@ -362,7 +359,6 @@ const ContactForm: React.FC<ContactFormProps> = ({
               onChange={(e) => handleFieldChange('last_name', e.target.value)}
               error={!!errors.last_name}
               helperText={errors.last_name}
-              required
             />
           </Grid>
 

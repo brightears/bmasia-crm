@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Dialog,
@@ -59,9 +59,9 @@ import {
   Receipt,
   Visibility,
 } from '@mui/icons-material';
+import SendDocumentDialog from './SendDocumentDialog';
 import { Quote, QuoteActivity, EmailLogEntry } from '../types';
 import ApiService from '../services/api';
-import RecipientFallback, { noRecipientMessage } from './RecipientFallback';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
 
 interface QuoteDetailProps {
@@ -84,10 +84,28 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [sendFallback, setSendFallback] = useState<string | null>(null);
-  const [quoteDetail, setQuoteDetail] = useState<Quote | null>(null);
+  /** The open send window, a new object each time, so that a send that finishes late closes only its own window. */
+  const [sendWindow, setSendWindow] = useState<object | null>(null);
+  const [loadedQuote, setLoadedQuote] = useState<Quote | null>(null);
   const [activities, setActivities] = useState<QuoteActivity[]>([]);
   const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
+
+  // This window stays in place while one quote after the other is shown in it: the quote before is never shown,
+  // or offered for sending, in place of the one that is open.
+  const quoteId = quote?.id;
+  const quoteDetail = loadedQuote && loadedQuote.id === quoteId ? loadedQuote : null;
+  const shownQuote = useRef(quoteId);
+  shownQuote.current = quoteId;
+  // Only the newest request counts, also between two looks at the same quote.
+  const lastRequest = useRef(0);
+
+  useEffect(() => {
+    setSendWindow(null);
+    if (open) setLoadedQuote(null);
+    setEmailLogs([]);
+    setSuccess('');
+    setError('');
+  }, [open, quoteId]);
 
   useEffect(() => {
     if (open && quote) {
@@ -97,51 +115,33 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
 
   const loadQuoteDetail = async () => {
     if (!quote) return;
+    if (shownQuote.current !== quote.id) return; // an action on the quote before has finished
+    const request = ++lastRequest.current;
+    const isShown = () => request === lastRequest.current && shownQuote.current === quote.id;
 
     try {
       setLoading(true);
       const detail = await ApiService.getQuote(quote.id);
-      setQuoteDetail(detail);
+      if (!isShown()) return;
+      setLoadedQuote(detail);
       setActivities(detail.activities || []);
       try {
         const logs = await ApiService.getEmailLogs({ quote: detail.id });
-        setEmailLogs(logs);
+        if (isShown()) setEmailLogs(logs);
       } catch {
         // Non-critical — email logs may not exist yet
       }
     } catch (err) {
+      if (!isShown()) return;
+      // What was loaded before may belong to another company by now: it is not offered for sending.
+      setLoadedQuote(null);
       setError('Failed to load quote details');
     } finally {
-      setLoading(false);
+      if (isShown()) setLoading(false);
     }
   };
 
-  const handleSendQuote = async () => {
-    if (!quoteDetail) return;
-
-    try {
-      setLoading(true);
-      const response = await ApiService.sendQuote(quoteDetail.id);
-      const details = response?.email_details;
-      if (details && details.length > 0) {
-        const recipientList = details.map((d: any) => d.to_email).join(', ');
-        setSuccess(`Quote sent to ${recipientList}`);
-      } else {
-        setSuccess('Quote sent successfully');
-      }
-      onQuoteUpdate();
-      loadQuoteDetail();
-    } catch (err) {
-      const noRecipient = noRecipientMessage(err);
-      if (noRecipient) {
-        setSendFallback(noRecipient);
-      } else {
-        setError('Failed to send quote');
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
+  const closeSendWindow = () => setSendWindow((open) => (open === sendWindow ? null : open));
 
   const handleAcceptQuote = async () => {
     if (!quoteDetail) return;
@@ -265,14 +265,20 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     }
   };
 
-  if (!quoteDetail && !loading) {
+  if (!quoteDetail && !loading && !error) {
     return null;
   }
+
+  // Without a quote the message is all there is to see: closing it closes the window.
+  const closeError = () => {
+    setError('');
+    if (!quoteDetail && variant === 'dialog') onClose();
+  };
 
   const content = (
     <>
         {error && (
-          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
+          <Alert severity="error" sx={{ mb: 2 }} onClose={closeError}>
             {error}
           </Alert>
         )}
@@ -662,7 +668,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
               <Button
                 variant="outlined"
                 startIcon={<Send />}
-                onClick={handleSendQuote}
+                onClick={() => setSendWindow({})}
                 sx={{ mr: 1 }}
                 disabled={loading}
               >
@@ -757,18 +763,19 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
           Close
         </Button>
       </DialogActions>
-      {quoteDetail && sendFallback && (
-        <RecipientFallback
-          open
-          message={sendFallback}
-          documentType="quote"
-          documentId={quoteDetail.id}
-          documentNumber={quoteDetail.quote_number}
-          companyId={quoteDetail.company}
-          companyName={quoteDetail.company_name}
-          onClose={() => setSendFallback(null)}
-          onSendEmail={(data) => ApiService.sendQuoteEmail(quoteDetail.id, data)}
-          onSent={() => { setSendFallback(null); setSuccess('Quote sent'); onQuoteUpdate(); loadQuoteDetail(); }}
+
+      {sendWindow && quoteDetail && (
+        <SendDocumentDialog
+          type="quote"
+          document={quoteDetail}
+          onClose={closeSendWindow}
+          onSent={(result) => {
+            closeSendWindow();
+            onQuoteUpdate();
+            if (shownQuote.current !== quoteDetail.id) return;
+            setSuccess(result);
+            loadQuoteDetail();
+          }}
         />
       )}
     </Dialog>

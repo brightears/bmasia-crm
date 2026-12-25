@@ -66,15 +66,6 @@ const ACTION_TYPE_OPTIONS = [
   { value: 'stage_update', label: 'Stage Update' },
 ];
 
-const TASK_TYPE_OPTIONS = [
-  { value: 'call', label: 'Call' },
-  { value: 'email', label: 'Email' },
-  { value: 'meeting', label: 'Meeting' },
-  { value: 'follow_up', label: 'Follow Up' },
-  { value: 'demo', label: 'Demo' },
-  { value: 'other', label: 'Other' },
-];
-
 const STAGE_OPTIONS = [
   'Contacted',
   'Quotation Sent',
@@ -103,24 +94,12 @@ function getTriggerLabel(triggerType: string): string {
   return opt ? opt.label : triggerType;
 }
 
-const emptyStep = (): Omit<ProspectSequenceStep, 'id'> => ({
-  step_number: 1,
-  delay_days: 1,
-  action_type: 'email',
-  email_subject_template: '',
-  email_body_template: '',
-  ai_prompt_instructions: '',
-  task_title_template: '',
-  task_type: 'follow_up',
-  stage_to_set: '',
-});
-
 const emptyForm = () => ({
   name: '',
   description: '',
   trigger_type: 'manual' as ProspectSequence['trigger_type'],
   target_stages: [] as string[],
-  is_active: true,
+  is_active: false,
   billing_entity: 'BMAsia Limited',
   max_enrollments_per_company: 1,
   stale_days_threshold: 14,
@@ -239,11 +218,13 @@ const ProspectSequences: React.FC = () => {
     }
     try {
       setSaveLoading(true);
+      // The server does not store steps, so they are not sent and not editable below.
+      const { steps, ...data } = form;
       if (editingId) {
-        await ApiService.updateProspectSequence(editingId, form);
+        await ApiService.updateProspectSequence(editingId, data);
         setSuccess('Sequence updated successfully.');
       } else {
-        await ApiService.createProspectSequence(form);
+        await ApiService.createProspectSequence(data);
         setSuccess('Sequence created successfully.');
       }
       setDialogOpen(false);
@@ -274,34 +255,6 @@ const ProspectSequences: React.FC = () => {
     } finally {
       setDeleteLoading(false);
     }
-  };
-
-  // Steps management
-  const addStep = () => {
-    const nextNum = form.steps.length + 1;
-    setForm((prev) => ({
-      ...prev,
-      steps: [...prev.steps, { ...emptyStep(), step_number: nextNum }],
-    }));
-  };
-
-  const removeStep = (index: number) => {
-    setForm((prev) => {
-      const updated = prev.steps.filter((_, i) => i !== index).map((s, i) => ({
-        ...s,
-        step_number: i + 1,
-      }));
-      return { ...prev, steps: updated };
-    });
-  };
-
-  const updateStep = (index: number, field: string, value: any) => {
-    setForm((prev) => {
-      const updated = prev.steps.map((s, i) =>
-        i === index ? { ...s, [field]: value } : s
-      );
-      return { ...prev, steps: updated };
-    });
   };
 
   const handleActionMenuOpen = (event: React.MouseEvent<HTMLElement>, seq: ProspectSequence) => {
@@ -669,6 +622,9 @@ const ProspectSequences: React.FC = () => {
                 Sequence Steps ({form.steps.length})
               </Typography>
 
+              <Alert severity="info" sx={{ mb: 1 }}>
+                Steps cannot be added or changed here yet. {form.steps.length > 0 ? 'The stored steps are shown as they are.' : 'A sequence without steps sends nothing and creates no tasks.'}
+              </Alert>
               {form.steps.map((step, index) => (
                 <Accordion key={index} defaultExpanded={index === 0} sx={{ mb: 1 }}>
                   <AccordionSummary expandIcon={<ExpandMore />}>
@@ -685,133 +641,18 @@ const ProspectSequences: React.FC = () => {
                     </Box>
                   </AccordionSummary>
                   <AccordionDetails>
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                      <Box sx={{ display: 'flex', gap: 2 }}>
-                        <TextField
-                          label="Delay (days)"
-                          type="number"
-                          value={step.delay_days}
-                          onChange={(e) => updateStep(index, 'delay_days', parseInt(e.target.value, 10) || 0)}
-                          sx={{ width: 140 }}
-                          inputProps={{ min: 0 }}
-                        />
-                        <FormControl sx={{ minWidth: 180 }}>
-                          <InputLabel>Action Type</InputLabel>
-                          <Select
-                            value={step.action_type}
-                            label="Action Type"
-                            onChange={(e) => updateStep(index, 'action_type', e.target.value)}
-                          >
-                            {ACTION_TYPE_OPTIONS.map((opt) => (
-                              <MenuItem key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </MenuItem>
-                            ))}
-                          </Select>
-                        </FormControl>
+                    {[
+                      ['Instructions for the AI', step.ai_prompt_instructions], ['Subject', step.email_subject_template], ['Text', step.email_body_template],
+                      ['Task', step.task_title_template], ['New stage', step.stage_to_set],
+                    ].filter(([, text]) => text).map(([label, text]) => (
+                      <Box key={label} sx={{ mb: 1 }}>
+                        <Typography variant="caption" color="text.secondary">{label}</Typography>
+                        <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</Typography>
                       </Box>
-
-                      {/* Conditional fields based on action_type */}
-                      {step.action_type === 'email' && (
-                        <>
-                          <TextField
-                            label="Email Subject Template"
-                            value={step.email_subject_template}
-                            onChange={(e) => updateStep(index, 'email_subject_template', e.target.value)}
-                            fullWidth
-                            placeholder="e.g. Following up on your interest in {{company_name}}"
-                          />
-                          <TextField
-                            label="Email Body Template"
-                            value={step.email_body_template}
-                            onChange={(e) => updateStep(index, 'email_body_template', e.target.value)}
-                            multiline
-                            rows={4}
-                            fullWidth
-                            placeholder="Email body with template variables like {{contact_name}}, {{company_name}}..."
-                          />
-                        </>
-                      )}
-
-                      {step.action_type === 'ai_email' && (
-                        <TextField
-                          label="AI Prompt Instructions"
-                          value={step.ai_prompt_instructions}
-                          onChange={(e) => updateStep(index, 'ai_prompt_instructions', e.target.value)}
-                          multiline
-                          rows={4}
-                          fullWidth
-                          placeholder="Describe what the AI should write, e.g. Write a personalized follow-up email for a music streaming prospect who received a quote for {{zone_count}} zones..."
-                        />
-                      )}
-
-                      {step.action_type === 'task' && (
-                        <>
-                          <TextField
-                            label="Task Title Template"
-                            value={step.task_title_template}
-                            onChange={(e) => updateStep(index, 'task_title_template', e.target.value)}
-                            fullWidth
-                            placeholder="e.g. Follow up call with {{contact_name}}"
-                          />
-                          <FormControl sx={{ minWidth: 180 }}>
-                            <InputLabel>Task Type</InputLabel>
-                            <Select
-                              value={step.task_type}
-                              label="Task Type"
-                              onChange={(e) => updateStep(index, 'task_type', e.target.value)}
-                            >
-                              {TASK_TYPE_OPTIONS.map((opt) => (
-                                <MenuItem key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </MenuItem>
-                              ))}
-                            </Select>
-                          </FormControl>
-                        </>
-                      )}
-
-                      {step.action_type === 'stage_update' && (
-                        <FormControl sx={{ minWidth: 220 }}>
-                          <InputLabel>Stage to Set</InputLabel>
-                          <Select
-                            value={step.stage_to_set}
-                            label="Stage to Set"
-                            onChange={(e) => updateStep(index, 'stage_to_set', e.target.value)}
-                          >
-                            {STAGE_OPTIONS.map((stage) => (
-                              <MenuItem key={stage} value={stage}>
-                                {stage}
-                              </MenuItem>
-                            ))}
-                          </Select>
-                        </FormControl>
-                      )}
-
-                      <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-                        <Button
-                          variant="outlined"
-                          color="error"
-                          size="small"
-                          startIcon={<Delete />}
-                          onClick={() => removeStep(index)}
-                        >
-                          Remove Step
-                        </Button>
-                      </Box>
-                    </Box>
+                    ))}
                   </AccordionDetails>
                 </Accordion>
               ))}
-
-              <Button
-                variant="outlined"
-                startIcon={<Add />}
-                onClick={addStep}
-                sx={{ mt: 1 }}
-              >
-                Add Step
-              </Button>
             </Box>
           </Box>
         </DialogContent>

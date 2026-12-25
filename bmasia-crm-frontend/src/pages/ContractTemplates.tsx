@@ -1,405 +1,153 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  TextField,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  Chip,
-  InputAdornment,
-  Alert,
-  CircularProgress,
-  MenuItem,
-  Select,
-  FormControl,
-  InputLabel,
-  GridLegacy as Grid,
-  IconButton,
-  Menu,
-  ListItemIcon,
-  ListItemText,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogContentText,
-  DialogActions,
+  Alert, Box, Button, Chip, IconButton, InputAdornment, Menu, MenuItem, Paper, Skeleton, Snackbar, Table, TableBody, TableCell, TableContainer,
+  TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  Add,
-  Search,
-  MoreVert,
-  Edit,
-  Delete,
-  ContentCopy,
-  Description,
-} from '@mui/icons-material';
+import { Add, DescriptionOutlined, MoreVert, Search } from '@mui/icons-material';
 import { useSearchParams } from 'react-router-dom';
-import { ContractTemplate, ApiResponse } from '../types';
+import { ContractTemplate } from '../types';
 import ApiService from '../services/api';
 import ContractTemplateForm from '../components/ContractTemplateForm';
-import { formatDate as formatDisplayDate, formatMoney } from '../theme';
-import { logApiError } from '../utils/logApiError';
+import { ConfirmDialog, EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { useListState } from '../hooks/useListState';
+import { useListSearchBox } from '../hooks/useListSearchBox';
+import { formatDate, visuallyHidden } from '../theme';
+import { CONTRACT_PDF_FORMATS } from '../utils/contractTemplates';
+import { loadAll } from '../utils/loadAll';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+
+const STATUSES = [{ value: '', label: 'All' }, { value: 'active', label: 'Active' }, { value: 'inactive', label: 'Inactive' }];
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
+const layoutOf = (template: ContractTemplate) => CONTRACT_PDF_FORMATS.find((f) => f.value === template.pdf_format)?.label || template.pdf_format_display;
 
 const ContractTemplates: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [templates, setTemplates] = useState<ContractTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  const [search, setSearch] = useState('');
-  const [activeFilter, setActiveFilter] = useState('');
-  const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(25);
-  const [totalCount, setTotalCount] = useState(0);
+  const [message, setMessage] = useState('');
+  const [failure, setFailure] = useState('');
+  const [form, setForm] = useState<{ open: boolean; template: ContractTemplate | null }>({ open: false, template: null });
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; template: ContractTemplate } | null>(null);
+  const [deleting, setDeleting] = useState<{ open: boolean; template?: ContractTemplate }>({ open: false });
 
-  // Form modal state
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingTemplate, setEditingTemplate] = useState<ContractTemplate | null>(null);
+  const list = useListState({ q: '', status: '' }, { status: STATUSES.map((s) => s.value) });
+  const { q, status } = list.values;
+  const searchBox = useListSearchBox(q, (text) => list.set('q', text));
 
-  // Menu state
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [selectedTemplate, setSelectedTemplate] = useState<ContractTemplate | null>(null);
-
-  // Delete confirmation state
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [deletingTemplate, setDeletingTemplate] = useState<ContractTemplate | null>(null);
-
-  const loadTemplates = useCallback(async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-      const params: any = {
-        page: page + 1,
-        page_size: rowsPerPage,
-      };
-
-      if (search) params.search = search;
-      if (activeFilter) params.is_active = activeFilter === 'true';
-
-      const response: ApiResponse<ContractTemplate> = await ApiService.getContractTemplates(params);
-      setTemplates(response.results || []);
-      setTotalCount(response.count || 0);
-    } catch (err: any) {
+      setTemplates(await loadAll<ContractTemplate>((params) => ApiService.getContractTemplates(params)));
+    } catch (err) {
       logApiError('Contract templates error:', err);
-      setError(`Failed to load templates: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-      setTemplates([]);
-      setTotalCount(0);
+      setError('The contract templates could not be loaded.');
     } finally {
       setLoading(false);
     }
-  }, [page, rowsPerPage, search, activeFilter]);
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
-  // Handle query param for opening create dialog
+  // A link with ?new=true opens the form.
   useEffect(() => {
-    if (searchParams.get('new') === 'true') {
-      setEditingTemplate(null);
-      setFormOpen(true);
-      searchParams.delete('new');
-      setSearchParams(searchParams, { replace: true });
-    }
+    if (searchParams.get('new') !== 'true') return;
+    setForm({ open: true, template: null });
+    searchParams.delete('new');
+    setSearchParams(searchParams, { replace: true });
   }, [searchParams, setSearchParams]);
 
-  useEffect(() => {
-    loadTemplates();
-  }, [loadTemplates]);
+  const words = q.trim().toLowerCase();
+  const shown = templates.filter((t) => (!words || t.name.toLowerCase().includes(words)) && (!status || t.is_active === (status === 'active')));
 
-  // Auto-dismiss success messages
-  useEffect(() => {
-    if (success) {
-      const timer = setTimeout(() => setSuccess(''), 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [success]);
-
-  const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setSearch(event.target.value);
-    setPage(0);
-  };
-
-  const handleChangePage = (event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
-
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleMenuOpen = (event: React.MouseEvent<HTMLElement>, template: ContractTemplate) => {
-    setAnchorEl(event.currentTarget);
-    setSelectedTemplate(template);
-  };
-
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-    setSelectedTemplate(null);
-  };
-
-  const handleCreateTemplate = () => {
-    setEditingTemplate(null);
-    setFormOpen(true);
-  };
-
-  const handleEditTemplate = (template: ContractTemplate) => {
-    setEditingTemplate(template);
-    setFormOpen(true);
-    handleMenuClose();
-  };
-
-  const handleDuplicateTemplate = async (template: ContractTemplate) => {
+  const duplicate = async ({ name, template_type, pdf_format, content, version, is_active }: ContractTemplate) => {
+    setMenu(null);
     try {
-      setError('');
-      // Create a copy with modified name
-      const duplicateData = {
-        name: `${template.name} (Copy)`,
-        template_type: template.template_type,
-        content: template.content,
-        version: template.version,
-        is_active: template.is_active,
-      };
-      await ApiService.createContractTemplate(duplicateData);
-      setSuccess('Template duplicated successfully');
-      loadTemplates();
-    } catch (err: any) {
-      setError(`Failed to duplicate template: ${err.response?.data?.detail || err.message}`);
+      await ApiService.createContractTemplate({ name: `${name} (Copy)`, template_type, pdf_format, content, version, is_active });
+      setMessage('Copy made');
+      load();
+    } catch (err) {
+      logApiError('Duplicate contract template error:', err);
+      setFailure(apiErrorMessage(err, 'The template could not be copied.'));
     }
-    handleMenuClose();
-  };
-
-  const handleDeleteClick = (template: ContractTemplate) => {
-    setDeletingTemplate(template);
-    setDeleteDialogOpen(true);
-    handleMenuClose();
-  };
-
-  const handleDeleteConfirm = async () => {
-    if (!deletingTemplate) return;
-
-    try {
-      setError('');
-      await ApiService.deleteContractTemplate(deletingTemplate.id);
-      setSuccess('Template deleted successfully');
-      loadTemplates();
-    } catch (err: any) {
-      setError(`Failed to delete template: ${err.response?.data?.detail || err.message}`);
-    } finally {
-      setDeleteDialogOpen(false);
-      setDeletingTemplate(null);
-    }
-  };
-
-  const handleFormClose = () => {
-    setFormOpen(false);
-    setEditingTemplate(null);
-  };
-
-  const handleFormSave = () => {
-    setSuccess(editingTemplate ? 'Template updated successfully' : 'Template created successfully');
-    loadTemplates();
-  };
-
-  const formatDate = (dateString: string) => {
-    return formatDisplayDate(dateString);
   };
 
   return (
     <Box>
-      {/* Header */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Description sx={{ fontSize: 32, color: 'primary.main' }} />
-          <Typography variant="h4" component="h1">
-            Contract Templates
-          </Typography>
+      <PageHeader
+        title="Contract templates" subtitle="The wording that contract PDFs are made from."
+        actions={<Button variant="contained" startIcon={<Add />} onClick={() => setForm({ open: true, template: null })}>New Template</Button>}
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <TextField
+            sx={{ flex: '1 1 240px', maxWidth: { md: 380 } }} inputProps={{ 'aria-label': 'Search templates' }} placeholder="Search templates"
+            value={searchBox.value} onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+          />
+          <FilterSelect label="Status" value={status} options={STATUSES} onChange={(v) => list.set('status', v)} />
         </Box>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={handleCreateTemplate}
-        >
-          Create Template
-        </Button>
-      </Box>
-
-      {/* Alerts */}
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-          {error}
-        </Alert>
-      )}
-      {success && (
-        <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess('')}>
-          {success}
-        </Alert>
-      )}
-
-      {/* Filters */}
-      <Paper sx={{ p: 2, mb: 2 }}>
-        <Grid container spacing={2} alignItems="center">
-          <Grid item xs={12} sm={6}>
-            <TextField
-              fullWidth
-              size="small"
-              placeholder="Search templates..."
-              value={search}
-              onChange={handleSearchChange}
-              InputProps={{
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search />
-                  </InputAdornment>
-                ),
-              }}
-            />
-          </Grid>
-          <Grid item xs={12} sm={4}>
-            <FormControl fullWidth size="small">
-              <InputLabel>Status</InputLabel>
-              <Select
-                value={activeFilter}
-                label="Status"
-                onChange={(e) => {
-                  setActiveFilter(e.target.value);
-                  setPage(0);
-                }}
-              >
-                <MenuItem value="">All</MenuItem>
-                <MenuItem value="true">Active</MenuItem>
-                <MenuItem value="false">Inactive</MenuItem>
-              </Select>
-            </FormControl>
-          </Grid>
-          <Grid item xs={12} sm={2}>
-            <Typography variant="body2" color="text.secondary">
-              {totalCount} template{totalCount !== 1 ? 's' : ''}
-            </Typography>
-          </Grid>
-        </Grid>
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Contract templates">
+            <TableHead>
+              <TableRow>
+                <TableCell>Template</TableCell>
+                <TableCell sx={hideBelowSm}>PDF layout</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell sx={hideBelowMd}>Changed</TableCell>
+                <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {loading && templates.length === 0 ? [0, 1, 2, 3].map((i) => (
+                <TableRow key={i}><TableCell colSpan={5}><Skeleton width={`${80 - i * 8}%`} /></TableCell></TableRow>
+              )) : shown.length === 0 ? (
+                <TableRow><TableCell colSpan={5}>
+                  <EmptyState
+                    icon={<DescriptionOutlined />} title={q || status ? 'No templates match these filters' : 'No contract templates yet'}
+                    description={q || status ? 'Try another word or status.' : 'Write the first one with New Template.'}
+                  />
+                </TableCell></TableRow>
+              ) : shown.map((template) => (
+                <TableRow key={template.id} hover sx={{ cursor: 'pointer' }} onClick={() => setForm({ open: true, template })}>
+                  <TableCell>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{template.name}</Typography>
+                    <Typography variant="body2" color="text.secondary">Version {template.version}</Typography>
+                  </TableCell>
+                  <TableCell sx={hideBelowSm}>{layoutOf(template)}</TableCell>
+                  <TableCell><Chip size="small" label={template.is_active ? 'Active' : 'Inactive'} color={template.is_active ? 'success' : 'default'} /></TableCell>
+                  <TableCell sx={{ ...hideBelowMd, whiteSpace: 'nowrap' }}>{formatDate(template.updated_at)}</TableCell>
+                  <TableCell align="right" onClick={(e) => e.stopPropagation()}>
+                    <IconButton size="small" aria-label={`Actions for ${template.name}`} onClick={(e) => setMenu({ anchor: e.currentTarget, template })}><MoreVert fontSize="small" /></IconButton>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
       </Paper>
 
-      {/* Table */}
-      <TableContainer component={Paper}>
-        {loading ? (
-          <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}>
-            <CircularProgress />
-          </Box>
-        ) : templates.length === 0 ? (
-          <Box sx={{ p: 4, textAlign: 'center' }}>
-            <Typography color="text.secondary">
-              No templates found. Create your first template to get started.
-            </Typography>
-          </Box>
-        ) : (
-          <>
-            <Table>
-              <TableHead>
-                <TableRow>
-                  <TableCell>Name</TableCell>
-                  <TableCell>Version</TableCell>
-                  <TableCell align="center">Status</TableCell>
-                  <TableCell>Updated</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {templates.map((template) => (
-                  <TableRow key={template.id} hover>
-                    <TableCell>
-                      <Typography variant="body2" fontWeight={500}>
-                        {template.name}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>{template.version}</TableCell>
-                    <TableCell align="center">
-                      <Chip
-                        label={template.is_active ? 'Active' : 'Inactive'}
-                        size="small"
-                        color={template.is_active ? 'success' : 'default'}
-                      />
-                    </TableCell>
-                    <TableCell>{formatDate(template.updated_at)}</TableCell>
-                    <TableCell align="right">
-                      <IconButton
-                        size="small"
-                        onClick={(e) => handleMenuOpen(e, template)}
-                      >
-                        <MoreVert />
-                      </IconButton>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-            <TablePagination
-              rowsPerPageOptions={[10, 25, 50]}
-              component="div"
-              count={totalCount}
-              rowsPerPage={rowsPerPage}
-              page={page}
-              onPageChange={handleChangePage}
-              onRowsPerPageChange={handleChangeRowsPerPage}
-            />
-          </>
-        )}
-      </TableContainer>
-
-      {/* Context Menu */}
-      <Menu
-        anchorEl={anchorEl}
-        open={Boolean(anchorEl)}
-        onClose={handleMenuClose}
-      >
-        <MenuItem onClick={() => selectedTemplate && handleEditTemplate(selectedTemplate)}>
-          <ListItemIcon>
-            <Edit fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Edit</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => selectedTemplate && handleDuplicateTemplate(selectedTemplate)}>
-          <ListItemIcon>
-            <ContentCopy fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Duplicate</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => selectedTemplate && handleDeleteClick(selectedTemplate)}>
-          <ListItemIcon>
-            <Delete fontSize="small" color="error" />
-          </ListItemIcon>
-          <ListItemText sx={{ color: 'error.main' }}>Delete</ListItemText>
-        </MenuItem>
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={() => { setForm({ open: true, template: menu!.template }); setMenu(null); }}>Edit</MenuItem>
+        <MenuItem onClick={() => duplicate(menu!.template)}>Duplicate</MenuItem>
+        <MenuItem sx={{ color: 'error.main' }} onClick={() => { setDeleting({ open: true, template: menu!.template }); setMenu(null); }}>Delete</MenuItem>
       </Menu>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>
-        <DialogTitle>Delete Template</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            Are you sure you want to delete the template "{deletingTemplate?.name}"?
-            This action cannot be undone.
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeleteDialogOpen(false)}>Cancel</Button>
-          <Button onClick={handleDeleteConfirm} color="error" variant="contained">
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Form Modal */}
       <ContractTemplateForm
-        open={formOpen}
-        onClose={handleFormClose}
-        onSave={handleFormSave}
-        template={editingTemplate}
+        open={form.open} template={form.template} onClose={() => setForm((prev) => ({ ...prev, open: false }))}
+        onSave={() => { setForm((prev) => ({ ...prev, open: false })); setMessage('Template saved'); load(); }}
       />
+      <ConfirmDialog
+        open={deleting.open} destructive title={`Delete ${deleting.template?.name || ''}?`} confirmLabel="Delete" onClose={() => setDeleting((prev) => ({ ...prev, open: false }))}
+        onConfirm={async () => { await ApiService.deleteContractTemplate(deleting.template!.id); setMessage('Template deleted'); load(); }}
+      >
+        This cannot be undone. To stop using it and keep its text, make it inactive.
+      </ConfirmDialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={4000} onClose={() => setMessage('')} message={message} />
+      <Snackbar open={Boolean(failure)} onClose={(_, reason) => { if (reason !== 'clickaway') setFailure(''); }}>
+        <Alert severity="error" variant="filled" onClose={() => setFailure('')}>{failure}</Alert>
+      </Snackbar>
     </Box>
   );
 };

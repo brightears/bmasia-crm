@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link as RouterLink } from 'react-router-dom';
 import {
   Box,
@@ -24,8 +24,8 @@ import {
 } from '@mui/icons-material';
 import { Quote } from '../types';
 import ApiService from '../services/api';
-import RecipientFallback, { noRecipientMessage } from '../components/RecipientFallback';
 import { QuoteDetail as QuoteDetailComponent } from '../components';
+import SendDocumentDialog from '../components/SendDocumentDialog';
 import { PageHeader } from '../components/ui';
 import { statusTone } from '../theme';
 import { useListReturnPath } from '../hooks/listReturn';
@@ -35,13 +35,25 @@ const QuoteDetailPage: React.FC = () => {
   const navigate = useNavigate();
   // The list view the user came from, when a list passed one along; otherwise the plain list.
   const listPath = useListReturnPath('/quotes');
-  const [quote, setQuote] = useState<Quote | null>(null);
+  /** The quote together with the address it was loaded for. */
+  const [loaded, setLoaded] = useState<{ id: string; quote: Quote } | null>(null);
+  const quote = loaded && loaded.id === id ? loaded.quote : null;
+  const shownId = useRef(id);
+  shownId.current = id;
+  // Only the newest request counts, also between two visits to the same quote.
+  const lastRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [sendFallback, setSendFallback] = useState<string | null>(null);
+  /** The open send window, a new object each time, so that a send that finishes late closes only its own window. */
+  const [sendWindow, setSendWindow] = useState<object | null>(null);
+  const closeSendWindow = () => setSendWindow((open) => (open === sendWindow ? null : open));
 
   useEffect(() => {
+    setSendWindow(null);
+    setLoaded(null);
+    setSuccess('');
+    setError('');
     if (id) {
       loadQuote();
     }
@@ -49,35 +61,21 @@ const QuoteDetailPage: React.FC = () => {
 
   const loadQuote = async () => {
     if (!id) return;
+    if (shownId.current !== id) return; // an action on the quote before has finished
+    const request = ++lastRequest.current;
+    const isShown = () => request === lastRequest.current && shownId.current === id;
 
     try {
       setLoading(true);
       const quoteData = await ApiService.getQuote(id);
-      setQuote(quoteData);
+      if (isShown()) setLoaded({ id, quote: quoteData });
     } catch (err: any) {
+      if (!isShown()) return;
+      // What was loaded before may belong to another company by now: it is not offered for sending.
+      setLoaded(null);
       setError('Failed to load quote details');
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSendQuote = async () => {
-    if (!quote) return;
-
-    try {
-      setLoading(true);
-      await ApiService.sendQuote(quote.id);
-      setSuccess('Quote sent successfully');
-      loadQuote();
-    } catch (err) {
-      const noRecipient = noRecipientMessage(err);
-      if (noRecipient) {
-        setSendFallback(noRecipient);
-      } else {
-        setError('Failed to send quote');
-      }
-    } finally {
-      setLoading(false);
+      if (isShown()) setLoading(false);
     }
   };
 
@@ -164,9 +162,10 @@ const QuoteDetailPage: React.FC = () => {
 
   if (error && !quote) {
     return (
-      <Alert severity="error" sx={{ mb: 2 }}>
-        {error}
-      </Alert>
+      <>
+        <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>
+        {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
+      </>
     );
   }
 
@@ -199,7 +198,7 @@ const QuoteDetailPage: React.FC = () => {
             <Button
               variant="outlined"
               startIcon={<Send />}
-              onClick={handleSendQuote}
+              onClick={() => setSendWindow({})}
               disabled={loading}
             >
               Send Quote
@@ -290,18 +289,18 @@ const QuoteDetailPage: React.FC = () => {
         quote={quote}
         onQuoteUpdate={loadQuote}
       />
-      {quote && sendFallback && (
-        <RecipientFallback
-          open
-          message={sendFallback}
-          documentType="quote"
-          documentId={quote.id}
-          documentNumber={quote.quote_number}
-          companyId={quote.company}
-          companyName={quote.company_name}
-          onClose={() => setSendFallback(null)}
-          onSendEmail={(data) => ApiService.sendQuoteEmail(quote.id, data)}
-          onSent={() => { setSendFallback(null); setSuccess('Quote sent'); loadQuote(); }}
+
+      {sendWindow && (
+        <SendDocumentDialog
+          type="quote"
+          document={quote}
+          onClose={closeSendWindow}
+          onSent={(result) => {
+            closeSendWindow();
+            if (shownId.current !== id) return;
+            setSuccess(result);
+            loadQuote();
+          }}
         />
       )}
     </Box>

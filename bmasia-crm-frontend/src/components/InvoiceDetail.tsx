@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogTitle,
@@ -40,10 +40,9 @@ import {
   Cancel,
   Email,
 } from '@mui/icons-material';
-import { Invoice, EmailLogEntry, Contact } from '../types';
+import { Invoice, EmailLogEntry } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
-import RecipientFallback, { noRecipientMessage } from './RecipientFallback';
-import EmailSendDialog, { EmailSendData } from './EmailSendDialog';
+import SendDocumentDialog from './SendDocumentDialog';
 import MarkPaidDialog, { describeMarkPaidResult } from './MarkPaidDialog';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
 import { useAuth } from '../contexts/AuthContext';
@@ -59,18 +58,18 @@ interface InvoiceDetailProps {
 const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
   open,
   onClose,
-  invoice,
+  invoice: givenInvoice,
   onInvoiceUpdate,
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [sendFallback, setSendFallback] = useState<string | null>(null);
+  /** Which email the send window is open for. It loads the contacts itself, for this invoice's company only. */
+  // A new object each time, so that a send that finishes late closes only its own window.
+  const [sendWindow, setSendWindow] = useState<{ type: 'invoice' | 'receipt' } | null>(null);
+  const closeSendWindow = () => setSendWindow((current) => (current === sendWindow ? null : current));
   const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
 
-  // Receipt email
-  const [receiptEmailDialogOpen, setReceiptEmailDialogOpen] = useState(false);
-  const [companyContacts, setCompanyContacts] = useState<Contact[]>([]);
   // The invoice whose receipt found nobody to go to when the payment was recorded.
   const [receiptRefusedFor, setReceiptRefusedFor] = useState<string | null>(null);
 
@@ -79,47 +78,55 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
   // Recording payments is for Finance and Admin (role table in utils/access.ts).
   const canRecordPayment = canDo(useAuth().user, 'invoice-money');
 
+  // This window stays in place while one invoice after the other is shown in it: nothing of the invoice before stays.
+  const invoiceId = givenInvoice?.id;
+  // The page hands over a row of its list. After a change here, the invoice is loaded again and shown as it is now.
+  const [freshInvoice, setFreshInvoice] = useState<Invoice | null>(null);
+  const invoice = freshInvoice && freshInvoice.id === invoiceId ? freshInvoice : givenInvoice;
+  const [refresh, setRefresh] = useState<'done' | 'running' | 'failed'>('done');
+  const lastRefresh = useRef(0);
+  // Until the change shows, the buttons that send or record something would invite doing it twice.
+  const mayBeOutdated = loading || refresh !== 'done';
+  useEffect(() => { setFreshInvoice(null); }, [givenInvoice]);
   useEffect(() => {
-    if (open && invoice) {
-      ApiService.getEmailLogs({ invoice: invoice.id })
-        .then(setEmailLogs)
-        .catch(() => setEmailLogs([]));
-      // Load company contacts for receipt email dialog
-      if (invoice.company) {
-        ApiService.getCompany(invoice.company)
-          .then((company: any) => setCompanyContacts(company.contacts || []))
-          .catch(() => setCompanyContacts([]));
-      }
-    }
-  }, [open, invoice]);
+    lastRefresh.current += 1;
+    setFreshInvoice(null);
+    setRefresh('done');
+    setMarkPaidOpen(false);
+    setSendWindow(null);
+    setEmailLogs([]);
+    setSuccess('');
+    setError('');
+  }, [open, invoiceId]);
 
-  const handleSendInvoice = async () => {
-    if (!invoice) return;
+  const shownInvoice = useRef(invoiceId);
+  shownInvoice.current = invoiceId;
+  const loadEmailLogs = (id: string) => ApiService.getEmailLogs({ invoice: id })
+    .then((logs) => { if (shownInvoice.current === id) setEmailLogs(logs); })
+    .catch(() => {});
 
+  useEffect(() => {
+    if (open && givenInvoice) loadEmailLogs(givenInvoice.id);
+  }, [open, givenInvoice]);
+
+  /** After invoice `id` was changed or sent. The message is shown only while that invoice is still the open one. */
+  const showChange = async (id: string, message: string) => {
+    onInvoiceUpdate();
+    if (shownInvoice.current !== id) return;
+    setSuccess(message);
+    loadEmailLogs(id);
+    const request = ++lastRefresh.current;
+    const isCurrent = () => request === lastRefresh.current && shownInvoice.current === id;
+    setRefresh('running');
     try {
-      setLoading(true);
-      const response = await ApiService.sendInvoice(invoice.id);
-      const details = response?.email_details;
-      if (details && details.length > 0) {
-        const recipientList = details.map((d: any) => d.to_email).join(', ');
-        setSuccess(`Invoice sent to ${recipientList}`);
-      } else {
-        setSuccess('Invoice sent successfully');
-      }
-      onInvoiceUpdate();
-      // Reload email logs after send
-      ApiService.getEmailLogs({ invoice: invoice.id })
-        .then(setEmailLogs)
-        .catch(() => {});
-    } catch (err) {
-      const noRecipient = noRecipientMessage(err);
-      if (noRecipient) {
-        setSendFallback(noRecipient);
-      } else {
-        setError('Failed to send invoice');
-      }
-    } finally {
-      setLoading(false);
+      const now = await ApiService.getInvoice(id);
+      if (!isCurrent()) return;
+      setFreshInvoice(now);
+      setRefresh('done');
+    } catch {
+      if (!isCurrent()) return;
+      setRefresh('failed');
+      setError('This invoice could not be refreshed, so it may still show the state from before. Close it and open it again.');
     }
   };
 
@@ -129,9 +136,9 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
     try {
       setLoading(true);
       await ApiService.updateInvoice(invoice.id, { status: 'Sent' });
-      setSuccess('Invoice marked as sent');
-      onInvoiceUpdate();
+      showChange(invoice.id, 'Invoice marked as sent');
     } catch (err: any) {
+      if (shownInvoice.current !== invoice.id) return;
       const data = err?.response?.data;
       const reason = Array.isArray(data?.status) ? data.status.join(' ') : data?.status || data?.error;
       setError(typeof reason === 'string' && reason ? reason : 'Failed to update invoice status');
@@ -142,14 +149,9 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
 
   const handlePaymentRecorded = (result: MarkInvoicePaidResult) => {
     if (!invoice) return;
-    setMarkPaidOpen(false);
-    setSuccess(describeMarkPaidResult(result));
+    if (shownInvoice.current === invoice.id) setMarkPaidOpen(false);
     setReceiptRefusedFor(result.receipt_email_refusal?.code === 'no_recipient' ? invoice.id : null);
-    onInvoiceUpdate();
-    // Reload email logs to show a receipt email, if one was sent
-    ApiService.getEmailLogs({ invoice: invoice.id })
-      .then(setEmailLogs)
-      .catch(() => {});
+    showChange(invoice.id, describeMarkPaidResult(result));
   };
 
   const handlePreviewPDF = async () => {
@@ -222,16 +224,6 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleSendReceipt = async (data: EmailSendData) => {
-    if (!invoice) return;
-    await ApiService.sendReceiptEmail(invoice.id, data);
-    // Reload email logs after send
-    ApiService.getEmailLogs({ invoice: invoice.id })
-      .then(setEmailLogs)
-      .catch(() => {});
-    onInvoiceUpdate();
   };
 
   // Amounts use the invoice's own currency (was always shown in dollars).
@@ -583,11 +575,11 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
         </Button>
         {invoice && invoice.status === 'Draft' && (
           <Button
-            onClick={handleSendInvoice}
+            onClick={() => setSendWindow({ type: 'invoice' })}
             variant="contained"
             color="primary"
             startIcon={<Send />}
-            disabled={loading}
+            disabled={mayBeOutdated}
           >
             Send via Email
           </Button>
@@ -597,7 +589,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
             onClick={handleMarkAsSent}
             variant="outlined"
             startIcon={<CheckCircle />}
-            disabled={loading}
+            disabled={mayBeOutdated}
           >
             Mark as Sent
           </Button>
@@ -608,7 +600,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
             variant="contained"
             color="success"
             startIcon={<CheckCircle />}
-            disabled={loading}
+            disabled={mayBeOutdated}
           >
             Mark as Paid
           </Button>
@@ -619,7 +611,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
             variant="contained"
             color="success"
             startIcon={<Receipt />}
-            disabled={loading}
+            disabled={mayBeOutdated}
           >
             Issue Receipt
           </Button>
@@ -645,10 +637,10 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
               Download Receipt
             </Button>
             <Button
-              onClick={() => setReceiptEmailDialogOpen(true)}
+              onClick={() => setSendWindow({ type: 'receipt' })}
               variant="contained"
               startIcon={<Send />}
-              disabled={loading}
+              disabled={mayBeOutdated}
               sx={{ bgcolor: '#4CAF50', '&:hover': { bgcolor: '#388E3C' } }}
             >
               {invoice.receipt_sent ? 'Resend Receipt' : 'Send Receipt'}
@@ -665,49 +657,16 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
         onConflict={onInvoiceUpdate}
       />
 
-      {/* Receipt Email Dialog */}
-      {invoice && invoice.status === 'Paid' && invoice.receipt_number && (
-        <EmailSendDialog
-          chooseRecipients={receiptRefusedFor === invoice.id}
-          open={receiptEmailDialogOpen}
-          onClose={() => setReceiptEmailDialogOpen(false)}
-          documentType="receipt"
-          documentId={invoice.id}
-          documentNumber={invoice.receipt_number}
-          companyName={invoice.company_name || ''}
-          contacts={companyContacts}
-          onSendSuccess={() => {
-            setReceiptEmailDialogOpen(false);
-            setReceiptRefusedFor(null);
-            setSuccess('Receipt email sent successfully');
-            onInvoiceUpdate();
-            ApiService.getEmailLogs({ invoice: invoice.id })
-              .then(setEmailLogs)
-              .catch(() => {});
-          }}
-          onSendEmail={handleSendReceipt}
-          documentDetails={{
-            currency: invoice.currency,
-            totalValue: invoice.total_amount,
-          }}
-        />
-      )}
-      {invoice && sendFallback && (
-        <RecipientFallback
-          open
-          message={sendFallback}
-          documentType="invoice"
-          documentId={invoice.id}
-          documentNumber={invoice.invoice_number}
-          companyId={invoice.company}
-          companyName={invoice.company_name}
-          onClose={() => setSendFallback(null)}
-          onSendEmail={(data) => ApiService.sendInvoiceEmail(invoice.id, data)}
-          onSent={() => {
-            setSendFallback(null);
-            setSuccess('Invoice sent');
-            onInvoiceUpdate();
-            ApiService.getEmailLogs({ invoice: invoice.id }).then(setEmailLogs).catch(() => {});
+      {sendWindow && (
+        <SendDocumentDialog
+          type={sendWindow.type}
+          document={invoice}
+          chooseRecipients={sendWindow.type === 'receipt' && receiptRefusedFor === invoice.id}
+          onClose={closeSendWindow}
+          onSent={(result) => {
+            if (sendWindow.type === 'receipt') setReceiptRefusedFor(null);
+            closeSendWindow();
+            showChange(invoice.id, result);
           }}
         />
       )}

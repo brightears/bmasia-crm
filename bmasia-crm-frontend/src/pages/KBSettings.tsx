@@ -1,752 +1,221 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Box,
-  Paper,
-  Typography,
-  GridLegacy as Grid,
-  Button,
-  IconButton,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Switch,
-  FormControlLabel,
-  Alert,
-  CircularProgress,
-  Chip,
-  List,
-  ListItem,
-  ListItemText,
-  ListItemSecondaryAction,
-  Divider,
-  Tooltip,
-  Card,
-  CardContent,
-  Stack,
-  Breadcrumbs,
-  Link as MuiLink
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, FormControlLabel, IconButton, InputLabel,
+  MenuItem, Select, Skeleton, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  Settings as SettingsIcon,
-  Add as AddIcon,
-  Edit as EditIcon,
-  Delete as DeleteIcon,
-  Label as LabelIcon,
-  Folder as FolderIcon,
-  ArrowBack as ArrowBackIcon
-} from '@mui/icons-material';
+import { DeleteOutline, EditOutlined, FolderOutlined, LabelOutlined } from '@mui/icons-material';
 import { KBCategory, KBTag } from '../types';
 import api from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { ConfirmDialog, EmptyState, PageHeader, SectionCard } from '../components/ui';
+import { visuallyHidden } from '../theme';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
-// Preset tag colors
+/** Colours stored with a tag. They mark the tag here and in the PDF. */
 const TAG_COLORS = [
-  { value: '#2196F3', label: 'Blue' },
-  { value: '#4CAF50', label: 'Green' },
-  { value: '#FF9800', label: 'Orange' },
-  { value: '#F44336', label: 'Red' },
-  { value: '#9C27B0', label: 'Purple' },
-  { value: '#00BCD4', label: 'Cyan' },
-  { value: '#FFC107', label: 'Amber' },
-  { value: '#607D8B', label: 'Gray' }
+  { value: '#2196F3', label: 'Blue' }, { value: '#4CAF50', label: 'Green' }, { value: '#FF9800', label: 'Orange' }, { value: '#F44336', label: 'Red' },
+  { value: '#9C27B0', label: 'Purple' }, { value: '#00BCD4', label: 'Cyan' }, { value: '#FFC107', label: 'Amber' }, { value: '#607D8B', label: 'Grey' },
 ];
+const Dot: React.FC<{ color: string }> = ({ color }) => (
+  <Box component="span" aria-hidden sx={{ display: 'inline-block', width: 10, height: 10, borderRadius: '50%', bgcolor: color, mr: 1, flexShrink: 0 }} />
+);
+
+type Editing =
+  | { kind: 'category'; id?: string; name: string; description: string; parent: string; is_active: boolean }
+  | { kind: 'tag'; id?: string; name: string; color: string };
 
 const KBSettings: React.FC = () => {
-  const navigate = useNavigate();
-
-  // Categories state
-  const [categories, setCategories] = useState<KBCategory[]>([]);
-  const [categoriesLoading, setCategoriesLoading] = useState(true);
-  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
-  const [editingCategory, setEditingCategory] = useState<KBCategory | null>(null);
-  const [deletingCategory, setDeletingCategory] = useState<KBCategory | null>(null);
-  const [categoryFormData, setCategoryFormData] = useState({
-    name: '',
-    description: '',
-    parent: '',
-    is_active: true
-  });
-
-  // Tags state
-  const [tags, setTags] = useState<KBTag[]>([]);
-  const [tagsLoading, setTagsLoading] = useState(true);
-  const [tagDialogOpen, setTagDialogOpen] = useState(false);
-  const [editingTag, setEditingTag] = useState<KBTag | null>(null);
-  const [deletingTag, setDeletingTag] = useState<KBTag | null>(null);
-  const [tagFormData, setTagFormData] = useState({
-    name: '',
-    color: '#2196F3'
-  });
-
-  // General state
-  const [error, setError] = useState<string | null>(null);
+  const [categories, setCategories] = useState<KBCategory[] | null>(null);
+  const [tags, setTags] = useState<KBTag[] | null>(null);
+  const [error, setError] = useState('');
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [toDelete, setToDelete] = useState<{ kind: 'category' | 'tag'; id: string; name: string; used: number } | null>(null);
 
-  // Load categories
-  const loadCategories = async () => {
+  const load = useCallback(async () => {
     try {
-      setCategoriesLoading(true);
-      const response = await api.getKBCategories();
-      const data = response.data?.results || response.data || [];
-      setCategories(data);
-      setError(null);
-    } catch (err: any) {
-      logApiError('Failed to load categories:', err);
-      setError('Failed to load categories');
-    } finally {
-      setCategoriesLoading(false);
+      const [c, t] = await Promise.all([api.getKBCategories(), api.getKBTags()]);
+      setCategories(c.data?.results || c.data || []);
+      setTags(t.data?.results || t.data || []);
+      setError('');
+    } catch (err) {
+      logApiError('Failed to load categories and tags:', err);
+      setError('The categories and tags could not be loaded.');
+      setCategories((c) => c || []);
+      setTags((t) => t || []);
     }
-  };
-
-  // Load tags
-  const loadTags = async () => {
-    try {
-      setTagsLoading(true);
-      const response = await api.getKBTags();
-      const data = response.data?.results || response.data || [];
-      setTags(data);
-      setError(null);
-    } catch (err: any) {
-      logApiError('Failed to load tags:', err);
-      setError('Failed to load tags');
-    } finally {
-      setTagsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadCategories();
-    loadTags();
   }, []);
+  useEffect(() => { load(); }, [load]);
 
-  // Category handlers
-  const handleOpenCategoryDialog = (category?: KBCategory) => {
-    if (category) {
-      setEditingCategory(category);
-      setCategoryFormData({
-        name: category.name,
-        description: category.description || '',
-        parent: category.parent || '',
-        is_active: category.is_active
-      });
-    } else {
-      setEditingCategory(null);
-      setCategoryFormData({
-        name: '',
-        description: '',
-        parent: '',
-        is_active: true
-      });
-    }
-    setCategoryDialogOpen(true);
+  const open = (item: Editing) => {
+    setFormError('');
+    setEditing(item);
   };
 
-  const handleCloseCategoryDialog = () => {
-    setCategoryDialogOpen(false);
-    setEditingCategory(null);
-  };
-
-  const handleSaveCategory = async () => {
-    if (!categoryFormData.name.trim()) {
-      setError('Category name is required');
-      return;
-    }
-
+  const save = async () => {
+    if (!editing) return;
+    const name = editing.name.trim();
+    const others = (editing.kind === 'category' ? categories : tags) || [];
+    if (!name) return setFormError('Give it a name.');
+    if (others.some((o) => o.id !== editing.id && o.name.trim().toLowerCase() === name.toLowerCase())) return setFormError(`“${name}” is already in the list.`);
+    setSaving(true);
+    setFormError('');
     try {
-      setSaving(true);
-      setError(null);
-
-      const payload: any = {
-        name: categoryFormData.name.trim(),
-        description: categoryFormData.description.trim(),
-        is_active: categoryFormData.is_active
-      };
-
-      // Only include parent if it's not empty
-      if (categoryFormData.parent) {
-        payload.parent = categoryFormData.parent;
-      }
-
-      if (editingCategory) {
-        await api.updateKBCategory(editingCategory.id, payload);
+      if (editing.kind === 'category') {
+        // An empty parent is sent as null: leaving it out would keep the old one.
+        const data = { name, description: editing.description.trim(), parent: editing.parent || null, is_active: editing.is_active };
+        await (editing.id ? api.updateKBCategory(editing.id, data) : api.createKBCategory(data));
       } else {
-        await api.createKBCategory(payload);
+        const data = { name, color: editing.color };
+        await (editing.id ? api.updateKBTag(editing.id, data) : api.createKBTag(data));
       }
-
-      await loadCategories();
-      handleCloseCategoryDialog();
-    } catch (err: any) {
-      logApiError('Failed to save category:', err);
-      setError(err.response?.data?.detail || 'Failed to save category');
+      setEditing(null);
+      load();
+    } catch (err) {
+      logApiError('Failed to save:', err);
+      setFormError(apiErrorMessage(err, 'This could not be saved.'));
     } finally {
       setSaving(false);
     }
+    return undefined;
   };
 
-  const handleDeleteCategory = async () => {
-    if (!deletingCategory) return;
-
-    try {
-      setSaving(true);
-      setError(null);
-      await api.deleteKBCategory(deletingCategory.id);
-      await loadCategories();
-      setDeletingCategory(null);
-    } catch (err: any) {
-      logApiError('Failed to delete category:', err);
-      setError(err.response?.data?.detail || 'Failed to delete category');
-    } finally {
-      setSaving(false);
+  /** A category cannot sit under itself or under one of its own sub-categories. */
+  const isBelow = (candidate: KBCategory, id?: string): boolean => {
+    let current: KBCategory | undefined = candidate;
+    for (let i = 0; current && i < 20; i += 1) {
+      if (current.id === id) return true;
+      const parent: string | null = current.parent;
+      current = categories?.find((c) => c.id === parent);
     }
+    return false;
   };
 
-  const handleToggleCategoryActive = async (category: KBCategory) => {
-    try {
-      await api.updateKBCategory(category.id, { is_active: !category.is_active });
-      await loadCategories();
-    } catch (err: any) {
-      logApiError('Failed to toggle category status:', err);
-      setError('Failed to update category status');
-    }
-  };
-
-  // Tag handlers
-  const handleOpenTagDialog = (tag?: KBTag) => {
-    if (tag) {
-      setEditingTag(tag);
-      setTagFormData({
-        name: tag.name,
-        color: tag.color
-      });
-    } else {
-      setEditingTag(null);
-      setTagFormData({
-        name: '',
-        color: '#2196F3'
-      });
-    }
-    setTagDialogOpen(true);
-  };
-
-  const handleCloseTagDialog = () => {
-    setTagDialogOpen(false);
-    setEditingTag(null);
-  };
-
-  const handleSaveTag = async () => {
-    if (!tagFormData.name.trim()) {
-      setError('Tag name is required');
-      return;
-    }
-
-    try {
-      setSaving(true);
-      setError(null);
-
-      const payload = {
-        name: tagFormData.name.trim(),
-        color: tagFormData.color
-      };
-
-      if (editingTag) {
-        await api.updateKBTag(editingTag.id, payload);
-      } else {
-        await api.createKBTag(payload);
-      }
-
-      await loadTags();
-      handleCloseTagDialog();
-    } catch (err: any) {
-      logApiError('Failed to save tag:', err);
-      setError(err.response?.data?.detail || 'Failed to save tag');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleDeleteTag = async () => {
-    if (!deletingTag) return;
-
-    try {
-      setSaving(true);
-      setError(null);
-      await api.deleteKBTag(deletingTag.id);
-      await loadTags();
-      setDeletingTag(null);
-    } catch (err: any) {
-      logApiError('Failed to delete tag:', err);
-      setError(err.response?.data?.detail || 'Failed to delete tag');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  // Helper function to get parent category name
-  const getParentCategoryName = (parentId: string | null): string => {
-    if (!parentId) return '';
-    const parent = categories.find(c => c.id === parentId);
-    return parent ? parent.name : '';
-  };
+  const rowActions = (name: string, onEdit: () => void, onDelete: () => void) => (
+    <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+      <IconButton size="small" aria-label={`Edit ${name}`} onClick={onEdit}><EditOutlined fontSize="small" /></IconButton>
+      <IconButton size="small" aria-label={`Delete ${name}`} onClick={onDelete}><DeleteOutline fontSize="small" /></IconButton>
+    </TableCell>
+  );
+  const waiting = [0, 1, 2].map((i) => <TableRow key={i}><TableCell colSpan={3}><Skeleton /></TableCell></TableRow>);
+  const head = (first: string) => (
+    <TableHead><TableRow>
+      <TableCell>{first}</TableCell><TableCell align="right">Articles</TableCell>
+      <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
+    </TableRow></TableHead>
+  );
 
   return (
-    <Box sx={{ p: 3 }}>
-      {/* Header */}
-      <Box sx={{ mb: 3, display: 'flex', alignItems: 'center', gap: 2 }}>
-        <IconButton onClick={() => navigate('/knowledge-base')} sx={{ color: '#FFA500' }}>
-          <ArrowBackIcon />
-        </IconButton>
-        <SettingsIcon sx={{ fontSize: 32, color: '#FFA500' }} />
-        <Typography variant="h4" sx={{ fontWeight: 600 }}>
-          Knowledge Base Settings
-        </Typography>
+    <Box>
+      <PageHeader title="Categories and tags" subtitle="How the help articles are sorted." breadcrumbs={[{ label: 'Help articles', to: '/knowledge-base' }, { label: 'Categories and tags' }]} />
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' }, gap: 3, alignItems: 'start' }}>
+        <SectionCard
+          title="Categories" disablePadding
+          action={<Button variant="outlined" size="small" onClick={() => open({ kind: 'category', name: '', description: '', parent: '', is_active: true })}>New Category</Button>}
+        >
+          <TableContainer sx={{ borderRadius: 0 }}>
+            <Table aria-label="Categories">
+              {head('Category')}
+              <TableBody>
+                {!categories ? waiting : categories.length === 0 ? (
+                  <TableRow><TableCell colSpan={3}><EmptyState compact icon={<FolderOutlined />} title="No categories yet" description="Every article needs one." /></TableCell></TableRow>
+                ) : categories.map((c) => (
+                  <TableRow key={c.id} hover>
+                    <TableCell>
+                      <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>
+                        {c.full_path || c.name}{!c.is_active && <Chip size="small" label="Not in use" sx={{ ml: 1 }} />}
+                      </Typography>
+                      {c.description && <Typography variant="body2" color="text.secondary">{c.description}</Typography>}
+                    </TableCell>
+                    <TableCell align="right">{c.article_count}</TableCell>
+                    {rowActions(
+                      c.name,
+                      () => open({ kind: 'category', id: c.id, name: c.name, description: c.description || '', parent: c.parent || '', is_active: c.is_active }),
+                      () => setToDelete({ kind: 'category', id: c.id, name: c.name, used: c.article_count }),
+                    )}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </SectionCard>
+
+        <SectionCard
+          title="Tags" disablePadding
+          action={<Button variant="outlined" size="small" onClick={() => open({ kind: 'tag', name: '', color: TAG_COLORS[0].value })}>New Tag</Button>}
+        >
+          <TableContainer sx={{ borderRadius: 0 }}>
+            <Table aria-label="Tags">
+              {head('Tag')}
+              <TableBody>
+                {!tags ? waiting : tags.length === 0 ? (
+                  <TableRow><TableCell colSpan={3}><EmptyState compact icon={<LabelOutlined />} title="No tags yet" description="Tags link articles across categories." /></TableCell></TableRow>
+                ) : tags.map((t) => (
+                  <TableRow key={t.id} hover>
+                    <TableCell sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}><Dot color={t.color} />{t.name}</TableCell>
+                    <TableCell align="right">{t.article_count}</TableCell>
+                    {rowActions(
+                      t.name,
+                      () => open({ kind: 'tag', id: t.id, name: t.name, color: t.color }),
+                      () => setToDelete({ kind: 'tag', id: t.id, name: t.name, used: t.article_count }),
+                    )}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+        </SectionCard>
       </Box>
 
-      {/* Error Alert */}
-      {error && (
-        <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 3 }}>
-          {error}
-        </Alert>
-      )}
-
-      {/* Two-column layout */}
-      <Grid container spacing={3}>
-        {/* Left Section: Categories */}
-        <Grid item xs={12} md={6}>
-          <Card>
-            <CardContent>
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <FolderIcon sx={{ color: '#FFA500' }} />
-                  <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                    Categories
-                  </Typography>
-                </Box>
-                <Button
-                  variant="contained"
-                  startIcon={<AddIcon />}
-                  onClick={() => handleOpenCategoryDialog()}
-                  sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#ff8c00' } }}
-                >
-                  Add Category
-                </Button>
-              </Box>
-
-              <Divider sx={{ mb: 2 }} />
-
-              {categoriesLoading ? (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                  <CircularProgress sx={{ color: '#FFA500' }} />
-                </Box>
-              ) : categories.length === 0 ? (
-                <Box sx={{ textAlign: 'center', py: 4 }}>
-                  <Typography variant="body2" color="text.secondary">
-                    No categories yet. Create your first category to organize articles.
-                  </Typography>
-                </Box>
-              ) : (
-                <List>
-                  {categories.map((category, index) => (
-                    <React.Fragment key={category.id}>
-                      <ListItem
-                        sx={{
-                          bgcolor: !category.is_active ? '#f5f5f5' : 'transparent',
-                          borderRadius: 1,
-                          mb: 1
-                        }}
-                      >
-                        <ListItemText
-                          primary={
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                              <Typography variant="body1" sx={{ fontWeight: 500 }}>
-                                {category.name}
-                              </Typography>
-                              {category.parent && (
-                                <Breadcrumbs separator="›" sx={{ fontSize: '0.875rem' }}>
-                                  <Typography variant="caption" color="text.secondary">
-                                    {getParentCategoryName(category.parent)}
-                                  </Typography>
-                                </Breadcrumbs>
-                              )}
-                              {!category.is_active && (
-                                <Chip label="Inactive" size="small" sx={{ height: 20 }} />
-                              )}
-                              <Chip
-                                label={`${category.article_count} articles`}
-                                size="small"
-                                sx={{ height: 20, bgcolor: '#FFA500', color: 'white' }}
-                              />
-                            </Box>
-                          }
-                          secondary={category.description}
-                        />
-                        <ListItemSecondaryAction>
-                          <Stack direction="row" spacing={1} alignItems="center">
-                            <Tooltip title={category.is_active ? 'Deactivate' : 'Activate'}>
-                              <Switch
-                                checked={category.is_active}
-                                onChange={() => handleToggleCategoryActive(category)}
-                                size="small"
-                                sx={{
-                                  '& .MuiSwitch-switchBase.Mui-checked': {
-                                    color: '#FFA500',
-                                  },
-                                  '& .MuiSwitch-switchBase.Mui-checked + .MuiSwitch-track': {
-                                    backgroundColor: '#FFA500',
-                                  },
-                                }}
-                              />
-                            </Tooltip>
-                            <Tooltip title="Edit">
-                              <IconButton
-                                size="small"
-                                onClick={() => handleOpenCategoryDialog(category)}
-                                sx={{ color: '#FFA500' }}
-                              >
-                                <EditIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                            <Tooltip title="Delete">
-                              <IconButton
-                                size="small"
-                                onClick={() => setDeletingCategory(category)}
-                                disabled={category.article_count > 0}
-                              >
-                                <DeleteIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                          </Stack>
-                        </ListItemSecondaryAction>
-                      </ListItem>
-                      {index < categories.length - 1 && <Divider />}
-                    </React.Fragment>
-                  ))}
-                </List>
-              )}
-            </CardContent>
-          </Card>
-        </Grid>
-
-        {/* Right Section: Tags */}
-        <Grid item xs={12} md={6}>
-          <Card>
-            <CardContent>
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <LabelIcon sx={{ color: '#FFA500' }} />
-                  <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                    Tags
-                  </Typography>
-                </Box>
-                <Button
-                  variant="contained"
-                  startIcon={<AddIcon />}
-                  onClick={() => handleOpenTagDialog()}
-                  sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#ff8c00' } }}
-                >
-                  Add Tag
-                </Button>
-              </Box>
-
-              <Divider sx={{ mb: 2 }} />
-
-              {tagsLoading ? (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                  <CircularProgress sx={{ color: '#FFA500' }} />
-                </Box>
-              ) : tags.length === 0 ? (
-                <Box sx={{ textAlign: 'center', py: 4 }}>
-                  <Typography variant="body2" color="text.secondary">
-                    No tags yet. Create tags to help categorize and filter articles.
-                  </Typography>
-                </Box>
-              ) : (
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2 }}>
-                  {tags.map((tag) => (
-                    <Card
-                      key={tag.id}
-                      sx={{
-                        minWidth: 180,
-                        borderLeft: `4px solid ${tag.color}`,
-                        position: 'relative'
-                      }}
-                    >
-                      <CardContent sx={{ pb: '16px !important' }}>
-                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', mb: 1 }}>
-                          <Chip
-                            label={tag.name}
-                            size="small"
-                            sx={{
-                              bgcolor: tag.color,
-                              color: 'white',
-                              fontWeight: 500
-                            }}
-                          />
-                          <Box>
-                            <Tooltip title="Edit">
-                              <IconButton
-                                size="small"
-                                onClick={() => handleOpenTagDialog(tag)}
-                                sx={{ color: '#FFA500' }}
-                              >
-                                <EditIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                            <Tooltip title="Delete">
-                              <IconButton
-                                size="small"
-                                onClick={() => setDeletingTag(tag)}
-                                disabled={tag.article_count > 0}
-                              >
-                                <DeleteIcon fontSize="small" />
-                              </IconButton>
-                            </Tooltip>
-                          </Box>
-                        </Box>
-                        <Typography variant="caption" color="text.secondary">
-                          {tag.article_count} {tag.article_count === 1 ? 'article' : 'articles'}
-                        </Typography>
-                      </CardContent>
-                    </Card>
-                  ))}
-                </Box>
-              )}
-            </CardContent>
-          </Card>
-        </Grid>
-      </Grid>
-
-      {/* Category Dialog */}
-      <Dialog
-        open={categoryDialogOpen}
-        onClose={handleCloseCategoryDialog}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>
-          {editingCategory ? 'Edit Category' : 'Add Category'}
-        </DialogTitle>
+      <Dialog open={Boolean(editing)} onClose={(_, reason) => { if (reason !== 'backdropClick') setEditing(null); }} maxWidth="xs" fullWidth aria-labelledby="kb-dialog">
+        <DialogTitle id="kb-dialog">{editing && `${editing.id ? 'Edit' : 'New'} ${editing.kind}`}</DialogTitle>
         <DialogContent>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 2 }}>
-            <TextField
-              label="Category Name"
-              value={categoryFormData.name}
-              onChange={(e) => setCategoryFormData({ ...categoryFormData, name: e.target.value })}
-              fullWidth
-              required
-            />
-            <TextField
-              label="Description"
-              value={categoryFormData.description}
-              onChange={(e) => setCategoryFormData({ ...categoryFormData, description: e.target.value })}
-              fullWidth
-              multiline
-              rows={3}
-            />
-            <FormControl fullWidth>
-              <InputLabel>Parent Category</InputLabel>
-              <Select
-                value={categoryFormData.parent}
-                onChange={(e) => setCategoryFormData({ ...categoryFormData, parent: e.target.value })}
-                label="Parent Category"
-              >
-                <MenuItem value="">
-                  <em>None (Top Level)</em>
-                </MenuItem>
-                {categories
-                  .filter(c => !editingCategory || c.id !== editingCategory.id)
-                  .map((cat) => (
-                    <MenuItem key={cat.id} value={cat.id}>
-                      {cat.full_path}
-                    </MenuItem>
-                  ))}
-              </Select>
-            </FormControl>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={categoryFormData.is_active}
-                  onChange={(e) => setCategoryFormData({ ...categoryFormData, is_active: e.target.checked })}
-                  sx={{
-                    '& .MuiSwitch-switchBase.Mui-checked': {
-                      color: '#FFA500',
-                    },
-                    '& .MuiSwitch-switchBase.Mui-checked + .MuiSwitch-track': {
-                      backgroundColor: '#FFA500',
-                    },
-                  }}
-                />
-              }
-              label="Active"
-            />
-          </Box>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleCloseCategoryDialog}>Cancel</Button>
-          <Button
-            onClick={handleSaveCategory}
-            variant="contained"
-            disabled={saving}
-            sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#ff8c00' } }}
-          >
-            {saving ? <CircularProgress size={24} /> : editingCategory ? 'Update' : 'Create'}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Tag Dialog */}
-      <Dialog
-        open={tagDialogOpen}
-        onClose={handleCloseTagDialog}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>
-          {editingTag ? 'Edit Tag' : 'Add Tag'}
-        </DialogTitle>
-        <DialogContent>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 2 }}>
-            <TextField
-              label="Tag Name"
-              value={tagFormData.name}
-              onChange={(e) => setTagFormData({ ...tagFormData, name: e.target.value })}
-              fullWidth
-              required
-            />
-            <FormControl fullWidth>
-              <InputLabel>Color</InputLabel>
-              <Select
-                value={tagFormData.color}
-                onChange={(e) => setTagFormData({ ...tagFormData, color: e.target.value })}
-                label="Color"
-                renderValue={(value) => (
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <Box
-                      sx={{
-                        width: 20,
-                        height: 20,
-                        borderRadius: '50%',
-                        bgcolor: value,
-                        border: '1px solid #ccc'
-                      }}
-                    />
-                    {TAG_COLORS.find(c => c.value === value)?.label || 'Custom'}
-                  </Box>
-                )}
-              >
-                {TAG_COLORS.map((color) => (
-                  <MenuItem key={color.value} value={color.value}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                      <Box
-                        sx={{
-                          width: 20,
-                          height: 20,
-                          borderRadius: '50%',
-                          bgcolor: color.value,
-                          border: '1px solid #ccc'
-                        }}
-                      />
-                      {color.label}
-                    </Box>
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-            <Box>
-              <Typography variant="caption" color="text.secondary">
-                Preview:
-              </Typography>
-              <Box sx={{ mt: 1 }}>
-                <Chip
-                  label={tagFormData.name || 'Tag Name'}
-                  sx={{
-                    bgcolor: tagFormData.color,
-                    color: 'white',
-                    fontWeight: 500
-                  }}
-                />
-              </Box>
+          {editing && (
+            <Box sx={{ display: 'grid', gap: 2, mt: 1 }}>
+              <TextField autoFocus fullWidth required label="Name" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+              {editing.kind === 'category' ? (
+                <>
+                  <TextField fullWidth multiline rows={2} label="Description" value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
+                  <FormControl fullWidth>
+                    <InputLabel id="kb-parent" shrink>Part of</InputLabel>
+                    <Select labelId="kb-parent" label="Part of" displayEmpty notched value={editing.parent} onChange={(e) => setEditing({ ...editing, parent: e.target.value })}>
+                      <MenuItem value="">None (top level)</MenuItem>
+                      {(categories || []).filter((c) => !editing.id || !isBelow(c, editing.id)).map((c) => <MenuItem key={c.id} value={c.id}>{c.full_path || c.name}</MenuItem>)}
+                    </Select>
+                  </FormControl>
+                  <FormControlLabel label="In use" control={<Switch checked={editing.is_active} onChange={(e) => setEditing({ ...editing, is_active: e.target.checked })} />} />
+                </>
+              ) : (
+                <FormControl fullWidth>
+                  <InputLabel id="kb-color">Colour</InputLabel>
+                  <Select labelId="kb-color" label="Colour" value={editing.color} onChange={(e) => setEditing({ ...editing, color: e.target.value })}>
+                    {!TAG_COLORS.some((c) => c.value === editing.color) && <MenuItem value={editing.color}><Dot color={editing.color} />{editing.color}</MenuItem>}
+                    {TAG_COLORS.map((c) => <MenuItem key={c.value} value={c.value}><Dot color={c.value} />{c.label}</MenuItem>)}
+                  </Select>
+                </FormControl>
+              )}
             </Box>
-          </Box>
+          )}
+          {formError && <Alert severity="error" sx={{ mt: 2 }}>{formError}</Alert>}
         </DialogContent>
         <DialogActions>
-          <Button onClick={handleCloseTagDialog}>Cancel</Button>
-          <Button
-            onClick={handleSaveTag}
-            variant="contained"
-            disabled={saving}
-            sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#ff8c00' } }}
-          >
-            {saving ? <CircularProgress size={24} /> : editingTag ? 'Update' : 'Create'}
-          </Button>
+          <Button onClick={() => setEditing(null)}>Cancel</Button>
+          <Button variant="contained" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
         </DialogActions>
       </Dialog>
 
-      {/* Delete Category Confirmation */}
-      <Dialog
-        open={!!deletingCategory}
-        onClose={() => setDeletingCategory(null)}
-        maxWidth="sm"
+      <ConfirmDialog
+        open={Boolean(toDelete)} title={`Delete the ${toDelete?.kind || 'tag'} “${toDelete?.name || ''}”?`} confirmLabel="Delete" destructive onClose={() => setToDelete(null)}
+        onConfirm={async () => {
+          if (!toDelete) return;
+          await (toDelete.kind === 'category' ? api.deleteKBCategory(toDelete.id) : api.deleteKBTag(toDelete.id));
+          load();
+        }}
       >
-        <DialogTitle>Delete Category</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete the category "{deletingCategory?.name}"?
-          </Typography>
-          {deletingCategory && deletingCategory.article_count > 0 && (
-            <Alert severity="warning" sx={{ mt: 2 }}>
-              This category has {deletingCategory.article_count} article(s). You cannot delete a category with articles.
-            </Alert>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeletingCategory(null)}>Cancel</Button>
-          <Button
-            onClick={handleDeleteCategory}
-            variant="contained"
-            color="error"
-            disabled={saving || (deletingCategory?.article_count || 0) > 0}
-          >
-            {saving ? <CircularProgress size={24} /> : 'Delete'}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Delete Tag Confirmation */}
-      <Dialog
-        open={!!deletingTag}
-        onClose={() => setDeletingTag(null)}
-        maxWidth="sm"
-      >
-        <DialogTitle>Delete Tag</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete the tag "{deletingTag?.name}"?
-          </Typography>
-          {deletingTag && deletingTag.article_count > 0 && (
-            <Alert severity="warning" sx={{ mt: 2 }}>
-              This tag is used by {deletingTag.article_count} article(s). You cannot delete a tag that is in use.
-            </Alert>
-          )}
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeletingTag(null)}>Cancel</Button>
-          <Button
-            onClick={handleDeleteTag}
-            variant="contained"
-            color="error"
-            disabled={saving || (deletingTag?.article_count || 0) > 0}
-          >
-            {saving ? <CircularProgress size={24} /> : 'Delete'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+        {toDelete?.kind === 'tag' && toDelete.used > 0 ? `It will be taken off ${toDelete.used} ${toDelete.used === 1 ? 'article' : 'articles'}.`
+          : toDelete && toDelete.used > 0 ? 'Articles still use it. Move them first, or switch the category off with Edit.' : 'This cannot be undone.'}
+      </ConfirmDialog>
     </Box>
   );
 };

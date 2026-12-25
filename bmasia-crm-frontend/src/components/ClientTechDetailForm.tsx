@@ -332,25 +332,21 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
   };
 
   const isEditMode = Boolean(detail);
+  const outletMissing = error === 'Outlet Name is required';
 
   return (
     <>
       <LocalizationProvider dateAdapter={AdapterDateFns}>
-      <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+      {/* A click beside the form must not throw away what was typed. */}
+      <Dialog open={open} onClose={(_, reason) => { if (reason !== 'backdropClick') onClose(); }} maxWidth="md" fullWidth>
         <DialogTitle>
-          {isEditMode ? 'Edit Client Tech Detail' : 'New Client Tech Detail'}
+          {isEditMode ? 'Edit site tech details' : 'New site tech details'}
         </DialogTitle>
 
         <DialogContent dividers>
           <Box sx={{ pt: 1 }}>
-            {error && (
-              <Alert severity="error" sx={{ mb: 2 }}>
-                {error}
-              </Alert>
-            )}
-
             {/* Section 1: Client & Location */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 Client and Location
               </Typography>
@@ -378,11 +374,11 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
                 <Grid item xs={12} sm={6}>
                   <FormControl fullWidth disabled={!form.company || zonesLoading}>
                     <InputLabel>
-                      {zonesLoading ? 'Loading zones...' : 'Zone (optional)'}
+                      {zonesLoading ? 'Loading zones…' : 'Zone (optional)'}
                     </InputLabel>
                     <Select
                       value={form.zone}
-                      label={zonesLoading ? 'Loading zones...' : 'Zone (optional)'}
+                      label={zonesLoading ? 'Loading zones…' : 'Zone (optional)'}
                       onChange={(e) => handleZoneChange(e.target.value as string)}
                     >
                       <MenuItem value="">
@@ -405,24 +401,25 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
                     value={form.outlet_name}
                     onChange={(e) => handleFieldChange('outlet_name', e.target.value)}
                     required
-                    placeholder="e.g., Restaurant Ground Floor"
-                    helperText="Auto-fills from zone selection but can be edited freely"
+                    error={outletMissing && !form.outlet_name.trim()}
+                    placeholder="For example Restaurant Ground Floor"
+                    helperText={outletMissing && !form.outlet_name.trim() ? 'Outlet Name is required' : 'Filled in from the zone; you can change it'}
                   />
                 </Grid>
 
-                {/* Platform Type */}
+                {/* Product */}
                 <Grid item xs={12} sm={6}>
                   <FormControl fullWidth>
-                    <InputLabel>Platform Type</InputLabel>
+                    <InputLabel>Product</InputLabel>
                     <Select
                       value={form.platform_type}
-                      label="Platform Type"
+                      label="Product"
                       onChange={(e) => handleFieldChange('platform_type', e.target.value as string)}
                     >
                       <MenuItem value="">
                         <em>Not specified</em>
                       </MenuItem>
-                      <MenuItem value="soundtrack">Soundtrack Your Brand</MenuItem>
+                      <MenuItem value="soundtrack">Soundtrack</MenuItem>
                       <MenuItem value="beatbreeze">Beat Breeze</MenuItem>
                       <MenuItem value="bms">BMS</MenuItem>
                       <MenuItem value="dm">DM</MenuItem>
@@ -430,13 +427,13 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
                   </FormControl>
                 </Grid>
 
-                {/* SYB Account Type */}
+                {/* Soundtrack plan */}
                 <Grid item xs={12} sm={6}>
                   <FormControl fullWidth>
-                    <InputLabel>SYB Account Type</InputLabel>
+                    <InputLabel>Soundtrack plan</InputLabel>
                     <Select
                       value={form.syb_account_type}
-                      label="SYB Account Type"
+                      label="Soundtrack plan"
                       onChange={(e) => handleFieldChange('syb_account_type', e.target.value as string)}
                     >
                       <MenuItem value="">
@@ -451,7 +448,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 1.5: Music Zones (this Company) — duplicate of the Company-page Zones tab for Tech Support convenience */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
                 <Typography variant="subtitle1" fontWeight={600}>
                   Music Zones (this Company)
@@ -536,7 +533,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 2: Remote Access */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 Remote Access
               </Typography>
@@ -581,7 +578,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 3: System Configuration */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 System Configuration
               </Typography>
@@ -635,7 +632,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 4: Dates and Licensing */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 Dates and Licensing
               </Typography>
@@ -696,7 +693,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 5: PC Specifications */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 PC Specifications
               </Typography>
@@ -835,7 +832,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 5: Audio Equipment */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 Audio Equipment
               </Typography>
@@ -888,7 +885,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             </Paper>
 
             {/* Section 6: Links & Notes */}
-            <Paper sx={{ p: 2, mb: 2 }}>
+            <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
               <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 2 }}>
                 Links and Notes
               </Typography>
@@ -906,7 +903,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
                 <Grid item xs={12} sm={6}>
                   <TextField
                     fullWidth
-                    label="SYB Schedules Link"
+                    label="Soundtrack Schedules Link"
                     value={form.syb_schedules_link}
                     onChange={(e) => handleFieldChange('syb_schedules_link', e.target.value)}
                     placeholder="https://..."
@@ -929,6 +926,8 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
           </Box>
         </DialogContent>
 
+        {/* Next to the buttons: the form is long, and a message at its top is out of sight. */}
+        {error && <Alert severity="error" sx={{ mx: 3, mt: 2 }}>{error}</Alert>}
         <DialogActions sx={{ px: 3, py: 2 }}>
           <Button onClick={onClose} disabled={loading}>
             Cancel
@@ -939,7 +938,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
             disabled={loading}
             startIcon={loading ? <CircularProgress size={18} /> : undefined}
           >
-            {loading ? 'Saving...' : (isEditMode ? 'Save Changes' : 'Create')}
+            {loading ? 'Saving…' : (isEditMode ? 'Save Changes' : 'Create')}
           </Button>
         </DialogActions>
       </Dialog>
@@ -949,7 +948,7 @@ const ClientTechDetailForm: React.FC<ClientTechDetailFormProps> = ({
         open={successOpen}
         autoHideDuration={3000}
         onClose={() => setSuccessOpen(false)}
-        message={isEditMode ? 'Client tech detail updated' : 'Client tech detail created'}
+        message={isEditMode ? 'Tech details saved' : 'Tech details added'}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       />
     </>

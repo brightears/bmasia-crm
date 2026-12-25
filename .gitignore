@@ -82,3 +82,6 @@ frontend.log
 
 # Runtime files
 runtime.txt.bak
+
+# Local demo copy (docs/local-demo.md)
+.demo/

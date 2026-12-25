@@ -249,11 +249,13 @@ describe('companies that load after the quote', () => {
   });
 });
 
-test('opening the quote again after cancelling fills in 7% again', () => {
+test('opening the quote again after cancelling fills in 7% again', async () => {
   const quote = typical();
   const { rerender } = render(form(quote));
   setRate(0, '0');
   fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  await waitFor(() => expect(screen.queryByText('Discard your changes?')).not.toBeInTheDocument());
   rerender(form(quote, { open: false }));
   rerender(form(quote));
   expect(rates()).toEqual([7]);
