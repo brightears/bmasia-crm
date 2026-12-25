@@ -11,6 +11,7 @@ import {
 } from '@mui/material';
 import ApiService from '../services/api';
 import { Contact } from '../types';
+import { SendAnswer } from '../utils/documentEmail';
 import EmailSendDialog, { EmailSendData, pickableContacts } from './EmailSendDialog';
 
 /**
@@ -35,8 +36,9 @@ interface RecipientFallbackProps {
   companyId: string;
   companyName: string;
   onClose: () => void;
-  onSendEmail: (data: EmailSendData) => Promise<void>;
-  onSent: () => void;
+  onSendEmail: (data: EmailSendData) => Promise<SendAnswer | void>;
+  /** Gets the sentence that says who got the email. */
+  onSent: (result: string) => void;
 }
 
 /**
@@ -65,9 +67,9 @@ const RecipientFallback: React.FC<RecipientFallbackProps> = ({
     setLoadError('');
     try {
       const company: any = await ApiService.getCompany(companyId);
-      const pickable = pickableContacts((company?.contacts || []) as Contact[]);
-      setContacts(pickable);
-      setPickerOpen(pickable.length > 0);
+      const all = (company?.contacts || []) as Contact[];
+      setContacts(all);
+      setPickerOpen(pickableContacts(all).length > 0);
     } catch {
       setLoadError('The contacts could not be loaded.');
     }
@@ -84,7 +86,7 @@ const RecipientFallback: React.FC<RecipientFallbackProps> = ({
             {' '}to switch the email setting on or add an email address, or choose the recipients for this
             {documentType === 'invoice' ? ' invoice' : ' quote'} now.
           </Typography>
-          {contacts && contacts.length === 0 && (
+          {contacts && pickableContacts(contacts).length === 0 && (
             <Alert severity="info" sx={{ mt: 2 }}>
               This company has no active contact with an email address. Activate or add one on its contacts page.
             </Alert>
@@ -96,7 +98,7 @@ const RecipientFallback: React.FC<RecipientFallbackProps> = ({
           <Button variant="contained" onClick={choose}>Choose recipients</Button>
         </DialogActions>
       </Dialog>
-      {pickerOpen && contacts && contacts.length > 0 && (
+      {pickerOpen && contacts && (
         <EmailSendDialog
           standardEmail
           chooseRecipients
@@ -108,7 +110,7 @@ const RecipientFallback: React.FC<RecipientFallbackProps> = ({
           companyName={companyName}
           contacts={contacts}
           onSendEmail={onSendEmail}
-          onSendSuccess={() => { setPickerOpen(false); onSent(); }}
+          onSendSuccess={(result) => { setPickerOpen(false); onSent(result); }}
         />
       )}
     </>

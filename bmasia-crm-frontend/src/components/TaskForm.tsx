@@ -1,30 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  TextField,
-  Box,
-  GridLegacy as Grid,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Typography,
-  CircularProgress,
-  Alert,
-  InputAdornment,
-  IconButton,
+  Alert, Autocomplete, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, GridLegacy as Grid,
+  InputLabel, MenuItem, Select, TextField,
 } from '@mui/material';
-import {
-  Close as CloseIcon,
-  Person as PersonIcon,
-  Business as BusinessIcon,
-  Schedule as ScheduleIcon,
-  Flag as FlagIcon,
-} from '@mui/icons-material';
 import { DatePicker } from '@mui/x-date-pickers';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
@@ -34,41 +12,20 @@ import {
   Company,
 } from '../types';
 import CompanyRecordSelect from './CompanyRecordSelect';
-import { logApiError } from '../utils/logApiError';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { useDiscardGuard } from '../hooks/useDiscardGuard';
+import { TASK_PRIORITIES, TASK_STATUSES, TASK_TYPES } from '../utils/taskList';
 
 interface TaskFormProps {
   open: boolean;
   onClose: () => void;
-  onSave: (task: Partial<Task>) => void;
+  /** Rejects when the task was not saved; the form then stays open. */
+  onSave: (task: Partial<Task>) => Promise<void>;
   task?: Task | null;
   mode: 'create' | 'edit';
   users: User[];
   companies: Company[];
-  initialTaskType?: string | null;
 }
-
-const priorityOptions = [
-  { value: 'Low', label: 'Low', color: '#4caf50' },
-  { value: 'Medium', label: 'Medium', color: '#2196f3' },
-  { value: 'High', label: 'High', color: '#ff9800' },
-  { value: 'Urgent', label: 'Urgent', color: '#f44336' },
-];
-
-const statusOptions = [
-  { value: 'To Do', label: 'To Do' },
-  { value: 'In Progress', label: 'In Progress' },
-  { value: 'Done', label: 'Done' },
-  { value: 'On Hold', label: 'On Hold' },
-  { value: 'Cancelled', label: 'Cancelled' },
-];
-
-const taskTypeOptions = [
-  { value: 'Call', label: 'Call' },
-  { value: 'Email', label: 'Email' },
-  { value: 'Follow-up', label: 'Follow-up' },
-  { value: 'Meeting', label: 'Meeting' },
-  { value: 'Other', label: 'Other' },
-];
 
 const TaskForm: React.FC<TaskFormProps> = ({
   open,
@@ -78,7 +35,6 @@ const TaskForm: React.FC<TaskFormProps> = ({
   mode,
   users,
   companies,
-  initialTaskType,
 }) => {
   const [formData, setFormData] = useState<Partial<Task>>({
     title: '',
@@ -96,6 +52,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const guard = useDiscardGuard(open, onClose);
 
   useEffect(() => {
     if (task) {
@@ -104,14 +61,12 @@ const TaskForm: React.FC<TaskFormProps> = ({
         due_date: task.due_date || undefined,
       });
     } else {
-      // Use initialTaskType if provided, otherwise default to 'Other'
-      const taskType = (initialTaskType || 'Other') as Task['task_type'];
       setFormData({
         title: '',
         description: '',
         priority: 'Medium',
         status: 'To Do',
-        task_type: taskType,
+        task_type: 'Other',
         due_date: undefined,
         company: '',
         assigned_to: undefined,
@@ -121,7 +76,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
       });
     }
     setError(null);
-  }, [task, open, initialTaskType]);
+  }, [task, open]);
 
   const handleChange = (field: keyof Task, value: any) => {
     setFormData(prev => ({
@@ -156,8 +111,9 @@ const TaskForm: React.FC<TaskFormProps> = ({
         ...formData,
         title: formData.title?.trim(),
         description: formData.description?.trim() || '',
-        due_date: formData.due_date || undefined,
-        // null, because the API keeps the stored record when the field is left out
+        // null, because the API keeps the stored value when a field is left out
+        due_date: formData.due_date || null,
+        assigned_to: formData.assigned_to || null,
         related_opportunity: formData.related_opportunity || null,
         related_contract: formData.related_contract || null,
         related_contact: formData.related_contact || null,
@@ -167,226 +123,86 @@ const TaskForm: React.FC<TaskFormProps> = ({
       onClose();
     } catch (error: any) {
       logApiError('Error saving task:', error);
-      setError(error.message || 'Failed to save task');
+      setError(apiErrorMessage(error, error.response ? 'The task could not be saved.' : error.message || 'The task could not be saved.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleClose = () => {
-    if (!loading) {
-      onClose();
-    }
-  };
-
-  const getCompanyName = (companyId: string) => {
-    return companies.find(c => c.id === companyId)?.name || '';
-  };
-
-  const getUserName = (userId: string) => {
-    const user = users.find(u => u.id === userId);
-    return user ? `${user.first_name} ${user.last_name}` : '';
-  };
+  const select = (label: string, field: 'priority' | 'status' | 'task_type', options: string[]) => (
+    <FormControl fullWidth>
+      <InputLabel id={`task-form-${field}`}>{label}</InputLabel>
+      <Select
+        labelId={`task-form-${field}`} label={label} value={formData[field] || ''} disabled={loading}
+        onChange={(e) => handleChange(field, e.target.value)}
+      >
+        {options.map((option) => <MenuItem key={option} value={option}>{option}</MenuItem>)}
+      </Select>
+    </FormControl>
+  );
 
   return (
     <LocalizationProvider dateAdapter={AdapterDateFns}>
       <Dialog
-        open={open}
-        onClose={handleClose}
-        maxWidth="md"
-        fullWidth
-        PaperProps={{
-          component: 'form',
-          onSubmit: handleSubmit,
-        }}
+        open={open} onClose={(event, reason) => { if (!loading) guard.onDialogClose(event, reason); }} maxWidth="md" fullWidth aria-labelledby="task-form-title"
+        PaperProps={{ component: 'form', onSubmit: handleSubmit }}
       >
-        <DialogTitle>
-          <Box display="flex" justifyContent="space-between" alignItems="center">
-            <Typography variant="h6">
-              {mode === 'create' ? 'Create New Task' : 'Edit Task'}
-            </Typography>
-            <IconButton onClick={handleClose} disabled={loading}>
-              <CloseIcon />
-            </IconButton>
-          </Box>
-        </DialogTitle>
+        <DialogTitle id="task-form-title">{mode === 'create' ? 'New Task' : 'Edit Task'}</DialogTitle>
 
-        <DialogContent dividers>
-          {error && (
-            <Alert severity="error" sx={{ mb: 2 }}>
-              {error}
-            </Alert>
-          )}
+        <DialogContent dividers {...guard.contentProps}>
+          {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
 
-          <Grid container spacing={3}>
-            {/* Basic Information */}
-            <Grid item xs={12}>
-              <Typography variant="h6" gutterBottom>
-                Basic Information
-              </Typography>
-            </Grid>
-
+          <Grid container spacing={2}>
             <Grid item xs={12}>
               <TextField
-                required
-                fullWidth
-                label="Task Title"
-                value={formData.title || ''}
+                required fullWidth label="Task Title" value={formData.title || ''} disabled={loading}
                 onChange={(e) => handleChange('title', e.target.value)}
-                disabled={loading}
-                InputProps={{
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <FlagIcon />
-                    </InputAdornment>
-                  ),
-                }}
               />
             </Grid>
-
             <Grid item xs={12}>
               <TextField
-                fullWidth
-                multiline
-                rows={3}
-                label="Description"
-                value={formData.description || ''}
+                fullWidth multiline minRows={3} label="Description" value={formData.description || ''} disabled={loading}
                 onChange={(e) => handleChange('description', e.target.value)}
-                disabled={loading}
               />
             </Grid>
-
             <Grid item xs={12} sm={6}>
-              <FormControl fullWidth required>
-                <InputLabel>Company</InputLabel>
-                <Select
-                  value={formData.company || ''}
-                  label="Company *"
-                  onChange={(e) => handleCompanyChange(e.target.value)}
-                  disabled={loading}
-                  startAdornment={
-                    <InputAdornment position="start">
-                      <BusinessIcon />
-                    </InputAdornment>
-                  }
-                >
-                  {companies.map((company) => (
-                    <MenuItem key={company.id} value={company.id}>
-                      {company.name}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+              <Autocomplete
+                options={companies} disabled={loading} disableClearable={Boolean(formData.company) as any}
+                getOptionLabel={(company) => company.name}
+                renderOption={(props, company) => <li {...props} key={company.id}>{company.name}</li>}
+                value={companies.find((company) => company.id === formData.company) || null as any}
+                onChange={(_, company: Company | null) => handleCompanyChange(company?.id || '')}
+                renderInput={(params) => <TextField {...params} label="Company" required />}
+              />
             </Grid>
-
             <Grid item xs={12} sm={6}>
               <FormControl fullWidth>
-                <InputLabel>Assignee</InputLabel>
+                <InputLabel id="task-form-assignee">Assignee</InputLabel>
                 <Select
-                  value={formData.assigned_to || ''}
-                  label="Assignee"
-                  onChange={(e) => handleChange('assigned_to', e.target.value || undefined)}
-                  disabled={loading}
-                  startAdornment={
-                    <InputAdornment position="start">
-                      <PersonIcon />
-                    </InputAdornment>
-                  }
+                  labelId="task-form-assignee" label="Assignee" value={formData.assigned_to || ''} disabled={loading}
+                  onChange={(e) => handleChange('assigned_to', e.target.value)}
                 >
-                  <MenuItem value="">
-                    <em>Unassigned</em>
-                  </MenuItem>
+                  <MenuItem value=""><em>Unassigned</em></MenuItem>
+                  {formData.assigned_to && !users.some((user) => user.id === formData.assigned_to) && (
+                    <MenuItem value={formData.assigned_to}>{formData.assigned_to_name || 'Current assignee'}</MenuItem>
+                  )}
                   {users.map((user) => (
-                    <MenuItem key={user.id} value={user.id}>
-                      {user.first_name} {user.last_name}
-                    </MenuItem>
+                    <MenuItem key={user.id} value={user.id}>{`${user.first_name} ${user.last_name}`.trim() || user.username}</MenuItem>
                   ))}
                 </Select>
               </FormControl>
             </Grid>
-
-            <Grid item xs={12} sm={4}>
-              <FormControl fullWidth>
-                <InputLabel>Priority</InputLabel>
-                <Select
-                  value={formData.priority || 'Medium'}
-                  label="Priority"
-                  onChange={(e) => handleChange('priority', e.target.value)}
-                  disabled={loading}
-                >
-                  {priorityOptions.map((option) => (
-                    <MenuItem key={option.value} value={option.value}>
-                      <Box display="flex" alignItems="center" gap={1}>
-                        <Box
-                          width={12}
-                          height={12}
-                          borderRadius="50%"
-                          bgcolor={option.color}
-                        />
-                        {option.label}
-                      </Box>
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid item xs={12} sm={4}>
-              <FormControl fullWidth>
-                <InputLabel>Status</InputLabel>
-                <Select
-                  value={formData.status || 'To Do'}
-                  label="Status"
-                  onChange={(e) => handleChange('status', e.target.value)}
-                  disabled={loading}
-                >
-                  {statusOptions.map((option) => (
-                    <MenuItem key={option.value} value={option.value}>
-                      {option.label}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
-
-            <Grid item xs={12} sm={4}>
+            <Grid item xs={12} sm={6}>
               <DatePicker
-                label="Due Date"
+                label="Due Date" format="d MMM yyyy" disabled={loading}
                 value={formData.due_date ? new Date(formData.due_date) : null}
-                onChange={(date) => handleChange('due_date', date?.toISOString())}
-                disabled={loading}
-                slotProps={{
-                  textField: {
-                    fullWidth: true,
-                    InputProps: {
-                      startAdornment: (
-                        <InputAdornment position="start">
-                          <ScheduleIcon />
-                        </InputAdornment>
-                      ),
-                    },
-                  },
-                }}
+                onChange={(date) => handleChange('due_date', date && !Number.isNaN(date.getTime()) ? date.toISOString() : null)}
+                slotProps={{ textField: { fullWidth: true }, field: { clearable: true } }}
               />
             </Grid>
-
-            <Grid item xs={12} sm={6}>
-              <FormControl fullWidth>
-                <InputLabel>Task Type</InputLabel>
-                <Select
-                  value={formData.task_type || 'Other'}
-                  label="Task Type"
-                  onChange={(e) => handleChange('task_type', e.target.value)}
-                  disabled={loading}
-                >
-                  {taskTypeOptions.map((option) => (
-                    <MenuItem key={option.value} value={option.value}>
-                      {option.label}
-                    </MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
-            </Grid>
+            <Grid item xs={12} sm={6}>{select('Task Type', 'task_type', TASK_TYPES)}</Grid>
+            <Grid item xs={12} sm={6}>{select('Priority', 'priority', TASK_PRIORITIES)}</Grid>
+            <Grid item xs={12} sm={6}>{select('Status', 'status', TASK_STATUSES)}</Grid>
 
             <Grid item xs={12} sm={6}>
               <CompanyRecordSelect
@@ -430,7 +246,7 @@ const TaskForm: React.FC<TaskFormProps> = ({
         </DialogContent>
 
         <DialogActions>
-          <Button onClick={handleClose} disabled={loading}>
+          <Button onClick={guard.requestClose} disabled={loading}>
             Cancel
           </Button>
           <Button
@@ -439,10 +255,11 @@ const TaskForm: React.FC<TaskFormProps> = ({
             disabled={loading || !formData.title?.trim() || !formData.company}
             startIcon={loading ? <CircularProgress size={16} /> : null}
           >
-            {loading ? 'Saving...' : mode === 'create' ? 'Create Task' : 'Update Task'}
+            {loading ? 'Saving…' : mode === 'create' ? 'Create Task' : 'Update Task'}
           </Button>
         </DialogActions>
       </Dialog>
+      {guard.question}
     </LocalizationProvider>
   );
 };

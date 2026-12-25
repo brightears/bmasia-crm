@@ -1,558 +1,130 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  TextField,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  Chip,
-  InputAdornment,
-  Alert,
-  CircularProgress,
-  MenuItem,
-  Select,
-  FormControl,
-  InputLabel,
-  GridLegacy as Grid,
-  IconButton,
-  Menu,
-  ListItemIcon,
-  ListItemText,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Tabs,
-  Tab,
+  Alert, Box, Button, Chip, InputAdornment, Paper, Skeleton, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination,
+  TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  Add,
-  Search,
-  MoreVert,
-  Edit,
-  Delete,
-  Visibility,
-  FileCopy,
-  Timeline,
-  Archive,
-} from '@mui/icons-material';
+import { Add, Search, TimelineOutlined } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
-import { EmailSequence, ApiResponse } from '../types';
+import { EmailSequence } from '../types';
 import InterruptedSteps from '../components/InterruptedSteps';
 import ApiService from '../services/api';
 import SequenceForm from '../components/SequenceForm';
-import { formatDate as formatDisplayDate, formatMoney } from '../theme';
-import { useListState } from '../hooks/useListState';
+import { EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
+import { formatDate, humanize } from '../theme';
+import { AUTOMATION_STATUSES, automationTone, automationTypeLabel, isAutomatic } from '../utils/emailAutomations';
+import { loadAll } from '../utils/loadAll';
 import { logApiError } from '../utils/logApiError';
+
+const STATUSES = [{ value: '', label: 'All' }, ...AUTOMATION_STATUSES];
+const TYPES = [{ value: '', label: 'All' }, { value: 'auto', label: 'Automatic' }, { value: 'manual', label: 'Started by hand' }];
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
 
 const EmailAutomations: React.FC = () => {
   const navigate = useNavigate();
   const [sequences, setSequences] = useState<EmailSequence[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  // Search, filters, sort and page live in the address, so Back returns to the same view.
-  const list = useListState(
-    { q: '', status: '', type: 'all' as string, page: 0, size: 25 },
-    { status: ['', 'active', 'paused', 'archived'], type: ['all', 'auto', 'manual'] }
-  );
-  const [search, setSearch] = list.bind('q');
-  const [statusFilter, setStatusFilter] = list.bind('status');
-  const [typeFilter, setTypeFilter] = list.bind('type');
-  const [page, setPage] = list.bind('page');
-  const [rowsPerPage, setRowsPerPage] = list.bind('size');
-  // The box's own text, written to the address shortly after typing stops.
-  const searchBox = useListSearchBox(search, (text) => {
-    setSearch(text);
-    setPage(0);
-  });
-  const [totalCount, setTotalCount] = useState(0);
-
-  // Form modal state
   const [formOpen, setFormOpen] = useState(false);
-  const [editingSequence, setEditingSequence] = useState<EmailSequence | null>(null);
 
-  // Menu state
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [selectedSequence, setSelectedSequence] = useState<EmailSequence | null>(null);
+  // Search, filters and page live in the address, so Back returns to the same view.
+  const list = useListState({ q: '', status: '', type: '', page: 0, size: 25 }, { status: STATUSES.map((s) => s.value), type: TYPES.map((t) => t.value) });
+  const { q, status, type, page, size } = list.values;
+  const setFilter = (key: 'q' | 'status' | 'type') => (value: string) => { list.set(key, value); list.set('page', 0); };
+  const searchBox = useListSearchBox(q, setFilter('q'));
 
-  // Delete confirmation state
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [deletingSequence, setDeletingSequence] = useState<EmailSequence | null>(null);
-
-  const loadSequences = useCallback(async () => {
+  // The server has no filter for the type, so all of them are loaded and filtered here.
+  const latest = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++latest.current;
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-      const params: any = {
-        page: page + 1,
-        page_size: rowsPerPage,
-      };
-
-      if (search) params.search = search;
-      if (statusFilter) params.status = statusFilter;
-
-      // Add type filter
-      if (typeFilter === 'auto') {
-        params.sequence_type__startswith = 'auto_';
-      } else if (typeFilter === 'manual') {
-        params.sequence_type = 'manual';
-      }
-
-      console.log('Loading email automations with params:', params);
-      const response: ApiResponse<EmailSequence> = await ApiService.getEmailSequences(params);
-
-      setSequences(response.results || []);
-      setTotalCount(response.count || 0);
-    } catch (err: any) {
+      const all = await loadAll<EmailSequence>((params) => ApiService.getEmailSequences({ ...params, ...(q && { search: q }), ...(status && { status }) }));
+      if (request === latest.current) setSequences(all);
+    } catch (err) {
+      if (request !== latest.current) return;
       logApiError('Email automations error:', err);
-      setError(`Failed to load email automations: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
+      setError('The email automations could not be loaded.');
       setSequences([]);
-      setTotalCount(0);
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
-  }, [page, rowsPerPage, search, statusFilter, typeFilter]);
+  }, [q, status]);
+  useEffect(() => { load(); }, [load]);
 
-  useEffect(() => {
-    loadSequences();
-  }, [loadSequences]);
-
-  const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    searchBox.onChange(event.target.value);
-  };
-
-  const handleTypeFilterChange = (event: React.SyntheticEvent, newValue: string) => {
-    setTypeFilter(newValue);
-    setPage(0);
-  };
-
-  const handleChangePage = (event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
-
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleMenuOpen = (event: React.MouseEvent<HTMLElement>, sequence: EmailSequence) => {
-    setAnchorEl(event.currentTarget);
-    setSelectedSequence(sequence);
-  };
-
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-    setSelectedSequence(null);
-  };
-
-  const handleCreateSequence = () => {
-    setEditingSequence(null);
-    setFormOpen(true);
-  };
-
-  const handleViewDetails = (sequence: EmailSequence) => {
-    navigate(`/email-automations/${sequence.id}`);
-    handleMenuClose();
-  };
-
-  const handleEditSequence = (sequence: EmailSequence) => {
-    setEditingSequence(sequence);
-    setFormOpen(true);
-    handleMenuClose();
-  };
-
-  const handleDuplicateSequence = async (sequence: EmailSequence) => {
-    try {
-      setError('');
-      await ApiService.duplicateEmailSequence(sequence.id);
-      setSuccess('Automation duplicated successfully');
-      loadSequences();
-    } catch (err: any) {
-      logApiError('Duplicate automation error:', err);
-      setError(`Failed to duplicate automation: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-    }
-    handleMenuClose();
-  };
-
-  const handleArchiveSequence = async (sequence: EmailSequence) => {
-    // Warn if there are active enrollments
-    if (sequence.active_enrollments > 0) {
-      const confirmed = window.confirm(
-        `This automation has ${sequence.active_enrollments} active enrollment(s). ` +
-        'Archiving will not affect existing enrollments. Continue?'
-      );
-      if (!confirmed) {
-        handleMenuClose();
-        return;
-      }
-    }
-
-    try {
-      setError('');
-      await ApiService.updateEmailSequence(sequence.id, { status: 'archived' });
-      setSuccess('Automation archived successfully');
-      loadSequences();
-    } catch (err: any) {
-      logApiError('Archive automation error:', err);
-      setError(`Failed to archive automation: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-    }
-    handleMenuClose();
-  };
-
-  const handleDeleteClick = (sequence: EmailSequence) => {
-    setDeletingSequence(sequence);
-    setDeleteDialogOpen(true);
-    handleMenuClose();
-  };
-
-  const handleDeleteConfirm = async () => {
-    if (!deletingSequence) return;
-
-    try {
-      setError('');
-      await ApiService.deleteEmailSequence(deletingSequence.id);
-      setSuccess('Automation deleted successfully');
-      loadSequences();
-      setDeleteDialogOpen(false);
-      setDeletingSequence(null);
-    } catch (err: any) {
-      logApiError('Delete automation error:', err);
-      setError(`Failed to delete automation: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-    }
-  };
-
-  const handleDeleteCancel = () => {
-    setDeleteDialogOpen(false);
-    setDeletingSequence(null);
-  };
-
-  const handleFormSave = () => {
-    setFormOpen(false);
-    setEditingSequence(null);
-    setSuccess(editingSequence ? 'Automation updated successfully' : 'Automation created successfully');
-    loadSequences();
-  };
-
-  const handleFormClose = () => {
-    setFormOpen(false);
-    setEditingSequence(null);
-  };
-
-  const getStatusColor = (status: string): 'success' | 'warning' | 'default' => {
-    switch (status) {
-      case 'active':
-        return 'success';
-      case 'paused':
-        return 'warning';
-      case 'archived':
-        return 'default';
-      default:
-        return 'default';
-    }
-  };
-
-  const getTypeLabel = (type: string): string => {
-    switch (type) {
-      case 'auto_renewal':
-        return 'Auto: Renewal';
-      case 'auto_payment':
-        return 'Auto: Payment';
-      case 'auto_quarterly':
-        return 'Auto: Quarterly';
-      case 'manual':
-      default:
-        return 'Manual';
-    }
-  };
-
-  const getTypeColor = (type: string): 'primary' | 'default' => {
-    if (type && type.startsWith('auto_')) {
-      return 'primary';
-    }
-    return 'default';
-  };
-
-  const formatDate = (dateString: string): string => {
-    return formatDisplayDate(dateString);
-  };
+  const matching = sequences.filter((s) => !type || isAutomatic(s.sequence_type) === (type === 'auto'));
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(matching.length / size) - 1));
+  const shown = matching.slice(currentPage * size, (currentPage + 1) * size);
+  const filtersActive = Boolean(q || status || type);
 
   return (
     <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Typography variant="h4" component="h1">
-          Email Automations
-        </Typography>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={handleCreateSequence}
-          sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-        >
-          New Email Automation
-        </Button>
-      </Box>
-
+      <PageHeader
+        title="Email automations" subtitle="Emails that follow each other, a set number of days apart."
+        actions={<Button variant="contained" startIcon={<Add />} onClick={() => setFormOpen(true)}>New Automation</Button>}
+      />
       <InterruptedSteps />
-
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-          {error}
-        </Alert>
-      )}
-
-      {success && (
-        <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess('')}>
-          {success}
-        </Alert>
-      )}
-
-      <Paper sx={{ mb: 2 }}>
-        {/* Filter Tabs */}
-        <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-          <Tabs
-            value={typeFilter}
-            onChange={handleTypeFilterChange}
-            sx={{ px: 2 }}
-          >
-            <Tab label="All" value="all" />
-            <Tab label="Automatic" value="auto" />
-            <Tab label="Manual" value="manual" />
-          </Tabs>
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <TextField
+            sx={{ flex: '1 1 240px', maxWidth: { md: 380 } }} inputProps={{ 'aria-label': 'Search automations' }} placeholder="Search automations"
+            value={searchBox.value} onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+          />
+          <FilterSelect label="Status" value={status} options={STATUSES} onChange={setFilter('status')} />
+          <FilterSelect label="Type" value={type} options={TYPES} onChange={setFilter('type')} />
         </Box>
-
-        {/* Search and Status Filters */}
-        <Box sx={{ p: 2 }}>
-          <Grid container spacing={2}>
-            <Grid item xs={12} md={8}>
-              <TextField
-                fullWidth
-                size="small"
-                placeholder="Search automations by name or description..."
-                value={searchBox.value}
-                onChange={handleSearchChange}
-                InputProps={{
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <Search />
-                    </InputAdornment>
-                  ),
-                }}
-              />
-            </Grid>
-            <Grid item xs={12} md={4}>
-              <FormControl fullWidth size="small">
-                <InputLabel>Status</InputLabel>
-                <Select
-                  value={statusFilter}
-                  label="Status"
-                  onChange={(e) => {
-                    setStatusFilter(e.target.value);
-                    setPage(0);
-                  }}
-                >
-                  <MenuItem value="">All</MenuItem>
-                  <MenuItem value="active">Active</MenuItem>
-                  <MenuItem value="paused">Paused</MenuItem>
-                  <MenuItem value="archived">Archived</MenuItem>
-                </Select>
-              </FormControl>
-            </Grid>
-          </Grid>
-        </Box>
-      </Paper>
-
-      <TableContainer component={Paper}>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Type</TableCell>
-              <TableCell>Description</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell align="center">Total Steps</TableCell>
-              <TableCell align="center">Active Enrollments</TableCell>
-              <TableCell>Created By</TableCell>
-              <TableCell>Created</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {loading ? (
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Email automations">
+            <TableHead>
               <TableRow>
-                <TableCell colSpan={9} align="center">
-                  <CircularProgress />
-                </TableCell>
+                <TableCell>Automation</TableCell>
+                <TableCell sx={hideBelowSm}>Type</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell align="right" sx={hideBelowSm}>Emails</TableCell>
+                <TableCell align="right" sx={hideBelowSm}>Active contacts</TableCell>
+                <TableCell sx={hideBelowMd}>Created</TableCell>
               </TableRow>
-            ) : sequences.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={9} align="center">
-                  <Box sx={{ py: 8 }}>
-                    <Timeline sx={{ fontSize: 80, color: '#FFA500', mb: 2 }} />
-                    <Typography variant="h6" color="text.secondary" gutterBottom>
-                      {search || statusFilter || typeFilter !== 'all'
-                        ? 'No Email Automations Found'
-                        : 'No Email Automations Yet'}
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-                      {search || statusFilter || typeFilter !== 'all'
-                        ? 'Try adjusting your filters to find automations.'
-                        : 'Create automated email sequences to nurture your contacts over time.'}
-                    </Typography>
-                    {!search && !statusFilter && typeFilter === 'all' && (
-                      <Button
-                        variant="contained"
-                        startIcon={<Add />}
-                        onClick={handleCreateSequence}
-                        sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-                      >
-                        Create Your First Automation
-                      </Button>
-                    )}
-                  </Box>
-                </TableCell>
-              </TableRow>
-            ) : (
-              sequences.map((sequence) => (
-                <TableRow
-                  key={sequence.id}
-                  hover
-                  sx={{ cursor: 'pointer' }}
-                  onClick={() => handleViewDetails(sequence)}
-                >
+            </TableHead>
+            <TableBody>
+              {loading && sequences.length === 0 ? [0, 1, 2, 3].map((i) => (
+                <TableRow key={i}><TableCell colSpan={6}><Skeleton width={`${80 - i * 8}%`} /></TableCell></TableRow>
+              )) : shown.length === 0 ? (
+                <TableRow><TableCell colSpan={6}>
+                  <EmptyState
+                    icon={<TimelineOutlined />} title={filtersActive ? 'No automations match these filters' : 'No email automations yet'}
+                    description={filtersActive ? 'Try another word, status or type.' : 'Start one with New Automation. It stays paused until you make it active.'}
+                  />
+                </TableCell></TableRow>
+              ) : shown.map((sequence) => (
+                <TableRow key={sequence.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/email-automations/${sequence.id}`)}>
                   <TableCell>
-                    <Typography variant="body2" fontWeight="medium">
-                      {sequence.name}
-                    </Typography>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{sequence.name}</Typography>
+                    {sequence.description && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{sequence.description}</Typography>}
                   </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={getTypeLabel(sequence.sequence_type || 'manual')}
-                      size="small"
-                      color={getTypeColor(sequence.sequence_type || 'manual')}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" color="text.secondary" noWrap sx={{ maxWidth: 300 }}>
-                      {sequence.description || '-'}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={sequence.status.charAt(0).toUpperCase() + sequence.status.slice(1)}
-                      size="small"
-                      color={getStatusColor(sequence.status)}
-                    />
-                  </TableCell>
-                  <TableCell align="center">
-                    <Typography variant="body2">{sequence.total_steps}</Typography>
-                  </TableCell>
-                  <TableCell align="center">
-                    <Typography variant="body2">{sequence.active_enrollments}</Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2">{sequence.created_by_name}</Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2">{formatDate(sequence.created_at)}</Typography>
-                  </TableCell>
-                  <TableCell align="right" onClick={(e) => e.stopPropagation()}>
-                    <IconButton
-                      size="small"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleMenuOpen(e, sequence);
-                      }}
-                    >
-                      <MoreVert />
-                    </IconButton>
-                  </TableCell>
+                  <TableCell sx={hideBelowSm}>{automationTypeLabel(sequence.sequence_type)}</TableCell>
+                  <TableCell><Chip size="small" label={humanize(sequence.status)} color={automationTone(sequence.status)} /></TableCell>
+                  <TableCell align="right" sx={hideBelowSm}>{sequence.total_steps}</TableCell>
+                  <TableCell align="right" sx={hideBelowSm}>{sequence.active_enrollments}</TableCell>
+                  <TableCell sx={{ ...hideBelowMd, whiteSpace: 'nowrap' }}>{formatDate(sequence.created_at)}</TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
         <TablePagination
-          rowsPerPageOptions={[10, 25, 50, 100]}
-          component="div"
-          count={totalCount}
-          rowsPerPage={rowsPerPage}
-          page={page}
-          onPageChange={handleChangePage}
-          onRowsPerPageChange={handleChangeRowsPerPage}
+          component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={matching.length} rowsPerPage={size} page={currentPage}
+          onPageChange={(_, next) => list.set('page', next)}
+          onRowsPerPageChange={(e) => { list.set('size', Number(e.target.value)); list.set('page', 0); }}
         />
-      </TableContainer>
-
-      {/* Actions Menu */}
-      <Menu
-        anchorEl={anchorEl}
-        open={Boolean(anchorEl)}
-        onClose={handleMenuClose}
-      >
-        <MenuItem onClick={() => selectedSequence && handleViewDetails(selectedSequence)}>
-          <ListItemIcon>
-            <Visibility fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => selectedSequence && handleEditSequence(selectedSequence)}>
-          <ListItemIcon>
-            <Edit fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Edit</ListItemText>
-        </MenuItem>
-        <MenuItem onClick={() => selectedSequence && handleDuplicateSequence(selectedSequence)}>
-          <ListItemIcon>
-            <FileCopy fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Duplicate</ListItemText>
-        </MenuItem>
-        {selectedSequence?.status !== 'archived' && (
-          <MenuItem onClick={() => selectedSequence && handleArchiveSequence(selectedSequence)}>
-            <ListItemIcon>
-              <Archive fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>Archive</ListItemText>
-          </MenuItem>
-        )}
-        <MenuItem onClick={() => selectedSequence && handleDeleteClick(selectedSequence)}>
-          <ListItemIcon>
-            <Delete fontSize="small" color="error" />
-          </ListItemIcon>
-          <ListItemText sx={{ color: 'error.main' }}>Delete</ListItemText>
-        </MenuItem>
-      </Menu>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onClose={handleDeleteCancel}>
-        <DialogTitle>Delete Automation?</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete the automation "{deletingSequence?.name}"? This action cannot be undone.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={handleDeleteCancel}>Cancel</Button>
-          <Button onClick={handleDeleteConfirm} color="error" variant="contained">
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Form Modal */}
+      </Paper>
       <SequenceForm
-        open={formOpen}
-        onClose={handleFormClose}
-        sequence={editingSequence}
-        onSuccess={handleFormSave}
+        open={formOpen} onClose={() => setFormOpen(false)}
+        onSuccess={(saved) => { setFormOpen(false); if (saved?.id) navigate(`/email-automations/${saved.id}`); else load(); }}
       />
     </Box>
   );

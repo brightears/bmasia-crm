@@ -55,6 +55,7 @@ import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Contract, Company, ApiResponse, ContractTemplate, ContractLineItem, Quote } from '../types';
 import ApiService from '../services/api';
+import { useDiscardGuard } from '../hooks/useDiscardGuard';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentLineTax, documentValidationMessage } from '../utils/documentTailoring';
 import { formatMoney } from '../theme';
@@ -123,6 +124,10 @@ const paymentTermsOptions = [
   'COD',
   'Prepaid'
 ];
+
+/** A contract can hold a wording the list does not offer ("Annual", agreed terms): show it instead of a blank field. */
+const withStored = (options: string[], stored?: string) =>
+  !stored || options.includes(stored) ? options : [stored, ...options];
 
 // Product options (same as QuoteForm)
 const PRODUCT_OPTIONS = [
@@ -322,7 +327,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
   const loadContractTemplates = async () => {
     try {
       // Load all templates (including inactive) so edit mode shows the assigned template
-      const response = await ApiService.getContractTemplates({});
+      const response = await ApiService.getContractTemplates({ page_size: 1000 });
       setContractTemplates(response.results || []);
     } catch (err) {
       logApiError('Failed to load contract templates:', err);
@@ -513,6 +518,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
         const response = await ApiService.getQuotes({
           company: company.id,
           status: 'Accepted',
+          page_size: 1000,
         });
         setQuotes(response.results || []);
       } catch (err) {
@@ -759,6 +765,10 @@ const ContractForm: React.FC<ContractFormProps> = ({
         setError('Please select start and end dates');
         return;
       }
+      if (formatCalendarDate(formData.end_date)! < formatCalendarDate(formData.start_date)!) {
+        setError('The end date is before the start date.');
+        return;
+      }
 
       // Validate service locations have names (only when the rows are being saved)
       const locationsBeingSaved = mode === 'create' || locationsChanged(initialLocations.current, serviceLocations);
@@ -839,6 +849,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
     }
   };
 
+  const guard = useDiscardGuard(open, onClose);
   const selectedCompany = companies.find(c => c.id === formData.company);
 
   // Filter companies based on contract category
@@ -850,23 +861,23 @@ const ContractForm: React.FC<ContractFormProps> = ({
     <LocalizationProvider dateAdapter={AdapterDateFns}>
       <Dialog
         open={open}
-        onClose={onClose}
+        onClose={guard.onDialogClose}
         maxWidth="lg"
         fullWidth
         scroll="paper"
       >
         <DialogTitle>
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Typography variant="h6">
+            <Typography variant="h6" component="span">
               {mode === 'create' ? 'Create New Contract' : 'Edit Contract'}
             </Typography>
-            <IconButton onClick={onClose}>
+            <IconButton aria-label="Close" onClick={guard.requestClose}>
               <Close />
             </IconButton>
           </Box>
         </DialogTitle>
 
-        <DialogContent dividers>
+        <DialogContent dividers {...guard.contentProps}>
           {error && (
             <Alert severity="error" sx={{ mb: 3 }}>
               {error}
@@ -1345,7 +1356,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
                     onChange={(e) => setFormData(prev => ({ ...prev, payment_terms: e.target.value }))}
                     label="Payment Terms"
                   >
-                    {paymentTermsOptions.map(terms => (
+                    {withStored(paymentTermsOptions, formData.payment_terms).map(terms => (
                       <MenuItem key={terms} value={terms}>{terms}</MenuItem>
                     ))}
                   </Select>
@@ -1358,7 +1369,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
                     onChange={(e) => setFormData(prev => ({ ...prev, billing_frequency: e.target.value }))}
                     label="Billing Frequency"
                   >
-                    {billingFrequencies.map(freq => (
+                    {withStored(billingFrequencies, formData.billing_frequency).map(freq => (
                       <MenuItem key={freq} value={freq}>{freq}</MenuItem>
                     ))}
                   </Select>
@@ -1842,7 +1853,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
         </DialogContent>
 
         <DialogActions>
-          <Button onClick={onClose}>
+          <Button onClick={guard.requestClose}>
             Cancel
           </Button>
           <Button
@@ -1855,6 +1866,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
           </Button>
         </DialogActions>
       </Dialog>
+      {guard.question}
     </LocalizationProvider>
   );
 };

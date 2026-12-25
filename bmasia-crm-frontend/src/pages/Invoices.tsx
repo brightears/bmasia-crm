@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { hideOnLaptop, hideOnPhone, phoneOnly } from '../utils/tableColumns';
 import { useSearchParams } from 'react-router-dom';
 import {
   Box,
@@ -57,7 +58,7 @@ import { Invoice, ApiResponse, CompanyOption } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import InvoiceForm from '../components/InvoiceForm';
 import InvoiceDetail from '../components/InvoiceDetail';
-import RecipientFallback, { noRecipientMessage } from '../components/RecipientFallback';
+import SendDocumentDialog from '../components/SendDocumentDialog';
 import MarkPaidDialog, { describeMarkPaidResult } from '../components/MarkPaidDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { PageHeader, EmptyState } from '../components/ui';
@@ -146,8 +147,7 @@ const Invoices: React.FC = () => {
   // Record payment ("Mark as Paid"); the dialog asks whether to email the receipt
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   // A send in progress, so a second click on the menu cannot send the invoice twice
-  const [sendingInvoiceId, setSendingInvoiceId] = useState<string | null>(null);
-  const [sendFallback, setSendFallback] = useState<{ invoice: Invoice; message: string } | null>(null);
+  const [invoiceToSend, setInvoiceToSend] = useState<Invoice | null>(null);
 
   // QuickBooks export dialog
   const [qbExportOpen, setQbExportOpen] = useState(false);
@@ -290,24 +290,12 @@ const Invoices: React.FC = () => {
     setActionMenuAnchor(null);
   };
 
-  const handleSendInvoice = async (invoice: Invoice) => {
-    if (sendingInvoiceId) return;
-    setSendingInvoiceId(invoice.id);
-    setActionMenuAnchor(null); // close the menu first so the item cannot be clicked again
-    try {
-      await ApiService.sendInvoice(invoice.id);
-      setSuccess('Invoice sent successfully');
-      loadInvoices();
-    } catch (err) {
-      const noRecipient = noRecipientMessage(err);
-      if (noRecipient) {
-        setSendFallback({ invoice, message: noRecipient });
-      } else {
-        setError('Failed to send invoice');
-      }
-    } finally {
-      setSendingInvoiceId(null);
-    }
+  // A send that finishes late closes only its own window.
+  const closeSendWindow = () => setInvoiceToSend((open) => (open === invoiceToSend ? null : open));
+
+  const handleSendInvoice = (invoice: Invoice) => {
+    setActionMenuAnchor(null);
+    setInvoiceToSend(invoice);
   };
 
   const handleMarkAsSent = async (invoice: Invoice) => {
@@ -468,10 +456,8 @@ const Invoices: React.FC = () => {
   };
 
   const filtersActive = Boolean(search || statusFilter || companyFilter || paymentMethodFilter);
-  const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
   const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
-  const hideBelowLg = { display: { xs: 'none', lg: 'table-cell' } };
-  const cellHide = [undefined, undefined, undefined, hideBelowMd, hideBelowSm, undefined, hideBelowLg, undefined];
+  const cellHide = [undefined, hideOnPhone, hideOnPhone, hideBelowMd, hideOnPhone, undefined, hideOnLaptop, undefined];
 
   return (
     <Box>
@@ -590,12 +576,12 @@ const Invoices: React.FC = () => {
             <TableHead>
               <TableRow>
                 <TableCell>Invoice</TableCell>
-                <TableCell>Company</TableCell>
-                <TableCell align="right">Amount</TableCell>
+                <TableCell sx={hideOnPhone}>Company</TableCell>
+                <TableCell align="right" sx={hideOnPhone}>Amount</TableCell>
                 <TableCell sx={hideBelowMd}>Issued</TableCell>
-                <TableCell sx={hideBelowSm}>Due</TableCell>
+                <TableCell sx={hideOnPhone}>Due</TableCell>
                 <TableCell>Status</TableCell>
-                <TableCell sx={hideBelowLg}>Payment</TableCell>
+                <TableCell sx={hideOnLaptop}>Payment</TableCell>
                 <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
               </TableRow>
             </TableHead>
@@ -627,17 +613,21 @@ const Invoices: React.FC = () => {
                       <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', whiteSpace: 'nowrap' }}>
                         {invoice.invoice_number}
                       </Typography>
+                      <Typography variant="body2" component="div" sx={phoneOnly}>
+                        {invoice.company_name}
+                        <Box component="span" sx={{ display: 'block', color: 'text.secondary' }}>{formatCurrency(invoice.total_amount, invoice.currency)}</Box>
+                      </Typography>
                     </TableCell>
-                    <TableCell sx={{ maxWidth: 260 }}>
+                    <TableCell sx={{ ...hideOnPhone, maxWidth: 260 }}>
                       <Typography variant="body2" sx={{ fontWeight: 500 }} noWrap>
                         {invoice.company_name}
                       </Typography>
                     </TableCell>
-                    <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                    <TableCell align="right" sx={{ ...hideOnPhone, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                       {formatCurrency(invoice.total_amount, invoice.currency)}
                     </TableCell>
                     <TableCell sx={{ ...hideBelowMd, whiteSpace: 'nowrap' }}>{formatDate(invoice.issue_date)}</TableCell>
-                    <TableCell sx={{ ...hideBelowSm, whiteSpace: 'nowrap' }}>
+                    <TableCell sx={{ ...hideOnPhone, whiteSpace: 'nowrap' }}>
                       <Typography variant="body2" sx={{ color: invoice.is_overdue ? 'error.main' : 'text.primary' }}>
                         {formatDate(invoice.due_date)}
                       </Typography>
@@ -659,7 +649,7 @@ const Invoices: React.FC = () => {
                         </Typography>
                       )}
                     </TableCell>
-                    <TableCell sx={hideBelowLg}>{invoice.payment_method || '—'}</TableCell>
+                    <TableCell sx={hideOnLaptop}>{invoice.payment_method || '—'}</TableCell>
                     <TableCell align="right">
                       <Tooltip title="More actions">
                         <IconButton
@@ -713,7 +703,7 @@ const Invoices: React.FC = () => {
           <ListItemText>Download PDF</ListItemText>
         </MenuItem>
         {actionMenuInvoice?.status === 'Draft' && (
-          <MenuItem onClick={() => handleSendInvoice(actionMenuInvoice!)} disabled={Boolean(sendingInvoiceId)}>
+          <MenuItem onClick={() => handleSendInvoice(actionMenuInvoice!)}>
             <ListItemIcon>
               <Send fontSize="small" />
             </ListItemIcon>
@@ -779,20 +769,6 @@ const Invoices: React.FC = () => {
         </MenuItem>
       </Menu>
 
-      {sendFallback && (
-        <RecipientFallback
-          open
-          message={sendFallback.message}
-          documentType="invoice"
-          documentId={sendFallback.invoice.id}
-          documentNumber={sendFallback.invoice.invoice_number}
-          companyId={sendFallback.invoice.company}
-          companyName={sendFallback.invoice.company_name}
-          onClose={() => setSendFallback(null)}
-          onSendEmail={(data) => ApiService.sendInvoiceEmail(sendFallback.invoice.id, data)}
-          onSent={() => { setSendFallback(null); setSuccess('Invoice sent'); loadInvoices(); }}
-        />
-      )}
 
       {/* Invoice Form */}
       <InvoiceForm
@@ -809,6 +785,7 @@ const Invoices: React.FC = () => {
         companiesLoading={companiesLoading}
         initialCompanyId={initialCompanyId}
         initialContractId={initialContractId}
+        onLateProblem={setError}
       />
 
       {/* Invoice Detail */}
@@ -818,6 +795,20 @@ const Invoices: React.FC = () => {
         invoice={selectedInvoice}
         onInvoiceUpdate={loadInvoices}
       />
+
+      {invoiceToSend && (
+        <SendDocumentDialog
+          key={invoiceToSend.id}
+          type="invoice"
+          document={invoiceToSend}
+          onClose={closeSendWindow}
+          onSent={(result) => {
+            closeSendWindow();
+            setSuccess(result);
+            loadInvoices();
+          }}
+        />
+      )}
 
       {/* Record payment */}
       <MarkPaidDialog

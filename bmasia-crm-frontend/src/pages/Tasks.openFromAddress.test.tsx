@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import Tasks from './Tasks';
 import ApiService from '../services/api';
@@ -80,7 +80,11 @@ it('leaves /tasks/:id when the task is edited, keeping the form open', async () 
   expect(screen.getByText('editing Call back the GM')).toBeInTheDocument();
 });
 
-it('leaves /tasks/:id when the task is deleted', async () => {
-  await openAndClick('Delete');
+it('asks before a task is deleted, and leaves /tasks/:id', async () => {
+  renderAt('/tasks/t-1');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(location.pathname).toBe('/tasks'));
+  expect(api.deleteTask).not.toHaveBeenCalled();
+  fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete this task?' })).getByRole('button', { name: 'Delete' }));
   expect(api.deleteTask).toHaveBeenCalledWith('t-1');
 });

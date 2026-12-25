@@ -135,7 +135,7 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
 
       const [contractData, invoicesData] = await Promise.all([
         ApiService.getContract(contractId),
-        ApiService.getInvoices({ contract: contractId }),
+        ApiService.getInvoices({ contract: contractId, page_size: 1000 }),
       ]);
 
       setContract(contractData);
@@ -175,6 +175,7 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
     }
   }, [contract]);
 
+  // Records that the notice went out. It emails nobody, so the button must not say that it sends.
   const handleSendRenewalNotice = async () => {
     if (!contract) return;
 
@@ -561,9 +562,9 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
                         color="warning"
                         onClick={handleSendRenewalNotice}
                         disabled={sendingRenewal}
-                        startIcon={sendingRenewal ? <CircularProgress size={16} /> : <Email />}
+                        startIcon={sendingRenewal ? <CircularProgress size={16} /> : <CheckCircle />}
                       >
-                        {sendingRenewal ? 'Sending...' : 'Send Renewal Notice'}
+                        {sendingRenewal ? 'Saving…' : 'Mark renewal notice as sent'}
                       </Button>
                     </Box>
                   )}
@@ -1111,9 +1112,9 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
                         color="warning"
                         onClick={handleSendRenewalNotice}
                         disabled={sendingRenewal}
-                        startIcon={sendingRenewal ? <CircularProgress size={16} /> : <Email />}
+                        startIcon={sendingRenewal ? <CircularProgress size={16} /> : <CheckCircle />}
                       >
-                        {sendingRenewal ? 'Sending...' : 'Send Renewal Notice'}
+                        {sendingRenewal ? 'Saving…' : 'Mark renewal notice as sent'}
                       </Button>
                     </Box>
                   )}

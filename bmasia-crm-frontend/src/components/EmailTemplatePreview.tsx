@@ -1,19 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  Box,
-  Typography,
-  Alert,
-  CircularProgress,
-  ToggleButton,
-  ToggleButtonGroup,
-  Paper,
-} from '@mui/material';
-import { Close, TextFields, Code } from '@mui/icons-material';
+import React, { useEffect, useState } from 'react';
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Skeleton, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
 import ApiService from '../services/api';
 import { logApiError } from '../utils/logApiError';
 
@@ -23,161 +9,50 @@ interface EmailTemplatePreviewProps {
   templateId: string;
 }
 
-const EmailTemplatePreview: React.FC<EmailTemplatePreviewProps> = ({
-  open,
-  onClose,
-  templateId,
-}) => {
-  const [loading, setLoading] = useState(true);
+/** An email as a mail program shows it. The empty sandbox keeps anything inside it from running. */
+export const EmailFrame: React.FC<{ html: string; height?: number }> = ({ html, height = 420 }) => (
+  <Box component="iframe" title="Email" sandbox="" srcDoc={html} sx={{ width: '100%', height, border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: '#fff', colorScheme: 'light' }} />
+);
+
+const EmailTemplatePreview: React.FC<EmailTemplatePreviewProps> = ({ open, onClose, templateId }) => {
+  const [preview, setPreview] = useState<{ subject: string; body_text: string; body_html?: string } | null>(null);
   const [error, setError] = useState('');
-  const [previewData, setPreviewData] = useState<{
-    subject: string;
-    body_text: string;
-    body_html?: string;
-  } | null>(null);
-  const [viewMode, setViewMode] = useState<'text' | 'html'>('text');
+  const [view, setView] = useState<'html' | 'text'>('html');
 
   useEffect(() => {
-    if (open && templateId) {
-      loadPreview();
-    }
+    if (!open) return undefined;
+    let current = true;
+    setPreview(null);
+    setError('');
+    setView('html');
+    ApiService.previewEmailTemplate(templateId).then((data) => { if (current) setPreview(data); }).catch((err) => {
+      logApiError('Preview error:', err);
+      if (current) setError('The preview could not be loaded.');
+    });
+    return () => { current = false; };
   }, [open, templateId]);
 
-  const loadPreview = async () => {
-    try {
-      setLoading(true);
-      setError('');
-      const data = await ApiService.previewEmailTemplate(templateId);
-      setPreviewData(data);
-
-      // Default to HTML view if available, otherwise text
-      if (data.body_html) {
-        setViewMode('html');
-      } else {
-        setViewMode('text');
-      }
-    } catch (err: any) {
-      logApiError('Preview error:', err);
-      setError(`Failed to load preview: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleViewModeChange = (
-    event: React.MouseEvent<HTMLElement>,
-    newMode: 'text' | 'html' | null
-  ) => {
-    if (newMode !== null) {
-      setViewMode(newMode);
-    }
-  };
-
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Typography variant="h6">Email Template Preview</Typography>
-          {previewData && previewData.body_html && (
-            <ToggleButtonGroup
-              value={viewMode}
-              exclusive
-              onChange={handleViewModeChange}
-              size="small"
-            >
-              <ToggleButton value="text">
-                <TextFields sx={{ mr: 0.5 }} />
-                Text
-              </ToggleButton>
-              <ToggleButton value="html">
-                <Code sx={{ mr: 0.5 }} />
-                HTML
-              </ToggleButton>
-            </ToggleButtonGroup>
-          )}
-        </Box>
-      </DialogTitle>
-
-      <DialogContent dividers>
-        {loading ? (
-          <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-            <CircularProgress />
-          </Box>
-        ) : error ? (
-          <Alert severity="error">{error}</Alert>
-        ) : previewData ? (
-          <Box>
-            {/* Subject Preview */}
-            <Paper sx={{ p: 2, mb: 2, backgroundColor: '#f5f5f5' }}>
-              <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                SUBJECT:
-              </Typography>
-              <Typography variant="body1" sx={{ mt: 0.5 }}>
-                {previewData.subject}
-              </Typography>
-            </Paper>
-
-            {/* Body Preview */}
-            <Paper sx={{ p: 2 }}>
-              <Typography variant="caption" color="text.secondary" fontWeight={600} sx={{ mb: 1, display: 'block' }}>
-                BODY {viewMode === 'html' ? '(HTML)' : '(TEXT)'}:
-              </Typography>
-
-              {viewMode === 'text' ? (
-                <Box
-                  component="pre"
-                  sx={{
-                    fontFamily: 'monospace',
-                    fontSize: '0.875rem',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                    backgroundColor: '#ffffff',
-                    p: 2,
-                    borderRadius: 1,
-                    border: '1px solid #e0e0e0',
-                  }}
-                >
-                  {previewData.body_text}
-                </Box>
-              ) : (
-                <Box
-                  sx={{
-                    border: '1px solid #e0e0e0',
-                    borderRadius: 1,
-                    overflow: 'hidden',
-                  }}
-                >
-                  <iframe
-                    srcDoc={previewData.body_html}
-                    title="Email HTML Preview"
-                    style={{
-                      width: '100%',
-                      minHeight: '400px',
-                      border: 'none',
-                      backgroundColor: '#ffffff',
-                    }}
-                  />
-                </Box>
-              )}
-            </Paper>
-
-            {/* Info Note */}
-            <Alert severity="info" sx={{ mt: 2 }}>
-              <Typography variant="caption">
-                This preview shows the template with sample variable placeholders. Actual emails will replace these with real data.
-              </Typography>
-            </Alert>
-          </Box>
-        ) : (
-          <Alert severity="warning">No preview data available</Alert>
+    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth aria-labelledby="template-preview-title">
+      <DialogTitle id="template-preview-title">Preview</DialogTitle>
+      <DialogContent>
+        {error ? <Alert severity="error">{error}</Alert> : !preview ? <Skeleton variant="rounded" height={300} /> : (
+          <Stack spacing={2}>
+            <Typography variant="body2" color="text.secondary">With example names and numbers. Real emails use the client's own.</Typography>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, justifyContent: 'space-between', alignItems: 'center' }}>
+              <Typography sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{preview.subject}</Typography>
+              <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, next) => { if (next) setView(next); }} aria-label="View">
+                <ToggleButton value="html">Email</ToggleButton>
+                <ToggleButton value="text">Plain text</ToggleButton>
+              </ToggleButtonGroup>
+            </Box>
+            {view === 'html' && preview.body_html
+              ? <EmailFrame html={preview.body_html} />
+              : <Typography component="div" variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', p: 2, border: 1, borderColor: 'divider', borderRadius: 1 }}>{preview.body_text}</Typography>}
+          </Stack>
         )}
       </DialogContent>
-
-      <DialogActions sx={{ p: 2 }}>
-        <Button onClick={onClose} startIcon={<Close />}>
-          Close
-        </Button>
-      </DialogActions>
+      <DialogActions><Button onClick={onClose}>Close</Button></DialogActions>
     </Dialog>
   );
 };

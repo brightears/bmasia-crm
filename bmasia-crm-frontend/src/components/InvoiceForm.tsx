@@ -45,6 +45,7 @@ import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { Invoice, InvoiceLineItem, CompanyOption, Contract } from '../types';
 import ApiService from '../services/api';
 import RecipientFallback, { noRecipientMessage } from './RecipientFallback';
+import { useDiscardGuard } from '../hooks/useDiscardGuard';
 import DocumentIssuerField from './DocumentIssuerField';
 import { DOCUMENT_BILLING_ENTITIES, effectiveBillingEntity, issuerPaymentTerms, documentValidationMessage } from '../utils/documentTailoring';
 import { documentZoneLinks } from '../utils/contractZones';
@@ -62,6 +63,8 @@ interface InvoiceFormProps {
   companiesLoading?: boolean;
   initialCompanyId?: string;
   initialContractId?: string;
+  /** A save or send that failed after its form was closed: the message names the invoice, for the page to show. */
+  onLateProblem?: (message: string) => void;
 }
 
 // Statuses an invoice can be emailed in (crm_app/services/invoice_status.py).
@@ -150,6 +153,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   companiesLoading = false,
   initialCompanyId,
   initialContractId,
+  onLateProblem,
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -160,6 +164,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [companyId, setCompanyId] = useState('');
   const [contractId, setContractId] = useState('');
+  const ownCompanyValues = useRef<{ contractId: string; taxRates: number[] }>({ contractId: '', taxRates: [] });
   const [schedule, setSchedule] = useState<PaymentSchedule>(newInvoiceSchedule);
   const { issueDate, paymentTerms, dueDate } = schedule;
   const [paymentTermsText, setPaymentTermsText] = useState('');
@@ -174,8 +179,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [servicePeriodStart, setServicePeriodStart] = useState<Date | null>(null);
   const [servicePeriodEnd, setServicePeriodEnd] = useState<Date | null>(null);
   const [propertyName, setPropertyName] = useState('');
-  // The contract last chosen for the stored invoice's own company, to show again when the user returns to it
-  const ownCompanyContract = useRef('');
 
   // The selected company's contracts. They only fill the dropdown: contractId never depends on them.
   const [contracts, setContracts] = useState<Contract[]>([]);
@@ -220,6 +223,15 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       dialogContentRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, [error]);
+
+  // The form stays in place for one invoice after the other. A save that finishes after it was closed must not
+  // close, block or write into the form of the next one.
+  const formSession = useRef(0);
+  useEffect(() => {
+    formSession.current += 1;
+    setLoading(false);
+    setSendFallback(null);
+  }, [open, mode, invoice]);
 
   useEffect(() => {
     if (open) {
@@ -306,7 +318,6 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setInvoiceNumber(invoice.invoice_number);
     setCompanyId(invoice.company || '');
     setContractId(invoice.contract || '');
-    ownCompanyContract.current = invoice.contract || '';
     setSchedule({
       issueDate: parseCalendarDate(invoice.issue_date),
       paymentTerms: invoice.payment_terms || 'Net 30',
@@ -356,12 +367,15 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
   // Handle company selection with smart currency default
   const handleCompanyChange = (newCompanyId: string) => {
-    // The contract belongs to the company. Back on the stored invoice's own company, the form shows again what
-    // was chosen for it before: the stored contract, another one, or "No Contract".
+    // The contract and VAT rates belong to the company. Back on the stored invoice's own company, the form shows
+    // again what was there before, so choosing the wrong company and correcting it changes nothing.
+    const ownCompany = mode === 'edit' ? invoice?.company : undefined;
+    const backToOwnCompany = !!ownCompany && newCompanyId === ownCompany && companyId !== ownCompany;
     if (newCompanyId !== companyId) {
-      const ownCompany = mode === 'edit' && invoice ? invoice.company : undefined;
-      if (ownCompany && companyId === ownCompany) ownCompanyContract.current = contractId;
-      setContractId(ownCompany && newCompanyId === ownCompany ? ownCompanyContract.current : '');
+      if (ownCompany && companyId === ownCompany) {
+        ownCompanyValues.current = { contractId, taxRates: lineItems.map(item => item.tax_rate) };
+      }
+      setContractId(backToOwnCompany ? ownCompanyValues.current.contractId : '');
     }
     setCompanyId(newCompanyId);
 
@@ -378,11 +392,10 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
       // Update existing line items' tax rates to match new country
       const smartTaxRate = country === 'Thailand' ? 7 : 0;
-      setLineItems(prev => prev.map(item => ({
-        ...item,
-        tax_rate: smartTaxRate,
-        total: item.quantity * item.unit_price * (1 + smartTaxRate / 100),
-      })));
+      setLineItems(prev => prev.map((item, index) => {
+        const taxRate = (backToOwnCompany ? ownCompanyValues.current.taxRates[index] : undefined) ?? smartTaxRate;
+        return { ...item, tax_rate: taxRate, total: item.quantity * item.unit_price * (1 + taxRate / 100) };
+      }));
 
       // Re-generate entity-based invoice number (only in create mode)
       if (mode === 'create') {
@@ -570,6 +583,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   };
 
   const handleSubmit = async () => {
+    const session = formSession.current;
+    const isOpenStill = () => session === formSession.current;
     try {
       setLoading(true);
       setError('');
@@ -589,6 +604,10 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       }
       if (!dueDate) {
         setError('Due date is required');
+        return;
+      }
+      if (formatCalendarDate(dueDate)! < formatCalendarDate(issueDate)!) {
+        setError('The due date is before the issue date.');
         return;
       }
       if (lineItems.length === 0 || lineItems.every(item => !item.description.trim() && !item.product_service?.trim())) {
@@ -646,7 +665,9 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
           const noRecipient = noRecipientMessage(emailError);
           if (noRecipient) {
             onSave(savedInvoice);
-            setSendFallback({ invoice: savedInvoice, message: noRecipient });
+            const message = `Invoice ${savedInvoice.invoice_number} is saved but was not sent. ${noRecipient}`;
+            if (isOpenStill()) setSendFallback({ invoice: savedInvoice, message });
+            else onLateProblem?.(message);
             return;
           }
           logApiError('Failed to send invoice email:', emailError);
@@ -655,13 +676,15 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       }
 
       onSave(savedInvoice);
-      onClose();
+      if (isOpenStill()) onClose();
     } catch (err: any) {
       logApiError('Invoice save error:', err);
       // Parse DRF field-level errors (e.g. {"company": ["This field is required."]})
-      setError(documentValidationMessage(err.response?.data, 'Failed to save invoice'));
+      const message = documentValidationMessage(err.response?.data, 'Failed to save invoice');
+      if (isOpenStill()) setError(message);
+      else onLateProblem?.(`Invoice ${invoiceNumber} was not saved. ${message}`);
     } finally {
-      setLoading(false);
+      if (isOpenStill()) setLoading(false);
     }
   };
 
@@ -669,11 +692,13 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const formatCurrency = (value: number, currencyCode: string = currency): string => formatMoney(value, currencyCode);
 
   const totals = calculateTotals();
+  const guard = useDiscardGuard(open, onClose);
 
   return (
+    <>
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={guard.onDialogClose}
       maxWidth="lg"
       fullWidth
       scroll="paper"
@@ -685,12 +710,12 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
             {mode === 'create' ? 'Create New Invoice' : 'Edit Invoice'}
           </Typography>
         </Box>
-        <IconButton onClick={onClose} size="small">
+        <IconButton aria-label="Close" onClick={guard.requestClose} size="small">
           <Close />
         </IconButton>
       </DialogTitle>
 
-      <DialogContent ref={dialogContentRef}>
+      <DialogContent ref={dialogContentRef} {...guard.contentProps}>
         {waitingToFillIn && (
           <Box sx={{ py: 4 }} role="status">
             <Typography gutterBottom>
@@ -1170,7 +1195,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       </DialogContent>
 
       <DialogActions sx={{ p: 3, pt: 0 }}>
-        <Button onClick={onClose} disabled={loading}>
+        <Button onClick={guard.requestClose} disabled={loading}>
           Cancel
         </Button>
         <Button
@@ -1185,7 +1210,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       {sendFallback && (
         <RecipientFallback
           open
-          message={`The invoice is saved but was not sent. ${sendFallback.message}`}
+          message={sendFallback.message}
           documentType="invoice"
           documentId={sendFallback.invoice.id}
           documentNumber={sendFallback.invoice.invoice_number}
@@ -1197,6 +1222,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
         />
       )}
     </Dialog>
+    {guard.question}
+    </>
   );
 };
 

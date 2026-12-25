@@ -44,6 +44,7 @@ import {
   calculateQuoteTotals, droppedTax, hasThaiVatOnlyOnQuote, storedTax, THAI_VAT_RATE, wholeQuoteDiscount,
 } from '../utils/quoteTotals';
 import ApiService from '../services/api';
+import { useDiscardGuard } from '../hooks/useDiscardGuard';
 import CompanyRecordSelect from './CompanyRecordSelect';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
@@ -255,6 +256,13 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     }
   }, [open, mode, quote]);
 
+  // A new quote opened from a company or opportunity has its company filled in without anyone choosing it, and the
+  // company list may arrive later: its currency follows the country then too, until someone picks a currency.
+  useEffect(() => {
+    if (!open || mode !== 'create' || !selectedCompanyCountry || currencyEdited.current) return;
+    setFormData(prev => ({ ...prev, currency: selectedCompanyCountry === 'Thailand' ? 'THB' : 'USD' }));
+  }, [open, mode, selectedCompanyCountry]);
+
   const handleInputChange = (field: string, value: any) => {
     // The contact and opportunity belong to the company. Back on the stored quote's own company, the form shows
     // again what was chosen for it before.
@@ -373,6 +381,15 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
       setLoading(true);
       setError('');
 
+      if (!formData.valid_from || !formData.valid_until) {
+        setError('Enter both dates of the quote.');
+        return;
+      }
+      if (formatCalendarDate(formData.valid_until)! < formatCalendarDate(formData.valid_from)!) {
+        setError('The quote ends before it starts. Check the two dates.');
+        return;
+      }
+
       const totals = calculateTotals();
 
       // Strip read-only fields from line items before sending
@@ -456,6 +473,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     onClose();
   };
 
+  const guard = useDiscardGuard(open, handleClose);
+
   // Input adornments show the currency code ("THB"), as in the house money format.
   const getCurrencySymbol = (currency: string): string => currency || 'USD';
 
@@ -480,11 +499,11 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
 
   return (
     <LocalizationProvider dateAdapter={AdapterDateFns}>
-      <Dialog open={open} onClose={handleClose} maxWidth="xl" fullWidth>
+      <Dialog open={open} onClose={guard.onDialogClose} maxWidth="xl" fullWidth>
         <DialogTitle>
           {mode === 'create' ? 'Create New Quote' : 'Edit Quote'}
         </DialogTitle>
-        <DialogContent sx={{ pb: 1 }}>
+        <DialogContent sx={{ pb: 1 }} {...guard.contentProps}>
           {error && (
             <Alert severity="error" sx={{ mb: 2 }}>
               {error}
@@ -1022,7 +1041,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         </DialogContent>
 
         <DialogActions sx={{ px: 3, pb: 3 }}>
-          <Button onClick={handleClose} disabled={loading}>
+          <Button onClick={guard.requestClose} disabled={loading}>
             Cancel
           </Button>
           <Button
@@ -1035,6 +1054,7 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
           </Button>
         </DialogActions>
       </Dialog>
+      {guard.question}
     </LocalizationProvider>
   );
 };

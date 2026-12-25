@@ -1,339 +1,134 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  TextField,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  Chip,
-  InputAdornment,
-  Alert,
-  CircularProgress,
-  MenuItem,
-  Select,
-  FormControl,
-  InputLabel,
-  GridLegacy as Grid,
+  Alert, Box, Button, Chip, InputAdornment, Paper, Skeleton, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination,
+  TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  Add,
-  Search,
-  Campaign,
-} from '@mui/icons-material';
-import { useNavigate } from 'react-router-dom';
-import { EmailCampaign, ApiResponse } from '../types';
+import { Add, CampaignOutlined, Search } from '@mui/icons-material';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
+import { EmailCampaign } from '../types';
 import ApiService from '../services/api';
-import { useListState } from '../hooks/useListState';
+import { EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
+import { formatDateTime } from '../theme';
+import { ALL_CAMPAIGN_TYPES, CAMPAIGN_STATUSES, campaignTone } from '../utils/campaigns';
 import { logApiError } from '../utils/logApiError';
 
-const getStatusColor = (
-  status: string
-): 'default' | 'primary' | 'secondary' | 'error' | 'info' | 'success' | 'warning' => {
-  switch (status) {
-    case 'draft':
-      return 'default';
-    case 'scheduled':
-      return 'info';
-    case 'sending':
-      return 'warning';
-    case 'sent':
-      return 'success';
-    case 'paused':
-      return 'warning';
-    case 'cancelled':
-      return 'error';
-    default:
-      return 'default';
-  }
-};
+const ALL = { value: '', label: 'All' };
+const TYPES = [ALL, ...ALL_CAMPAIGN_TYPES];
+const STATUSES = [ALL, ...CAMPAIGN_STATUSES];
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
 
 const Campaigns: React.FC = () => {
   const navigate = useNavigate();
   const [campaigns, setCampaigns] = useState<EmailCampaign[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  // Search, filters, sort and page live in the address, so Back returns to the same view.
-  const list = useListState(
-    { q: '', status: '', type: '', page: 0, size: 25 },
-    {
-      status: ['', 'draft', 'scheduled', 'sending', 'sent', 'paused', 'cancelled'],
-      type: ['', 'renewal', 'payment', 'quarterly', 'newsletter', 'promotion', 'onboarding', 'engagement'],
-    }
-  );
-  const [search, setSearch] = list.bind('q');
-  const [statusFilter, setStatusFilter] = list.bind('status');
-  const [typeFilter, setTypeFilter] = list.bind('type');
-  const [page, setPage] = list.bind('page');
-  const [rowsPerPage, setRowsPerPage] = list.bind('size');
-  // The box's own text, written to the address shortly after typing stops.
-  const searchBox = useListSearchBox(search, (text) => {
-    setSearch(text);
-    setPage(0);
-  });
-  const [totalCount, setTotalCount] = useState(0);
 
-  const loadCampaigns = useCallback(async () => {
+  // Search, filters and page live in the address, so Back returns to the same view.
+  const list = useListState({ q: '', status: '', type: '', page: 0, size: 25 }, { status: STATUSES.map((s) => s.value), type: TYPES.map((t) => t.value) });
+  const { q, status, type, page, size } = list.values;
+  const setFilter = (key: 'q' | 'status' | 'type') => (value: string) => { list.set(key, value); list.set('page', 0); };
+  const searchBox = useListSearchBox(q, setFilter('q'));
+  const filtersActive = Boolean(q || status || type);
+
+  const latest = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++latest.current;
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-      const params: any = {
-        page: page + 1,
-        page_size: rowsPerPage,
-      };
-
-      if (search) params.search = search;
-      if (statusFilter) params.status = statusFilter;
-      if (typeFilter) params.campaign_type = typeFilter;
-
-      console.log('Loading campaigns with params:', params);
-      const response: ApiResponse<EmailCampaign> = await ApiService.getCampaigns(params);
-
+      const response = await ApiService.getCampaigns({
+        page: page + 1, page_size: size, ...(q && { search: q }), ...(status && { status }), ...(type && { campaign_type: type }),
+      });
+      if (request !== latest.current) return;
       setCampaigns(response.results || []);
       setTotalCount(response.count || 0);
     } catch (err: any) {
+      if (request !== latest.current) return;
+      if (err.response?.status === 404 && page > 0) {
+        list.set('page', 0);
+        return;
+      }
       logApiError('Campaigns error:', err);
-      setError(`Failed to load campaigns: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
+      setError('The campaigns could not be loaded.');
       setCampaigns([]);
-      setTotalCount(0);
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
-  }, [page, rowsPerPage, search, statusFilter, typeFilter]);
-
-  useEffect(() => {
-    loadCampaigns();
-  }, [loadCampaigns]);
-
-  const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    searchBox.onChange(event.target.value);
-  };
-
-  const handleChangePage = (event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
-
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleViewCampaign = (id: string) => {
-    navigate(`/campaigns/${id}`);
-  };
-
-  const handleCreateCampaign = () => {
-    navigate('/campaigns/new');
-  };
+    // list.set keeps its identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, status, type, page, size]);
+  useEffect(() => { load(); }, [load]);
 
   return (
     <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Typography variant="h4" component="h1">
-          Email Campaigns
-        </Typography>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={handleCreateCampaign}
-          sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-        >
-          New Campaign
-        </Button>
-      </Box>
-
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
-        </Alert>
-      )}
-
-      <Paper sx={{ mb: 2, p: 2 }}>
-        <Grid container spacing={2}>
-          <Grid item xs={12} md={6}>
-            <TextField
-              fullWidth
-              size="small"
-              placeholder="Search campaigns..."
-              value={searchBox.value}
-              onChange={handleSearchChange}
-              InputProps={{
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search />
-                  </InputAdornment>
-                ),
-              }}
-            />
-          </Grid>
-          <Grid item xs={12} sm={6} md={3}>
-            <FormControl fullWidth size="small">
-              <InputLabel>Status</InputLabel>
-              <Select
-                value={statusFilter}
-                label="Status"
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(0);
-                }}
-              >
-                <MenuItem value="">All Statuses</MenuItem>
-                <MenuItem value="draft">Draft</MenuItem>
-                <MenuItem value="scheduled">Scheduled</MenuItem>
-                <MenuItem value="sending">Sending</MenuItem>
-                <MenuItem value="sent">Sent</MenuItem>
-                <MenuItem value="paused">Paused</MenuItem>
-                <MenuItem value="cancelled">Cancelled</MenuItem>
-              </Select>
-            </FormControl>
-          </Grid>
-          <Grid item xs={12} sm={6} md={3}>
-            <FormControl fullWidth size="small">
-              <InputLabel>Type</InputLabel>
-              <Select
-                value={typeFilter}
-                label="Type"
-                onChange={(e) => {
-                  setTypeFilter(e.target.value);
-                  setPage(0);
-                }}
-              >
-                <MenuItem value="">All Types</MenuItem>
-                <MenuItem value="renewal">Renewal</MenuItem>
-                <MenuItem value="payment">Payment</MenuItem>
-                <MenuItem value="quarterly">Quarterly</MenuItem>
-                <MenuItem value="newsletter">Newsletter</MenuItem>
-                <MenuItem value="promotion">Promotion</MenuItem>
-                <MenuItem value="onboarding">Onboarding</MenuItem>
-                <MenuItem value="engagement">Engagement</MenuItem>
-              </Select>
-            </FormControl>
-          </Grid>
-        </Grid>
-      </Paper>
-
-      <TableContainer component={Paper}>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Campaign Name</TableCell>
-              <TableCell>Type</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell align="right">Audience</TableCell>
-              <TableCell align="right">Sent</TableCell>
-              <TableCell align="right">Opened</TableCell>
-              <TableCell align="right">Clicked</TableCell>
-              <TableCell>Scheduled Date</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {loading ? (
+      <PageHeader
+        title="Campaigns" subtitle="One email to many contacts."
+        actions={<Button variant="contained" startIcon={<Add />} component={RouterLink} to="/campaigns/new">New Campaign</Button>}
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <TextField
+            sx={{ flex: '1 1 240px', maxWidth: { md: 380 } }} inputProps={{ 'aria-label': 'Search campaigns' }} placeholder="Search campaigns"
+            value={searchBox.value} onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+          />
+          <FilterSelect label="Status" value={status} options={STATUSES} onChange={setFilter('status')} />
+          <FilterSelect label="Type" value={type} options={TYPES} onChange={setFilter('type')} />
+        </Box>
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Campaigns">
+            <TableHead>
               <TableRow>
-                <TableCell colSpan={8} align="center">
-                  <CircularProgress />
-                </TableCell>
+                <TableCell>Campaign</TableCell>
+                <TableCell sx={hideBelowMd}>Type</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell align="right" sx={hideBelowSm}>Recipients</TableCell>
+                <TableCell align="right" sx={hideBelowSm}>Sent</TableCell>
+                <TableCell align="right" sx={hideBelowMd}>Opened</TableCell>
+                <TableCell align="right" sx={hideBelowMd}>Clicked</TableCell>
+                <TableCell sx={hideBelowMd}>Send date</TableCell>
               </TableRow>
-            ) : campaigns.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={8} align="center">
-                  <Box sx={{ py: 4 }}>
-                    <Campaign sx={{ fontSize: 48, color: 'text.secondary', mb: 2 }} />
-                    <Typography variant="h6" color="text.secondary">
-                      No campaigns found
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      {search || statusFilter || typeFilter
-                        ? 'Try adjusting your filters'
-                        : 'Start by creating your first campaign'}
-                    </Typography>
-                  </Box>
-                </TableCell>
-              </TableRow>
-            ) : (
-              campaigns.map((campaign) => (
-                <TableRow
-                  key={campaign.id}
-                  hover
-                  onClick={() => handleViewCampaign(campaign.id)}
-                  sx={{ cursor: 'pointer' }}
-                >
+            </TableHead>
+            <TableBody>
+              {loading && campaigns.length === 0 ? [0, 1, 2, 3].map((i) => (
+                <TableRow key={i}><TableCell colSpan={8}><Skeleton width={`${80 - i * 8}%`} /></TableCell></TableRow>
+              )) : campaigns.length === 0 ? (
+                <TableRow><TableCell colSpan={8}>
+                  <EmptyState
+                    icon={<CampaignOutlined />} title={filtersActive ? 'No campaigns match these filters' : 'No campaigns yet'}
+                    description={filtersActive ? 'Try another word, status or type.' : 'Start one with New Campaign. It stays a draft until you send it.'}
+                  />
+                </TableCell></TableRow>
+              ) : campaigns.map((campaign) => (
+                <TableRow key={campaign.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/campaigns/${campaign.id}`)}>
                   <TableCell>
-                    <Typography variant="body2" fontWeight="medium">
-                      {campaign.name}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary" noWrap>
-                      {campaign.subject}
-                    </Typography>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{campaign.name}</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{campaign.subject}</Typography>
                   </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={campaign.campaign_type_display}
-                      size="small"
-                      variant="outlined"
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={campaign.status_display}
-                      size="small"
-                      color={getStatusColor(campaign.status)}
-                    />
-                  </TableCell>
-                  <TableCell align="right">
-                    <Typography variant="body2">{campaign.recipients_count}</Typography>
-                  </TableCell>
-                  <TableCell align="right">
-                    <Typography variant="body2">{campaign.total_sent}</Typography>
-                  </TableCell>
-                  <TableCell align="right">
-                    <Box>
-                      <Typography variant="body2">{campaign.total_opened}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {campaign.open_rate.toFixed(1)}%
-                      </Typography>
-                    </Box>
-                  </TableCell>
-                  <TableCell align="right">
-                    <Box>
-                      <Typography variant="body2">{campaign.total_clicked}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {campaign.click_rate.toFixed(1)}%
-                      </Typography>
-                    </Box>
-                  </TableCell>
-                  <TableCell>
-                    {campaign.scheduled_send_date ? (
-                      <Typography variant="caption">
-                        {new Date(campaign.scheduled_send_date).toLocaleString()}
-                      </Typography>
-                    ) : (
-                      <Typography variant="caption" color="text.secondary">
-                        -
-                      </Typography>
-                    )}
-                  </TableCell>
+                  <TableCell sx={hideBelowMd}>{campaign.campaign_type_display}</TableCell>
+                  <TableCell><Chip size="small" label={campaign.status_display} color={campaignTone(campaign.status)} /></TableCell>
+                  <TableCell align="right" sx={hideBelowSm}>{campaign.recipients_count}</TableCell>
+                  <TableCell align="right" sx={hideBelowSm}>{campaign.total_sent}</TableCell>
+                  <TableCell align="right" sx={hideBelowMd}>{campaign.total_sent ? `${campaign.total_opened} (${campaign.open_rate.toFixed(0)}%)` : '—'}</TableCell>
+                  <TableCell align="right" sx={hideBelowMd}>{campaign.total_sent ? `${campaign.total_clicked} (${campaign.click_rate.toFixed(0)}%)` : '—'}</TableCell>
+                  <TableCell sx={hideBelowMd}>{formatDateTime(campaign.actual_send_date || campaign.scheduled_send_date) || '—'}</TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
         <TablePagination
-          rowsPerPageOptions={[10, 25, 50, 100]}
-          component="div"
-          count={totalCount}
-          rowsPerPage={rowsPerPage}
-          page={page}
-          onPageChange={handleChangePage}
-          onRowsPerPageChange={handleChangeRowsPerPage}
+          component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={totalCount} rowsPerPage={size}
+          page={Math.min(page, Math.max(0, Math.ceil(totalCount / size) - 1))}
+          onPageChange={(_, next) => list.set('page', next)}
+          onRowsPerPageChange={(e) => { list.set('size', Number(e.target.value)); list.set('page', 0); }}
         />
-      </TableContainer>
+      </Paper>
     </Box>
   );
 };

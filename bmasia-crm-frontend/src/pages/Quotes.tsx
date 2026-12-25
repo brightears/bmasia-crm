@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -64,6 +64,7 @@ import { PageHeader, EmptyState } from '../components/ui';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { hideOnLaptop, hideOnPhone, phoneOnly } from '../utils/tableColumns';
 
 const statusOptions = [
   { value: '', label: 'All Status' },
@@ -268,17 +269,24 @@ const Quotes: React.FC = () => {
     setActionMenuAnchor(null);
   };
 
+  // The window opens only while the menu it was chosen from is still open: once that menu is closed, or another
+  // quote is chosen, the answer is dropped.
+  const lastSend = useRef(0);
+  useEffect(() => { lastSend.current += 1; }, [actionMenuAnchor]);
   const handleSendQuote = async (quote: Quote) => {
+    const thisSend = ++lastSend.current;
     try {
       // Fetch full quote details with company contacts
       const fullQuote = await ApiService.getQuote(quote.id);
       const company = await ApiService.getCompany(fullQuote.company);
+      if (thisSend !== lastSend.current) return;
 
       setEmailQuote(fullQuote);
       setEmailContacts(company.contacts || []);
       setEmailDialogOpen(true);
       setActionMenuAnchor(null);
     } catch (err) {
+      if (thisSend !== lastSend.current) return;
       setError('Failed to load quote details');
       logApiError('Error loading quote details:', err);
     }
@@ -287,11 +295,11 @@ const Quotes: React.FC = () => {
   const handleEmailSend = async (data: EmailSendData) => {
     if (!emailQuote) return;
 
-    await ApiService.sendQuoteEmail(emailQuote.id, data);
+    return ApiService.sendQuoteEmail(emailQuote.id, data);
   };
 
-  const handleEmailSuccess = () => {
-    setSuccess('Quote email sent successfully');
+  const handleEmailSuccess = (result: string) => {
+    setSuccess(result);
     loadQuotes();
     // Auto-dismiss success message after 4 seconds
     setTimeout(() => setSuccess(''), 4000);
@@ -317,7 +325,7 @@ const Quotes: React.FC = () => {
   const handleDuplicateQuote = async (quote: Quote) => {
     try {
       const duplicatedQuote = await ApiService.duplicateQuote(quote.id);
-      setSuccess('Quote duplicated successfully');
+      setSuccess(`Draft ${duplicatedQuote.quote_number} created as a copy of ${quote.quote_number}`);
       loadQuotes();
     } catch (err) {
       setError('Failed to duplicate quote');
@@ -472,11 +480,11 @@ const Quotes: React.FC = () => {
           <TableHead>
             <TableRow>
               <TableCell>Quote</TableCell>
-              <TableCell>Company</TableCell>
-              <TableCell align="right">Total</TableCell>
+              <TableCell sx={hideOnPhone}>Company</TableCell>
+              <TableCell align="right" sx={hideOnPhone}>Total</TableCell>
               <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Valid until</TableCell>
               <TableCell>Status</TableCell>
-              <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Created</TableCell>
+              <TableCell sx={hideOnLaptop}>Created</TableCell>
               <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
             </TableRow>
           </TableHead>
@@ -485,7 +493,7 @@ const Quotes: React.FC = () => {
               Array.from({ length: 6 }).map((_, i) => (
                 <TableRow key={`skeleton-${i}`}>
                   {Array.from({ length: 7 }).map((__, j) => (
-                    <TableCell key={j} sx={j === 3 ? { display: { xs: 'none', sm: 'table-cell' } } : j === 5 ? { display: { xs: 'none', lg: 'table-cell' } } : undefined}>
+                    <TableCell key={j} sx={j >= 1 && j <= 3 ? hideOnPhone : j === 5 ? hideOnLaptop : undefined}>
                       <Skeleton width={j === 6 ? 24 : '70%'} />
                     </TableCell>
                   ))}
@@ -509,17 +517,21 @@ const Quotes: React.FC = () => {
                       {quote.quote_number}
                     </Typography>
                     {quote.contact_name && (
-                      <Typography variant="body2" color="text.secondary" noWrap>
+                      <Typography variant="body2" color="text.secondary" noWrap sx={{ display: { xs: 'none', sm: 'block' } }}>
                         {quote.contact_name}
                       </Typography>
                     )}
+                    <Typography variant="body2" component="div" sx={phoneOnly}>
+                      {quote.company_name}
+                      <Box component="span" sx={{ display: 'block', color: 'text.secondary' }}>{formatCurrency(quote.total_value, quote.currency)}</Box>
+                    </Typography>
                   </TableCell>
-                  <TableCell sx={{ maxWidth: 260 }}>
+                  <TableCell sx={{ ...hideOnPhone, maxWidth: 260 }}>
                     <Typography variant="body2" sx={{ fontWeight: 500 }} noWrap>
                       {quote.company_name}
                     </Typography>
                   </TableCell>
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                  <TableCell align="right" sx={{ ...hideOnPhone, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                     {formatCurrency(quote.total_value, quote.currency)}
                   </TableCell>
                   <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' }, whiteSpace: 'nowrap' }}>
@@ -534,7 +546,7 @@ const Quotes: React.FC = () => {
                   <TableCell>
                     <Chip label={quote.status} size="small" color={statusTone(quote.status)} />
                   </TableCell>
-                  <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' }, whiteSpace: 'nowrap' }}>
+                  <TableCell sx={{ ...hideOnLaptop, whiteSpace: 'nowrap' }}>
                     {formatDate(quote.created_at)}
                   </TableCell>
                   <TableCell align="right">

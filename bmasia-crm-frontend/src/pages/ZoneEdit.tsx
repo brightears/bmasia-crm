@@ -27,7 +27,7 @@ const ZoneEdit: React.FC = () => {
       setZone(data);
     } catch (err: any) {
       logApiError('Zone load error:', err);
-      setError('Failed to load zone');
+      setError('This zone could not be opened. It may have been deleted.');
     } finally {
       setLoading(false);
     }

@@ -19,6 +19,7 @@ jest.mock('../services/api', () => {
     sendInvoiceEmail: jest.fn(),
     getQuote: jest.fn(),
     sendQuote: jest.fn(),
+    sendQuoteEmail: jest.fn(),
   };
   return {
     __esModule: true,
@@ -133,12 +134,15 @@ test('with no active contact the notice says so and offers no empty picker', asy
   expect(screen.queryByRole('button', { name: /Send Email/ })).not.toBeInTheDocument();
 });
 
-test('an invoice send that finds nobody opens the notice instead of a generic failure', async () => {
-  api.sendInvoice.mockRejectedValue(refusal());
+test('Send via Email ticks nobody when no contact has the setting on, and marks them', async () => {
+  api.getCompany.mockResolvedValue({ contacts: [contacts[0], contacts[2]] });
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: /Send via Email/i }));
-  expect(await screen.findByText(MESSAGE)).toBeInTheDocument();
-  expect(screen.queryByText('Failed to send invoice')).not.toBeInTheDocument();
+  const [kim] = await screen.findAllByRole('checkbox', { name: /Kim Accounts/ });
+  expect(kim).toHaveAccessibleName(/Invoice emails off/);
+  expect(kim).not.toBeChecked();
+  expect(screen.getByRole('button', { name: /Send Email/ })).toBeDisabled();
+  expect(api.sendInvoice).not.toHaveBeenCalled();
 });
 
 test('the notice adds no money action: Mark as Paid stays for Finance and Admin only', () => {
@@ -155,30 +159,36 @@ test('the notice adds no money action: Mark as Paid stays for Finance and Admin 
 });
 
 test('any other failed invoice send shows the fixed message, not the server text', async () => {
-  api.sendInvoice.mockRejectedValue(serverError(500, 'Failed to generate PDF: /srv/app/secret_path.py line 42'));
+  api.getCompany.mockResolvedValue({ contacts });
+  api.sendInvoiceEmail.mockRejectedValue(serverError(500, 'Failed to generate PDF: /srv/app/secret_path.py line 42'));
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: /Send via Email/i }));
+  // Kim, the billing contact, has invoice emails off. As on the server, nobody else is ticked instead.
+  const [pat] = await screen.findAllByRole('checkbox', { name: /Pat Front/ });
+  screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());
+  fireEvent.click(pat);
+  fireEvent.click(screen.getByRole('button', { name: /Send Email/ }));
   expect(await screen.findByText('Failed to send invoice')).toBeInTheDocument();
   expect(screen.queryByText(/secret_path/)).not.toBeInTheDocument();
+  expect(api.sendInvoiceEmail.mock.calls[0][1].recipients).toEqual(['pat@lotusbay.example.com']);
 });
 
-test('the quote Send button without a dialog opens the same notice', async () => {
-  const quoteMessage = 'No contact of Lotus Bay Hotel is set to receive quote emails.';
+test('the quote Send button ticks nobody when no contact has the setting on', async () => {
+  api.getCompany.mockResolvedValue({ contacts: [{ ...contacts[0], receives_quote_emails: false }] });
   const quote: any = {
     id: 'q-1', quote_number: 'Q-TEST-0001', company: 'co-1', company_name: 'Lotus Bay Hotel', status: 'Draft',
     currency: 'THB', subtotal: 100, tax_amount: 0, discount_amount: 0, total_value: 100, line_items: [],
     activities: [], valid_from: '2026-11-01', valid_until: '2026-12-01',
   };
   api.getQuote.mockResolvedValue(quote);
-  api.sendQuote.mockRejectedValue(refusal(quoteMessage, 'quote'));
   render(
     <MemoryRouter><QuoteDetail open quote={quote} onClose={jest.fn()} onQuoteUpdate={jest.fn()} /></MemoryRouter>,
   );
   fireEvent.click(await screen.findByRole('button', { name: /Send Quote/i }));
-  expect(await screen.findByText(quoteMessage)).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: /Open Lotus Bay Hotel's contacts/ })).toHaveAttribute(
-    'href', '/companies/co-1');
-  expect(screen.queryByText('Failed to send quote')).not.toBeInTheDocument();
+  const [kim] = await screen.findAllByRole('checkbox', { name: /Kim Accounts/ });
+  expect(kim).toHaveAccessibleName(/Quote emails off/);
+  expect(kim).not.toBeChecked();
+  expect(api.sendQuote).not.toHaveBeenCalled();
 });
 
 test('any other failed quote send shows the fixed message', async () => {
@@ -188,11 +198,13 @@ test('any other failed quote send shows the fixed message', async () => {
     activities: [], valid_from: '2026-11-01', valid_until: '2026-12-01',
   };
   api.getQuote.mockResolvedValue(quote);
-  api.sendQuote.mockRejectedValue(serverError(500, 'Failed to send quote to any recipients. Errors: 550 x'));
+  api.getCompany.mockResolvedValue({ contacts: [{ ...contacts[0], receives_quote_emails: true }] });
+  api.sendQuoteEmail.mockRejectedValue(serverError(500, 'Failed to send quote to any recipients. Errors: 550 x'));
   render(
     <MemoryRouter><QuoteDetail open quote={quote} onClose={jest.fn()} onQuoteUpdate={jest.fn()} /></MemoryRouter>,
   );
   fireEvent.click(await screen.findByRole('button', { name: /Send Quote/i }));
+  fireEvent.click(await screen.findByRole('button', { name: /Send Email/ }));
   expect(await screen.findByText('Failed to send quote')).toBeInTheDocument();
   expect(screen.queryByText(/Errors: 550/)).not.toBeInTheDocument();
 });

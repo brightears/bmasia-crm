@@ -1,7 +1,7 @@
 // The recipient picker opened from a list or from Send Receipt, and as opened after the server refused to choose.
 // Invented data only.
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import EmailSendDialog from './EmailSendDialog';
 import InvoiceDetail from './InvoiceDetail';
@@ -14,7 +14,7 @@ jest.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'u-1', role: 'Admin', is_active: true } }),
 }));
 jest.mock('../services/api', () => {
-  const names = ['getQuotes', 'getQuote', 'getContracts', 'getContract', 'getCompany', 'getEmailLogs', 'markInvoicePaid'];
+  const names = ['getQuotes', 'getQuote', 'getContracts', 'getContract', 'getCompany', 'getEmailLogs', 'markInvoicePaid', 'getInvoice'];
   const calls = Object.fromEntries(names.map((name) => [name, jest.fn()]));
   return {
     __esModule: true,
@@ -49,6 +49,7 @@ beforeEach(() => {
   api.getCompany.mockReset().mockResolvedValue({ contacts: [active, inactive] });
   api.getEmailLogs.mockReset().mockResolvedValue([]);
   api.markInvoicePaid.mockReset();
+  api.getInvoice.mockReset().mockResolvedValue(invoice);
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -77,7 +78,6 @@ test('the contracts list offers active contacts only', async () => {
 
 test('Send Receipt offers active contacts only', async () => {
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
-  await waitFor(() => expect(api.getCompany).toHaveBeenCalled());
   fireEvent.click(await screen.findByRole('button', { name: /Send Receipt/ }));
   await expectOnlyActive();
   expect(screen.getAllByRole('checkbox', { name: /Kim Accounts/ })[0]).toBeChecked();
@@ -129,13 +129,122 @@ test('a company with nobody to offer never keeps the people ticked for the one b
   expect(screen.getByRole('button', { name: /Send Email/ })).toBeDisabled();
 });
 
-test('after a refusal the picker starts empty even when nobody has the setting on', () => {
-  const off = person('kim', 'Kim Accounts', { receives_quote_emails: false });
-  const { unmount } = render(dialog({ contacts: [off] }));
-  expect(screen.getAllByRole('checkbox', { name: /Kim Accounts/ })[0]).toBeChecked();  // the ordinary picker
-  expect(screen.queryByText('Quote emails off')).not.toBeInTheDocument();
-  unmount();
-  render(dialog({ contacts: [off], chooseRecipients: true }));
+test('after a refusal the picker starts empty, whatever the settings say', () => {
+  render(dialog({ chooseRecipients: true }));
   screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());
-  expect(screen.getAllByText('Quote emails off').length).toBeGreaterThan(0);
+});
+
+const nobodyTicked = async (setting: string) => {
+  const [kim] = await screen.findAllByRole('checkbox', { name: /Kim Accounts/ });
+  expect(kim).toHaveAccessibleName(new RegExp(setting));
+  screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());
+  expect(screen.getByText(/Nobody is ticked/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Send Email/ })).toBeDisabled();
+};
+const allOff = person('kim', 'Kim Accounts', {
+  contact_type: 'Primary', receives_quote_emails: false, receives_contract_emails: false, receives_invoice_emails: false });
+
+test('the quotes list ticks nobody whose quote emails are off', async () => {
+  api.getCompany.mockResolvedValue({ contacts: [allOff] });
+  render(<MemoryRouter initialEntries={['/quotes']}><Quotes /></MemoryRouter>);
+  await openRowMenu('Q-TEST-1', 'Send Quote');
+  await nobodyTicked('Quote emails off');
+});
+
+test('the contracts list ticks nobody whose contract emails are off', async () => {
+  api.getCompany.mockResolvedValue({ contacts: [allOff] });
+  render(<MemoryRouter initialEntries={['/contracts']}><Contracts /></MemoryRouter>);
+  await openRowMenu('TH-TEST-1', 'Send Email');
+  await nobodyTicked('Contract emails off');
+});
+
+test('Send Receipt ticks nobody whose invoice emails are off', async () => {
+  api.getCompany.mockResolvedValue({ contacts: [allOff] });
+  render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: /Send Receipt/ }));
+  await nobodyTicked('Invoice emails off');
+});
+
+test('the note that nobody is ticked goes when somebody is ticked, and comes back', () => {
+  render(dialog({ contacts: [allOff] }));
+  const note = () => screen.getByText(/Nobody is ticked/);
+  const [kim] = screen.getAllByRole('checkbox', { name: /Kim Accounts/ });
+  expect(note()).toBeVisible();
+  fireEvent.click(kim);
+  // Hidden, but its space stays: the list must not move under a second click.
+  expect(note()).not.toBeVisible();
+  fireEvent.click(kim);
+  expect(note()).toBeVisible();
+});
+
+test('the note does not blame the settings when the user unticked everybody', () => {
+  render(dialog());
+  fireEvent.click(screen.getAllByRole('checkbox', { name: /Kim Accounts/ })[0]);
+  expect(screen.queryByText(/switched off/)).toBeNull();
+  expect(screen.getByRole('button', { name: /Send Email/ })).toBeDisabled();
+});
+
+// Two rows, one after the other; the first row's answer comes last.
+const lateRow = async (cells: string[], item: string, first: jest.Mock, one: any, two: any) => {
+  let answerFirst: (value: any) => void = () => {};
+  first.mockReset().mockImplementation((id: string) => (id === one.id ? new Promise((resolve) => { answerFirst = resolve; }) : Promise.resolve(two)));
+  api.getCompany.mockReset().mockImplementation(async (id: string) => ({ contacts: [id === 'co-1' ? active : person('sam', 'Sam Second')] }));
+  await openRowMenu(cells[0], item);
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  await openRowMenu(cells[1], item);
+  expect((await screen.findAllByRole('checkbox', { name: /Sam Second/ }))[0]).toBeChecked();
+  await act(async () => { answerFirst(one); });
+  await act(async () => {});
+  expect(screen.getAllByRole('checkbox', { name: /Sam Second/ })[0]).toBeChecked();
+  expect(screen.queryByText(/Kim Accounts/)).toBeNull();
+};
+
+test('the quotes list keeps the window of the quote chosen last', async () => {
+  const two = { ...quote, id: 'q-2', quote_number: 'Q-TEST-2', company: 'co-2', company_name: 'Second Hotel' };
+  api.getQuotes.mockResolvedValue({ results: [quote, two], count: 2 });
+  render(<MemoryRouter initialEntries={['/quotes']}><Quotes /></MemoryRouter>);
+  await lateRow(['Q-TEST-1', 'Q-TEST-2'], 'Send Quote', api.getQuote, quote, two);
+});
+
+test('the contracts list keeps the window of the contract chosen last', async () => {
+  const two = { ...contract, id: 'k-2', contract_number: 'TH-TEST-2', company: 'co-2', company_name: 'Second Hotel' };
+  api.getContracts.mockResolvedValue({ results: [contract, two], count: 2 });
+  render(<MemoryRouter initialEntries={['/contracts']}><Contracts /></MemoryRouter>);
+  await lateRow(['TH-TEST-1', 'TH-TEST-2'], 'Send Email', api.getContract, contract, two);
+});
+
+// A menu that was closed before the answer came: nothing opens later, on its own or over something else.
+const dismissedSend = async (cells: string[], item: string, first: jest.Mock, one: any) => {
+  let answer: (value: any) => void = () => {};
+  first.mockReset().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  const nothingOpens = async () => {
+    await act(async () => { answer(one); });
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: /Send Email/ })).toBeNull();
+  };
+  await openRowMenu(cells[0], item);
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  await nothingOpens();
+  // Again, and now the menu of another row is open when the answer comes.
+  await openRowMenu(cells[0], item);
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  const buttons = (await screen.findByText(cells[1])).closest('tr')!.querySelectorAll('button');
+  fireEvent.click(buttons[buttons.length - 1]);
+  await nothingOpens();
+  expect(screen.getByRole('menu')).toBeInTheDocument();
+};
+
+test('the quotes list drops a send whose menu was closed', async () => {
+  api.getQuotes.mockResolvedValue({ results: [quote, { ...quote, id: 'q-2', quote_number: 'Q-TEST-2' }], count: 2 });
+  render(<MemoryRouter initialEntries={['/quotes']}><Quotes /></MemoryRouter>);
+  await dismissedSend(['Q-TEST-1', 'Q-TEST-2'], 'Send Quote', api.getQuote, quote);
+});
+
+test('the contracts list drops a send whose menu was closed', async () => {
+  api.getContracts.mockResolvedValue({ results: [contract, { ...contract, id: 'k-2', contract_number: 'TH-TEST-2' }], count: 2 });
+  render(<MemoryRouter initialEntries={['/contracts']}><Contracts /></MemoryRouter>);
+  await dismissedSend(['TH-TEST-1', 'TH-TEST-2'], 'Send Email', api.getContract, contract);
 });

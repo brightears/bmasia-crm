@@ -1,30 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Box,
-  Paper,
-  Typography,
-  Button,
-  TextField,
-  GridLegacy as Grid,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Autocomplete,
-  Alert,
-  CircularProgress,
-  Divider,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Stack,
+  Alert, Autocomplete, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControl,
+  FormHelperText, GridLegacy as Grid, InputLabel, MenuItem, Select, Stack, TextField,
 } from '@mui/material';
-import { Save, Cancel, ArrowBack, Add } from '@mui/icons-material';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Zone, Company, Device, DEVICE_TYPE_LABELS } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { ZONE_STATUSES } from '../utils/zones';
+import { PageHeader, SectionCard } from './ui';
 
 interface ZoneFormProps {
   zone?: Zone | null;
@@ -35,7 +19,7 @@ interface FormData {
   company: string;
   name: string;
   platform: 'soundtrack' | 'beatbreeze';
-  status: 'online' | 'offline' | 'no_device' | 'expired' | 'pending';
+  status: Zone['status'];
   soundtrack_zone_id: string;
   device?: string;
   device_name: string;
@@ -46,7 +30,7 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const prefilledCompanyId = mode === 'create' ? (searchParams.get('company') || '') : '';
-  const returnTo = searchParams.get('return_to') || '/zones';
+  const returnTo = searchParams.get('return_to') || (zone ? `/zones/${zone.id}` : '/zones');
   const [formData, setFormData] = useState<FormData>({
     company: prefilledCompanyId,
     name: '',
@@ -66,6 +50,7 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
   const [error, setError] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [showNewDeviceDialog, setShowNewDeviceDialog] = useState(false);
+  const [deviceError, setDeviceError] = useState('');
   const [newDevice, setNewDevice] = useState({ name: '', device_type: 'pc' as const, model_info: '', notes: '' });
 
   useEffect(() => {
@@ -98,11 +83,11 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
   const loadInitialData = async () => {
     try {
       setLoading(true);
-      const companiesResponse = await ApiService.getCompanies({ is_active: true });
-      setCompanies(companiesResponse.results || companiesResponse);
+      // The light list holds every company; the normal one answers 20 at a time.
+      setCompanies(await ApiService.getCompaniesSimple({ is_active: true }) as Company[]);
     } catch (err: any) {
       logApiError('Load data error:', err);
-      setError('Failed to load form data');
+      setError('The companies could not be loaded.');
     } finally {
       setLoading(false);
     }
@@ -122,6 +107,7 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
 
   const handleCreateDevice = async () => {
     if (!formData.company || !newDevice.name) return;
+    setDeviceError('');
 
     try {
       const created = await ApiService.createDevice({
@@ -134,6 +120,7 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
       setNewDevice({ name: '', device_type: 'pc', model_info: '', notes: '' });
     } catch (error) {
       logApiError('Failed to create device:', error);
+      setDeviceError(apiErrorMessage(error, 'The device could not be created.'));
     }
   };
 
@@ -173,7 +160,8 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
         platform: formData.platform,
         status: formData.status,
         soundtrack_zone_id: formData.soundtrack_zone_id || '',
-        device: formData.device || undefined,
+        // null removes the stored device; a field that is left out keeps it
+        device: formData.device || null,
         device_name: formData.device_name || '',
         notes: formData.notes || '',
       };
@@ -193,22 +181,13 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
       navigate(returnTo);
     } catch (err: any) {
       logApiError('Submit error:', err);
-      if (err.response?.data) {
-        if (typeof err.response.data === 'object') {
-          const fieldErrors: Record<string, string> = {};
-          Object.keys(err.response.data).forEach((field) => {
-            if (Array.isArray(err.response.data[field])) {
-              fieldErrors[field] = err.response.data[field][0];
-            } else {
-              fieldErrors[field] = err.response.data[field];
-            }
-          });
-          setErrors(fieldErrors);
-        } else {
-          setError(err.response.data.message || 'Failed to save zone');
-        }
-      } else {
-        setError('Failed to save zone. Please try again.');
+      const answers = Object.entries(err.response?.data || {}).map(([field, text]) => [field, String(Array.isArray(text) ? text[0] : text)]);
+      const known = answers.filter(([field]) => field in formData);
+      setErrors(Object.fromEntries(known));
+      // Anything that does not belong to a field on this form is shown above it.
+      if (known.length < answers.length || answers.length === 0) {
+        const other = answers.find(([field]) => !(field in formData));
+        setError(other && typeof err.response.data === 'object' ? other[1] : 'The zone could not be saved. Please try again.');
       }
     } finally {
       setSubmitting(false);
@@ -223,230 +202,108 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
   };
 
   if (loading) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '60vh' }}>
-        <CircularProgress size={40} />
-      </Box>
-    );
+    return <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '60vh' }}><CircularProgress /></Box>;
   }
+
+  // The list holds active companies; the zone's own company is always shown.
+  const options = zone?.company && !companies.some((c) => c.id === zone.company)
+    ? [{ id: zone.company, name: zone.company_name || 'Current company' } as Company, ...companies]
+    : companies;
 
   return (
     <Box>
-      <Button startIcon={<ArrowBack />} onClick={() => navigate(returnTo)} sx={{ mb: 2 }}>
-        Back
-      </Button>
+      <PageHeader
+        breadcrumbs={[{ label: 'Music zones', to: '/zones' }, ...(zone ? [{ label: zone.name, to: `/zones/${zone.id}` }] : []), { label: zone ? 'Edit' : 'New zone' }]}
+        title={zone ? `Edit ${zone.name}` : 'New Zone'}
+        subtitle="One place where a client plays music, for example a lobby or a pool bar."
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
 
-      <Typography variant="h4" component="h1" gutterBottom>
-        {mode === 'edit' ? 'Edit Zone' : 'New Zone'}
-      </Typography>
-
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-          {error}
-        </Alert>
-      )}
-
-      <Paper sx={{ p: 3 }}>
-        <Grid container spacing={3}>
-          {/* Basic Information */}
-          <Grid item xs={12}>
-            <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
-              Basic Information
-            </Typography>
-          </Grid>
-
+      <SectionCard sx={{ maxWidth: 960 }}>
+        <Grid container spacing={2}>
           <Grid item xs={12} sm={6}>
             <Autocomplete
-              options={companies}
+              options={options}
               getOptionLabel={(option) => option.name}
-              value={companies.find((c) => c.id === formData.company) || null}
-              onChange={(e, newValue) => handleFieldChange('company', newValue?.id || '')}
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  label="Company"
-                  required
-                  error={!!errors.company}
-                  helperText={errors.company}
-                />
-              )}
+              renderOption={(props, option) => <li {...props} key={option.id}>{option.name}</li>}
+              value={options.find((c) => c.id === formData.company) || null}
+              onChange={(e, newValue) => {
+                handleFieldChange('company', newValue?.id || '');
+                // A device belongs to one company.
+                if (newValue?.id !== formData.company) handleFieldChange('device', undefined);
+              }}
+              renderInput={(params) => <TextField {...params} label="Company" required error={!!errors.company} helperText={errors.company} />}
             />
           </Grid>
-
           <Grid item xs={12} sm={6}>
             <TextField
-              fullWidth
-              label="Zone Name"
-              value={formData.name}
-              onChange={(e) => handleFieldChange('name', e.target.value)}
-              error={!!errors.name}
-              helperText={errors.name || 'e.g., Pool Bar, Main Restaurant, Lobby'}
-              required
-              inputProps={{ maxLength: 100 }}
+              fullWidth required label="Zone Name" value={formData.name} onChange={(e) => handleFieldChange('name', e.target.value)}
+              error={!!errors.name} helperText={errors.name || 'For example Pool Bar, Main Restaurant or Lobby'} inputProps={{ maxLength: 100 }}
             />
           </Grid>
-
           <Grid item xs={12} sm={6}>
             <FormControl fullWidth error={!!errors.platform} required>
-              <InputLabel>Platform</InputLabel>
-              <Select
-                value={formData.platform}
-                onChange={(e) => handleFieldChange('platform', e.target.value)}
-                label="Platform *"
-              >
+              <InputLabel id="zone-product">Product</InputLabel>
+              <Select labelId="zone-product" label="Product" value={formData.platform} onChange={(e) => handleFieldChange('platform', e.target.value)}>
                 <MenuItem value="soundtrack">Soundtrack</MenuItem>
                 <MenuItem value="beatbreeze">Beat Breeze</MenuItem>
               </Select>
+              {errors.platform && <FormHelperText>{errors.platform}</FormHelperText>}
             </FormControl>
-            {errors.platform && (
-              <Typography variant="caption" color="error" sx={{ mt: 0.5, display: 'block' }}>
-                {errors.platform}
-              </Typography>
-            )}
           </Grid>
-
           <Grid item xs={12} sm={6}>
             <FormControl fullWidth error={!!errors.status} required>
-              <InputLabel>Status</InputLabel>
-              <Select
-                value={formData.status}
-                onChange={(e) => handleFieldChange('status', e.target.value)}
-                label="Status *"
-              >
-                <MenuItem value="online">Online</MenuItem>
-                <MenuItem value="offline">Offline</MenuItem>
-                <MenuItem value="no_device">No Device</MenuItem>
-                <MenuItem value="expired">Expired</MenuItem>
-                <MenuItem value="pending">Pending</MenuItem>
+              <InputLabel id="zone-status">Status</InputLabel>
+              <Select labelId="zone-status" label="Status" value={formData.status} onChange={(e) => handleFieldChange('status', e.target.value)}>
+                {ZONE_STATUSES.map((status) => <MenuItem key={status.value} value={status.value}>{status.label}</MenuItem>)}
               </Select>
+              <FormHelperText>{errors.status || (formData.platform === 'soundtrack' && formData.soundtrack_zone_id ? 'Updated by Soundtrack at the next check' : '')}</FormHelperText>
             </FormControl>
-            {errors.status && (
-              <Typography variant="caption" color="error" sx={{ mt: 0.5, display: 'block' }}>
-                {errors.status}
-              </Typography>
-            )}
           </Grid>
-
-          <Grid item xs={12}>
-            <Divider />
-          </Grid>
-
-          {/* Platform-Specific Information */}
-          <Grid item xs={12}>
-            <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
-              Platform Details
-            </Typography>
-          </Grid>
-
           {formData.platform === 'soundtrack' && (
-            <Grid item xs={12} sm={6}>
+            <Grid item xs={12}>
               <TextField
-                fullWidth
-                label="Soundtrack Zone ID"
-                value={formData.soundtrack_zone_id}
-                onChange={(e) => handleFieldChange('soundtrack_zone_id', e.target.value)}
-                error={!!errors.soundtrack_zone_id}
-                helperText={errors.soundtrack_zone_id || 'Optional: ID from Soundtrack Your Brand platform'}
-                placeholder="e.g., 12345"
+                fullWidth label="Soundtrack Zone ID" value={formData.soundtrack_zone_id} onChange={(e) => handleFieldChange('soundtrack_zone_id', e.target.value)}
+                error={!!errors.soundtrack_zone_id} helperText={errors.soundtrack_zone_id || 'From Soundtrack Your Brand. Without it the zone is not checked automatically.'}
               />
             </Grid>
           )}
-
           <Grid item xs={12} sm={6}>
             <TextField
-              select
-              fullWidth
-              label="Device (Optional)"
-              value={formData.device || ''}
-              onChange={(e) => handleFieldChange('device', e.target.value || undefined)}
-              disabled={!formData.company || loadingDevices}
-              helperText="Physical device running this zone"
+              select fullWidth label="Device" value={formData.device || ''}
+              onChange={(e) => (e.target.value === 'new' ? setShowNewDeviceDialog(true) : handleFieldChange('device', e.target.value || undefined))}
+              disabled={!formData.company || loadingDevices} helperText={formData.company ? 'The player this zone runs on' : 'Select a company first'}
             >
-              <MenuItem value="">
-                <em>No device assigned</em>
-              </MenuItem>
+              <MenuItem value=""><em>No device</em></MenuItem>
+              {formData.device && !devices.some((d) => d.id === formData.device) && <MenuItem value={formData.device}>{zone?.device_name || 'Current device'}</MenuItem>}
               {devices.map((device) => (
-                <MenuItem key={device.id} value={device.id}>
-                  {device.name} ({DEVICE_TYPE_LABELS[device.device_type]})
-                  {device.zone_count ? ` - ${device.zone_count} zone(s)` : ''}
-                </MenuItem>
+                <MenuItem key={device.id} value={device.id}>{device.name} ({DEVICE_TYPE_LABELS[device.device_type]})</MenuItem>
               ))}
               <Divider />
-              <MenuItem
-                onClick={(e) => {
-                  e.preventDefault();
-                  setShowNewDeviceDialog(true);
-                }}
-                sx={{ color: 'primary.main' }}
-              >
-                <Add sx={{ mr: 1 }} /> Create New Device
-              </MenuItem>
+              <MenuItem value="new">Create new device…</MenuItem>
             </TextField>
           </Grid>
-
           <Grid item xs={12} sm={6}>
             <TextField
-              fullWidth
-              label="Device Name (Legacy)"
-              value={formData.device_name}
-              onChange={(e) => handleFieldChange('device_name', e.target.value)}
-              error={!!errors.device_name}
-              helperText={errors.device_name || 'Optional: Free-form device identifier (legacy field)'}
-              placeholder="e.g., iPad 1, Music Player A"
+              fullWidth label="Device Name" value={formData.device_name} onChange={(e) => handleFieldChange('device_name', e.target.value)}
+              error={!!errors.device_name} helperText={errors.device_name || 'When the player is not in the list'}
             />
           </Grid>
-
           <Grid item xs={12}>
-            <Divider />
-          </Grid>
-
-          {/* Additional Information */}
-          <Grid item xs={12}>
-            <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
-              Additional Information
-            </Typography>
-          </Grid>
-
-          <Grid item xs={12}>
-            <TextField
-              fullWidth
-              multiline
-              rows={4}
-              label="Notes"
-              value={formData.notes}
-              onChange={(e) => handleFieldChange('notes', e.target.value)}
-              placeholder="Additional notes about this zone..."
-              helperText="Optional: Configuration details, special requirements, etc."
-            />
+            <TextField fullWidth multiline minRows={3} label="Notes" value={formData.notes} onChange={(e) => handleFieldChange('notes', e.target.value)} />
           </Grid>
         </Grid>
-
-        {/* Actions */}
-        <Box sx={{ display: 'flex', gap: 2, justifyContent: 'flex-end', mt: 4 }}>
-          <Button
-            variant="outlined"
-            startIcon={<Cancel />}
-            onClick={() => navigate(returnTo)}
-            disabled={submitting}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            startIcon={submitting ? <CircularProgress size={20} /> : <Save />}
-            onClick={handleSubmit}
-            disabled={submitting}
-            sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#FF8C00' } }}
-          >
-            {submitting ? 'Saving...' : mode === 'edit' ? 'Update Zone' : 'Create Zone'}
-          </Button>
+        <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end', mt: 3 }}>
+          <Button onClick={() => navigate(returnTo)} disabled={submitting}>Cancel</Button>
+          <Button variant="contained" onClick={handleSubmit} disabled={submitting}>{submitting ? 'Saving…' : zone ? 'Update Zone' : 'Create Zone'}</Button>
         </Box>
-      </Paper>
+      </SectionCard>
 
       {/* New Device Dialog */}
       <Dialog open={showNewDeviceDialog} onClose={() => setShowNewDeviceDialog(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Create New Device</DialogTitle>
+        <DialogTitle>New device</DialogTitle>
         <DialogContent>
+          {deviceError && <Alert severity="error" sx={{ mb: 1 }}>{deviceError}</Alert>}
           <Stack spacing={2} sx={{ mt: 1 }}>
             <TextField
               fullWidth
@@ -470,7 +327,7 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
             </TextField>
             <TextField
               fullWidth
-              label="Model Info (Optional)"
+              label="Model Info"
               value={newDevice.model_info}
               onChange={(e) => setNewDevice({ ...newDevice, model_info: e.target.value })}
               placeholder="Model name, serial number, etc."
@@ -479,7 +336,7 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
               fullWidth
               multiline
               rows={2}
-              label="Notes (Optional)"
+              label="Notes"
               value={newDevice.notes}
               onChange={(e) => setNewDevice({ ...newDevice, notes: e.target.value })}
             />
@@ -491,7 +348,6 @@ const ZoneForm: React.FC<ZoneFormProps> = ({ zone, mode }) => {
             variant="contained"
             onClick={handleCreateDevice}
             disabled={!newDevice.name}
-            sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#FF8C00' } }}
           >
             Create Device
           </Button>

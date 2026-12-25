@@ -1,551 +1,264 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Chip,
-  IconButton,
-  Menu,
-  MenuItem,
-  Alert,
-  CircularProgress,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogContentText,
-  DialogActions,
-  TextField,
-  InputAdornment,
-  Skeleton,
-  TablePagination,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, IconButton, InputAdornment, InputLabel, Menu,
+  MenuItem, Paper, Select, Skeleton, Snackbar, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow,
+  TextField, Typography,
 } from '@mui/material';
-import {
-  Add,
-  MoreVert,
-  Refresh,
-  Edit,
-  Delete,
-  Visibility,
-  PersonAdd,
-  Search,
-  SupportAgent,
-} from '@mui/icons-material';
-import { useNavigate } from 'react-router-dom';
-import { Ticket } from '../types';
-import ApiService from '../services/api';
+import { Add, MoreVert, Search, SupportAgentOutlined } from '@mui/icons-material';
 import { formatDistanceToNow } from 'date-fns';
-import { useListState } from '../hooks/useListState';
+import { useNavigate } from 'react-router-dom';
+import { Ticket, User } from '../types';
+import ApiService from '../services/api';
+import { ConfirmDialog, EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { optionValues, ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
-import { logApiError } from '../utils/logApiError';
+import { formatDate, statusTone, visuallyHidden } from '../theme';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { peopleOptions } from '../utils/people';
+import { assignTicket, labelOf, TICKET_CATEGORIES, TICKET_PRIORITIES, TICKET_STATUSES, ticketTone } from '../utils/tickets';
+
+const SHOW_OPTIONS = [
+  { value: 'all', label: 'All tickets' },
+  { value: 'open', label: 'Open' },
+  { value: 'my_tickets', label: 'My tickets' },
+  { value: 'unassigned', label: 'Unassigned' },
+];
+const ALL = { value: '', label: 'All' };
+const STATUS_OPTIONS = [ALL, ...TICKET_STATUSES];
+const PRIORITY_OPTIONS = [ALL, ...TICKET_PRIORITIES];
+
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowLg = { display: { xs: 'none', lg: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
 
 const Tickets: React.FC = () => {
   const navigate = useNavigate();
   const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [message, setMessage] = useState('');
+  const [users, setUsers] = useState<User[]>([]);
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; ticket: Ticket } | null>(null);
   const [ticketToDelete, setTicketToDelete] = useState<Ticket | null>(null);
-  const [deleteLoading, setDeleteLoading] = useState(false);
-  // Search, filters, sort and page live in the address, so Back returns to the same view.
+  const [assigning, setAssigning] = useState<{ ticket: Ticket; userId: string } | null>(null);
+
+  // Search, filters and page live in the address, so Back returns to the same view.
   const list = useListState(
-    { q: '', filter: 'all' as string, page: 0, size: 25 },
-    { filter: ['all', 'my_tickets', 'open', 'unassigned', 'urgent'] }
+    { q: '', filter: 'all' as string, status: '', priority: '', page: 0, size: 25 },
+    { filter: optionValues(SHOW_OPTIONS), status: optionValues(STATUS_OPTIONS), priority: optionValues(PRIORITY_OPTIONS) }
   );
-  const [searchQuery, setSearchQuery] = list.bind('q');
-  const [activeFilter, setActiveFilter] = list.bind('filter');
-  const [page, setPage] = list.bind('page');
-  const [rowsPerPage, setRowsPerPage] = list.bind('size');
-  // The box's own text, written to the address shortly after typing stops.
-  const searchBox = useListSearchBox(searchQuery, (text) => {
-    setSearchQuery(text);
-    setPage(0);
-  });
-  const [totalCount, setTotalCount] = useState(0);
+  const { q, filter, status, priority, page, size } = list.values;
+  const setFilter = (key: 'filter' | 'status' | 'priority') => (value: string) => { list.set(key, value); list.set('page', 0); };
+  const searchBox = useListSearchBox(q, (text) => { list.set('q', text); list.set('page', 0); });
+  const filtersActive = Boolean(q || status || priority || filter !== 'all');
 
+  const latest = useRef(0);
   const loadTickets = useCallback(async () => {
+    const request = ++latest.current;
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-
-      const params: any = {
-        limit: rowsPerPage,
-        offset: page * rowsPerPage,
-      };
-
-      // Apply filters
-      if (searchQuery) {
-        params.search = searchQuery;
-      }
-
-      switch (activeFilter) {
-        case 'my_tickets':
-          params.my_tickets = 'true';
-          break;
-        case 'unassigned':
-          params.unassigned = 'true';
-          break;
-        case 'open':
-          params.open = 'true';
-          break;
-        case 'urgent':
-          params.priority = 'urgent';
-          break;
-      }
-
-      const response = await ApiService.getTickets(params);
+      const response = await ApiService.getTickets({
+        page: page + 1,
+        page_size: size,
+        ...(q && { search: q }),
+        ...(status && { status }),
+        ...(priority && { priority }),
+        ...(filter !== 'all' && { [filter]: 'true' }),
+      });
+      if (request !== latest.current) return;
       setTickets(response.results || []);
       setTotalCount(response.count || 0);
     } catch (err: any) {
+      if (request !== latest.current) return;
+      // The page in the address is past the end, for example after a delete.
+      if (err.response?.status === 404 && page > 0) {
+        list.set('page', 0);
+        return;
+      }
       logApiError('Failed to load tickets:', err);
-      setError(`Failed to load tickets: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
+      setError('The tickets could not be loaded.');
       setTickets([]);
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
-  }, [searchQuery, activeFilter, page, rowsPerPage]);
+    // list.set keeps its identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, filter, status, priority, page, size]);
 
-  useEffect(() => {
-    loadTickets();
-  }, [loadTickets]);
+  useEffect(() => { loadTickets(); }, [loadTickets]);
 
-  const handleMenuOpen = (event: React.MouseEvent<HTMLElement>, ticket: Ticket) => {
-    setAnchorEl(event.currentTarget);
-    setSelectedTicket(ticket);
-  };
-
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-    setSelectedTicket(null);
-  };
-
-  const handleViewDetails = () => {
-    if (selectedTicket) {
-      navigate(`/tickets/${selectedTicket.id}`);
+  const openAssign = (ticket: Ticket) => {
+    setAssigning({ ticket, userId: ticket.assigned_to || '' });
+    if (users.length === 0) {
+      ApiService.getUsers({ page_size: 1000 }).then((r) => setUsers(r.results)).catch((err) => logApiError('Failed to load users:', err));
     }
-    handleMenuClose();
   };
 
-  const handleEdit = () => {
-    if (selectedTicket) {
-      navigate(`/tickets/${selectedTicket.id}/edit`);
-    }
-    handleMenuClose();
-  };
-
-  const handleAssign = () => {
-    // TODO: Open assign dialog
-    handleMenuClose();
-  };
-
-  const handleDeleteClick = () => {
-    if (selectedTicket) {
-      setTicketToDelete(selectedTicket);
-      setDeleteDialogOpen(true);
-    }
-    handleMenuClose();
-  };
-
-  const handleDeleteConfirm = async () => {
-    if (!ticketToDelete) return;
-
+  const saveAssign = async () => {
+    if (!assigning) return;
+    const { ticket, userId } = assigning;
+    setAssigning(null);
     try {
-      setDeleteLoading(true);
-      await ApiService.deleteTicket(ticketToDelete.id);
+      await assignTicket(ticket, userId || null);
+      setMessage(userId ? `${ticket.ticket_number} assigned` : `${ticket.ticket_number} is now unassigned`);
       await loadTickets();
-      setDeleteDialogOpen(false);
-      setTicketToDelete(null);
-    } catch (err: any) {
-      logApiError('Failed to delete ticket:', err);
-      setError(`Failed to delete ticket: ${err.response?.data?.detail || err.message}`);
-    } finally {
-      setDeleteLoading(false);
+    } catch (err) {
+      logApiError('Failed to assign ticket:', err);
+      setError(apiErrorMessage(err, 'The ticket could not be assigned.'));
     }
   };
 
-  const handleDeleteCancel = () => {
-    setDeleteDialogOpen(false);
-    setTicketToDelete(null);
-  };
+  const fromMenu = (action: (ticket: Ticket) => void) => () => { if (menu) action(menu.ticket); setMenu(null); };
 
-  const handleRowClick = (ticket: Ticket) => {
-    navigate(`/tickets/${ticket.id}`);
-  };
+  return (
+    <Box>
+      <PageHeader
+        title="Tickets"
+        subtitle="Support requests from clients, with who is on them and how urgent they are."
+        actions={<Button variant="contained" startIcon={<Add />} onClick={() => navigate('/tickets/new')}>New Ticket</Button>}
+      />
 
-  const handleChangePage = (event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
+      {error && (
+        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')} action={<Button color="inherit" size="small" onClick={loadTickets}>Try again</Button>}>
+          {error}
+        </Alert>
+      )}
 
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const getStatusColor = (status: string): 'default' | 'primary' | 'info' | 'warning' | 'secondary' | 'success' => {
-    switch (status) {
-      case 'new':
-        return 'primary';
-      case 'assigned':
-        return 'info';
-      case 'in_progress':
-        return 'warning';
-      case 'pending':
-        return 'secondary';
-      case 'resolved':
-        return 'success';
-      case 'closed':
-        return 'default';
-      default:
-        return 'default';
-    }
-  };
-
-  const getPriorityColor = (priority: string): 'default' | 'error' | 'warning' | 'info' => {
-    switch (priority) {
-      case 'urgent':
-        return 'error';
-      case 'high':
-        return 'warning';
-      case 'medium':
-        return 'info';
-      case 'low':
-        return 'default';
-      default:
-        return 'default';
-    }
-  };
-
-  const formatStatusLabel = (status: string): string => {
-    return status.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
-  };
-
-  const truncateText = (text: string, maxLength: number): string => {
-    if (text.length <= maxLength) return text;
-    return text.substring(0, maxLength) + '...';
-  };
-
-  const formatDate = (dateString: string): string => {
-    try {
-      return formatDistanceToNow(new Date(dateString), { addSuffix: true });
-    } catch {
-      return dateString;
-    }
-  };
-
-  if (loading && tickets.length === 0) {
-    return (
-      <Box>
-        <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
-          <Skeleton variant="text" width={250} height={50} />
-          <Skeleton variant="rectangular" width={150} height={40} />
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <TextField
+            sx={{ flex: '1 1 240px', maxWidth: { md: 380 } }}
+            inputProps={{ 'aria-label': 'Search tickets' }}
+            placeholder="Search by number, subject or company"
+            value={searchBox.value}
+            onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+          />
+          <FilterSelect label="Show" value={filter} onChange={setFilter('filter')} options={SHOW_OPTIONS} />
+          <FilterSelect label="Status" value={status} onChange={setFilter('status')} options={STATUS_OPTIONS} />
+          <FilterSelect label="Priority" value={priority} onChange={setFilter('priority')} options={PRIORITY_OPTIONS} />
+          {filtersActive && (
+            <Button
+              size="small" color="inherit"
+              onClick={() => { searchBox.onChange(''); list.set('q', ''); list.set('filter', 'all'); list.set('status', ''); setFilter('priority')(''); }}
+            >
+              Clear filters
+            </Button>
+          )}
         </Box>
-        <TableContainer component={Paper}>
-          <Table>
+
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Tickets">
             <TableHead>
               <TableRow>
-                {[1, 2, 3, 4, 5, 6, 7].map((i) => (
-                  <TableCell key={i}>
-                    <Skeleton variant="text" />
-                  </TableCell>
-                ))}
+                <TableCell>Ticket</TableCell>
+                <TableCell sx={hideBelowMd}>Company</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell sx={hideBelowSm}>Priority</TableCell>
+                <TableCell sx={hideBelowMd}>Assignee</TableCell>
+                <TableCell sx={hideBelowLg}>Created</TableCell>
+                <TableCell align="right" sx={hideBelowSm}><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
-              {[1, 2, 3, 4, 5].map((row) => (
-                <TableRow key={row}>
-                  {[1, 2, 3, 4, 5, 6, 7].map((cell) => (
-                    <TableCell key={cell}>
-                      <Skeleton variant="text" />
-                    </TableCell>
-                  ))}
+              {loading && tickets.length === 0 ? (
+                Array.from({ length: 6 }).map((_, i) => (
+                  <TableRow key={i}><TableCell colSpan={7}><Skeleton width={`${80 - i * 6}%`} /></TableCell></TableRow>
+                ))
+              ) : tickets.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={7}>
+                    <EmptyState
+                      icon={<SupportAgentOutlined />}
+                      title={filtersActive ? 'No tickets match these filters' : 'No tickets yet'}
+                      description={filtersActive ? 'Try a different search or clear the filters.' : 'Create a ticket when a client reports a problem.'}
+                    />
+                  </TableCell>
+                </TableRow>
+              ) : tickets.map((ticket) => (
+                <TableRow key={ticket.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/tickets/${ticket.id}`)}>
+                  <TableCell>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{ticket.subject}</Typography>
+                    <Typography variant="body2" color="text.secondary">
+                      {ticket.ticket_number}
+                      <Box component="span" sx={{ display: { md: 'none' } }}> · {ticket.company_name}</Box>
+                      <Box component="span" sx={{ display: { xs: 'none', md: 'inline' } }}> · {labelOf(TICKET_CATEGORIES, ticket.category)}</Box>
+                    </Typography>
+                  </TableCell>
+                  <TableCell sx={hideBelowMd}>{ticket.company_name}</TableCell>
+                  <TableCell>
+                    <Chip size="small" label={labelOf(TICKET_STATUSES, ticket.status)} color={ticketTone(ticket.status)} />
+                    {ticket.is_overdue && <Typography variant="caption" display="block" sx={{ color: 'error.main', fontWeight: 600, mt: 0.5 }}>Overdue</Typography>}
+                  </TableCell>
+                  <TableCell sx={hideBelowSm}>
+                    <Chip size="small" variant="outlined" label={labelOf(TICKET_PRIORITIES, ticket.priority)} color={statusTone(ticket.priority)} />
+                  </TableCell>
+                  <TableCell sx={hideBelowMd}>{ticket.assigned_to_name || <Typography variant="body2" color="text.secondary">Unassigned</Typography>}</TableCell>
+                  <TableCell sx={{ ...hideBelowLg, whiteSpace: 'nowrap' }}>
+                    {formatDate(ticket.created_at)}
+                    <Typography variant="body2" color="text.secondary">{formatDistanceToNow(new Date(ticket.created_at), { addSuffix: true })}</Typography>
+                  </TableCell>
+                  <TableCell align="right" sx={hideBelowSm} onClick={(e) => e.stopPropagation()}>
+                    <IconButton size="small" aria-label={`More actions for ${ticket.ticket_number}`} onClick={(e) => setMenu({ anchor: e.currentTarget, ticket })}>
+                      <MoreVert fontSize="small" />
+                    </IconButton>
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </TableContainer>
-      </Box>
-    );
-  }
-
-  return (
-    <Box>
-      {/* Header */}
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
-        <Box>
-          <Typography variant="h4" component="h1" gutterBottom>
-            Support Tickets
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Manage customer support requests and technical issues
-          </Typography>
-        </Box>
-        <Box display="flex" gap={1}>
-          <IconButton onClick={loadTickets} disabled={loading}>
-            <Refresh />
-          </IconButton>
-          <Button
-            variant="contained"
-            startIcon={<Add />}
-            onClick={() => navigate('/tickets/new')}
-            sx={{
-              bgcolor: '#FFA500',
-              '&:hover': { bgcolor: '#FF8C00' },
-            }}
-          >
-            New Ticket
-          </Button>
-        </Box>
-      </Box>
-
-      {/* Error Alert */}
-      {error && (
-        <Alert severity="error" onClose={() => setError('')} sx={{ mb: 3 }}>
-          {error}
-        </Alert>
-      )}
-
-      {/* Filter Chips */}
-      <Box display="flex" gap={1} mb={2} flexWrap="wrap">
-        <Chip
-          label="All"
-          onClick={() => setActiveFilter('all')}
-          color={activeFilter === 'all' ? 'primary' : 'default'}
-          sx={{
-            bgcolor: activeFilter === 'all' ? '#FFA500' : undefined,
-            '&:hover': { bgcolor: activeFilter === 'all' ? '#FF8C00' : undefined },
-          }}
+        <TablePagination
+          component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={totalCount} rowsPerPage={size}
+          page={Math.min(page, Math.max(0, Math.ceil(totalCount / size) - 1))}
+          onPageChange={(_, next) => list.set('page', next)}
+          onRowsPerPageChange={(e) => { list.set('size', Number(e.target.value)); list.set('page', 0); }}
         />
-        <Chip
-          label="My Tickets"
-          onClick={() => setActiveFilter('my_tickets')}
-          color={activeFilter === 'my_tickets' ? 'primary' : 'default'}
-          sx={{
-            bgcolor: activeFilter === 'my_tickets' ? '#FFA500' : undefined,
-            '&:hover': { bgcolor: activeFilter === 'my_tickets' ? '#FF8C00' : undefined },
-          }}
-        />
-        <Chip
-          label="Unassigned"
-          onClick={() => setActiveFilter('unassigned')}
-          color={activeFilter === 'unassigned' ? 'primary' : 'default'}
-          sx={{
-            bgcolor: activeFilter === 'unassigned' ? '#FFA500' : undefined,
-            '&:hover': { bgcolor: activeFilter === 'unassigned' ? '#FF8C00' : undefined },
-          }}
-        />
-        <Chip
-          label="Open"
-          onClick={() => setActiveFilter('open')}
-          color={activeFilter === 'open' ? 'primary' : 'default'}
-          sx={{
-            bgcolor: activeFilter === 'open' ? '#FFA500' : undefined,
-            '&:hover': { bgcolor: activeFilter === 'open' ? '#FF8C00' : undefined },
-          }}
-        />
-        <Chip
-          label="Urgent"
-          onClick={() => setActiveFilter('urgent')}
-          color={activeFilter === 'urgent' ? 'primary' : 'default'}
-          sx={{
-            bgcolor: activeFilter === 'urgent' ? '#FFA500' : undefined,
-            '&:hover': { bgcolor: activeFilter === 'urgent' ? '#FF8C00' : undefined },
-          }}
-        />
-      </Box>
+      </Paper>
 
-      {/* Search Bar */}
-      <Box mb={2}>
-        <TextField
-          fullWidth
-          placeholder="Search tickets by number, subject, or company..."
-          value={searchBox.value}
-          onChange={(e) => searchBox.onChange(e.target.value)}
-          InputProps={{
-            startAdornment: (
-              <InputAdornment position="start">
-                <Search />
-              </InputAdornment>
-            ),
-          }}
-          sx={{ maxWidth: 600 }}
-        />
-      </Box>
-
-      {/* Table */}
-      <TableContainer component={Paper}>
-        <Table>
-          <TableHead>
-            <TableRow sx={{ bgcolor: '#f5f5f5' }}>
-              <TableCell width="120px">Ticket #</TableCell>
-              <TableCell>Subject</TableCell>
-              <TableCell width="180px">Company</TableCell>
-              <TableCell width="120px">Status</TableCell>
-              <TableCell width="100px">Priority</TableCell>
-              <TableCell width="150px">Assigned To</TableCell>
-              <TableCell width="130px">Created</TableCell>
-              <TableCell width="80px" align="center">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {tickets.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={8} align="center" sx={{ py: 8 }}>
-                  <SupportAgent sx={{ fontSize: 60, color: 'text.secondary', mb: 2 }} />
-                  <Typography variant="h6" color="text.secondary" gutterBottom>
-                    No tickets found
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-                    {activeFilter !== 'all'
-                      ? 'Try changing the filter or search criteria'
-                      : 'Create your first support ticket to get started'}
-                  </Typography>
-                  {activeFilter === 'all' && (
-                    <Button
-                      variant="contained"
-                      startIcon={<Add />}
-                      onClick={() => navigate('/tickets/new')}
-                      sx={{
-                        bgcolor: '#FFA500',
-                        '&:hover': { bgcolor: '#FF8C00' },
-                      }}
-                    >
-                      Create Ticket
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ) : (
-              tickets.map((ticket) => (
-                <TableRow
-                  key={ticket.id}
-                  hover
-                  onClick={() => handleRowClick(ticket)}
-                  sx={{ cursor: 'pointer' }}
-                >
-                  <TableCell>
-                    <Typography
-                      variant="body2"
-                      fontWeight={500}
-                      color="primary"
-                      sx={{ color: '#FFA500' }}
-                    >
-                      {ticket.ticket_number}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" fontWeight={500}>
-                      {truncateText(ticket.subject, 50)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" color="text.secondary">
-                      {ticket.company_name}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={formatStatusLabel(ticket.status)}
-                      color={getStatusColor(ticket.status)}
-                      size="small"
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Chip
-                      label={ticket.priority.charAt(0).toUpperCase() + ticket.priority.slice(1)}
-                      color={getPriorityColor(ticket.priority)}
-                      size="small"
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" color="text.secondary">
-                      {ticket.assigned_to_name || 'Unassigned'}
-                    </Typography>
-                  </TableCell>
-                  <TableCell>
-                    <Typography variant="body2" color="text.secondary">
-                      {formatDate(ticket.created_at)}
-                    </Typography>
-                  </TableCell>
-                  <TableCell align="center">
-                    <IconButton
-                      size="small"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleMenuOpen(e, ticket);
-                      }}
-                    >
-                      <MoreVert />
-                    </IconButton>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
-        {tickets.length > 0 && (
-          <TablePagination
-            rowsPerPageOptions={[10, 25, 50, 100]}
-            component="div"
-            count={totalCount}
-            rowsPerPage={rowsPerPage}
-            page={page}
-            onPageChange={handleChangePage}
-            onRowsPerPageChange={handleChangeRowsPerPage}
-          />
-        )}
-      </TableContainer>
-
-      {/* Action Menu */}
-      <Menu anchorEl={anchorEl} open={Boolean(anchorEl)} onClose={handleMenuClose}>
-        <MenuItem onClick={handleViewDetails}>
-          <Visibility fontSize="small" sx={{ mr: 1 }} />
-          View Details
-        </MenuItem>
-        <MenuItem onClick={handleEdit}>
-          <Edit fontSize="small" sx={{ mr: 1 }} />
-          Edit
-        </MenuItem>
-        <MenuItem onClick={handleAssign}>
-          <PersonAdd fontSize="small" sx={{ mr: 1 }} />
-          Assign
-        </MenuItem>
-        <MenuItem onClick={handleDeleteClick} sx={{ color: 'error.main' }}>
-          <Delete fontSize="small" sx={{ mr: 1 }} />
-          Delete
-        </MenuItem>
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={fromMenu((ticket) => navigate(`/tickets/${ticket.id}/edit`))}>Edit</MenuItem>
+        <MenuItem onClick={fromMenu(openAssign)}>Assign</MenuItem>
+        <MenuItem onClick={fromMenu(setTicketToDelete)} sx={{ color: 'error.main' }}>Delete</MenuItem>
       </Menu>
 
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onClose={handleDeleteCancel}>
-        <DialogTitle>Delete Ticket</DialogTitle>
+      <Dialog open={Boolean(assigning)} onClose={() => setAssigning(null)} maxWidth="xs" fullWidth aria-labelledby="assign-title">
+        <DialogTitle id="assign-title">Assign {assigning?.ticket.ticket_number}</DialogTitle>
         <DialogContent>
-          <DialogContentText>
-            Are you sure you want to delete ticket "{ticketToDelete?.ticket_number}"? This action cannot be undone.
-          </DialogContentText>
+          <FormControl fullWidth sx={{ mt: 1 }}>
+            <InputLabel id="assign-person" shrink>Assignee</InputLabel>
+            <Select
+              labelId="assign-person" label="Assignee" displayEmpty notched value={assigning?.userId || ''}
+              onChange={(e) => setAssigning((current) => current && { ...current, userId: e.target.value })}
+            >
+              <MenuItem value="">Unassigned</MenuItem>
+              {peopleOptions(users, assigning?.ticket.assigned_to, assigning?.ticket.assigned_to_name).map((person) => (
+                <MenuItem key={person.value} value={person.value}>{person.label}</MenuItem>
+              ))}
+            </Select>
+          </FormControl>
         </DialogContent>
         <DialogActions>
-          <Button onClick={handleDeleteCancel} disabled={deleteLoading}>
-            Cancel
-          </Button>
-          <Button
-            onClick={handleDeleteConfirm}
-            color="error"
-            variant="contained"
-            disabled={deleteLoading}
-            startIcon={deleteLoading ? <CircularProgress size={16} /> : <Delete />}
-          >
-            Delete
-          </Button>
+          <Button onClick={() => setAssigning(null)}>Cancel</Button>
+          <Button variant="contained" onClick={saveAssign}>Save</Button>
         </DialogActions>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(ticketToDelete)} title="Delete this ticket?" confirmLabel="Delete" destructive onClose={() => setTicketToDelete(null)}
+        onConfirm={async () => {
+          if (!ticketToDelete) return;
+          await ApiService.deleteTicket(ticketToDelete.id);
+          setMessage('Ticket deleted');
+          await loadTickets();
+        }}
+      >
+        {ticketToDelete?.ticket_number} “{ticketToDelete?.subject}” will be removed. This cannot be undone. A ticket with comments cannot be deleted: close it instead.
+      </ConfirmDialog>
+
+      <Snackbar open={Boolean(message)} autoHideDuration={4000} onClose={() => setMessage('')} message={message} />
     </Box>
   );
 };

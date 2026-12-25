@@ -289,21 +289,8 @@ const CompanyForm: React.FC<CompanyFormProps> = ({
     setError('');
 
     try {
-      const submitData = {
-        ...formData,
-        billing_entity: formData.billing_entity,
-        legal_entity_name: formData.legal_entity_name || undefined,
-        tax_id: formData.tax_id || undefined,
-        branch: formData.branch || undefined,
-        website: formData.website || undefined,
-        phone: formData.phone || undefined,
-        email: formData.email || undefined,
-        address_line2: formData.address_line2 || undefined,
-        state: formData.state || undefined,
-        postal_code: formData.postal_code || undefined,
-        notes: formData.notes || undefined,
-        soundtrack_account_id: formData.soundtrack_account_id || undefined,
-      };
+      // Emptied fields are sent as '', so a removed phone number or note is really removed
+      const submitData = { ...formData };
 
       if (company) {
         await ApiService.updateCompany(company.id, submitData);

@@ -50,6 +50,7 @@ import { initialsOf, visuallyHidden } from '../theme';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { hideOnLaptop, hideOnPhone, phoneOnly } from '../utils/tableColumns';
 
 const sortOptions = [
   { value: 'name', label: 'Name A-Z' },
@@ -226,7 +227,6 @@ const Contacts: React.FC = () => {
 
   const filtersActive = Boolean(search || selectedCompany || selectedStatus);
   const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
-  const hideBelowLg = { display: { xs: 'none', lg: 'table-cell' } };
 
   return (
     <Box>
@@ -316,9 +316,9 @@ const Contacts: React.FC = () => {
             <TableHead>
               <TableRow>
                 <TableCell>Contact</TableCell>
-                <TableCell>Company</TableCell>
+                <TableCell sx={hideOnPhone}>Company</TableCell>
                 <TableCell sx={hideBelowMd}>Email</TableCell>
-                <TableCell sx={hideBelowLg}>Phone</TableCell>
+                <TableCell sx={hideOnLaptop}>Phone</TableCell>
                 <TableCell sx={hideBelowMd}>Status</TableCell>
                 <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
               </TableRow>
@@ -328,7 +328,7 @@ const Contacts: React.FC = () => {
                 Array.from({ length: 6 }).map((_, i) => (
                   <TableRow key={`skeleton-${i}`}>
                     {Array.from({ length: 6 }).map((__, j) => (
-                      <TableCell key={j} sx={j === 2 || j === 4 ? hideBelowMd : j === 3 ? hideBelowLg : undefined}>
+                      <TableCell key={j} sx={j === 2 || j === 4 ? hideBelowMd : j === 3 ? hideOnLaptop : j === 1 ? hideOnPhone : undefined}>
                         <Skeleton width={j === 5 ? 24 : '70%'} />
                       </TableCell>
                     ))}
@@ -365,10 +365,11 @@ const Contacts: React.FC = () => {
                                 {role}
                               </Typography>
                             )}
+                            <Typography variant="body2" sx={phoneOnly}>{contact.company_name}</Typography>
                           </Box>
                         </Box>
                       </TableCell>
-                      <TableCell sx={{ maxWidth: 240 }}>
+                      <TableCell sx={{ ...hideOnPhone, maxWidth: 240 }}>
                         {contact.company ? (
                           <Link
                             component={RouterLink}
@@ -387,7 +388,7 @@ const Contacts: React.FC = () => {
                       <TableCell sx={{ ...hideBelowMd, maxWidth: 260 }}>
                         <Typography variant="body2" noWrap>{contact.email || '—'}</Typography>
                       </TableCell>
-                      <TableCell sx={{ ...hideBelowLg, whiteSpace: 'nowrap' }}>{contact.phone || '—'}</TableCell>
+                      <TableCell sx={{ ...hideOnLaptop, whiteSpace: 'nowrap' }}>{contact.phone || '—'}</TableCell>
                       <TableCell sx={hideBelowMd}>
                         <Chip
                           label={contact.is_active ? 'Active' : 'Inactive'}

@@ -1,25 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  TextField,
-  Box,
-  CircularProgress,
-  Alert,
-  RadioGroup,
-  FormControlLabel,
-  Radio,
-  FormLabel,
-  FormControl,
-  Autocomplete,
-  Typography,
+  Alert, Autocomplete, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Stack, TextField, Typography,
 } from '@mui/material';
-import { Contact, SequenceEnrollment } from '../types';
+import { Contact } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
 interface EnrollContactDialogProps {
   open: boolean;
@@ -28,213 +13,92 @@ interface EnrollContactDialogProps {
   onSuccess: () => void;
 }
 
-const EnrollContactDialog: React.FC<EnrollContactDialogProps> = ({
-  open,
-  onClose,
-  sequenceId,
-  onSuccess,
-}) => {
+const nameOf = (contact: Contact) => [contact.name, contact.company_name].filter(Boolean).join(', ');
+
+const EnrollContactDialog: React.FC<EnrollContactDialogProps> = ({ open, onClose, sequenceId, onSuccess }) => {
   const [contacts, setContacts] = useState<Contact[]>([]);
-  const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
+  const [contact, setContact] = useState<Contact | null>(null);
+  const [search, setSearch] = useState('');
+  const [searching, setSearching] = useState(false);
   const [notes, setNotes] = useState('');
-  const [status, setStatus] = useState<'active' | 'paused'>('active');
-  const [loading, setLoading] = useState(false);
-  const [loadingContacts, setLoadingContacts] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
 
-  // Fetch contacts for autocomplete
   useEffect(() => {
-    if (open) {
-      fetchContacts();
-    }
-  }, [open, searchQuery]);
+    if (!open) return;
+    setContact(null);
+    setSearch('');
+    setNotes('');
+    setPaused(false);
+    setError('');
+  }, [open]);
 
-  const fetchContacts = async () => {
-    try {
-      setLoadingContacts(true);
-      const params: any = { is_active: true, page_size: 50 };
-      if (searchQuery) {
-        params.search = searchQuery;
+  // Asks the server shortly after typing stops, and only shows the newest answer.
+  const latest = useRef(0);
+  useEffect(() => {
+    if (!open) return undefined;
+    const request = ++latest.current;
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const response = await ApiService.getContacts({ is_active: true, page_size: 50, ...(search && { search }) });
+        if (request === latest.current) setContacts(response.results || []);
+      } catch (err) {
+        if (request !== latest.current) return;
+        logApiError('Failed to fetch contacts:', err);
+        setError('The contacts could not be loaded.');
+      } finally {
+        if (request === latest.current) setSearching(false);
       }
-      const response = await ApiService.getContacts(params);
-      setContacts(response.results || []);
-    } catch (error) {
-      logApiError('Failed to fetch contacts:', error);
-    } finally {
-      setLoadingContacts(false);
-    }
-  };
+    }, search ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [open, search]);
 
-  const handleSubmit = async () => {
-    if (!selectedContact) {
-      setError('Please select a contact to enroll');
-      return;
-    }
-
+  const save = async () => {
+    if (!contact) { setError('Choose a contact.'); return; }
+    setSaving(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-
-      const enrollmentData: Partial<SequenceEnrollment> = {
-        sequence: sequenceId,
-        contact: selectedContact.id,
-        status: status,
-        notes: notes,
-      };
-
-      await ApiService.createSequenceEnrollment(enrollmentData);
-      setSuccess('Contact enrolled successfully');
-
-      // Reset form
-      setSelectedContact(null);
-      setNotes('');
-      setStatus('active');
-
-      // Call success callback after a brief delay to show success message
-      setTimeout(() => {
-        onSuccess();
-        handleClose();
-      }, 1000);
-    } catch (err: any) {
-      logApiError('Failed to enroll contact:', err);
-      const errorMessage = err.response?.data?.detail
-        || err.response?.data?.non_field_errors?.[0]
-        || err.response?.data?.error
-        || 'Failed to enroll contact';
-      setError(errorMessage);
+      await ApiService.createSequenceEnrollment({ sequence: sequenceId, contact: contact.id, status: paused ? 'paused' : 'active', notes });
+      onSuccess();
+    } catch (err) {
+      logApiError('Failed to add contact to automation:', err);
+      const reason = apiErrorMessage(err, 'The contact could not be added. Please try again.');
+      setError(/unique set/i.test(reason) ? 'This contact is already in this automation.' : reason);
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleClose = () => {
-    if (!loading) {
-      setSelectedContact(null);
-      setNotes('');
-      setStatus('active');
-      setError('');
-      setSuccess('');
-      setSearchQuery('');
-      onClose();
+      setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Enroll Contact in Sequence</DialogTitle>
+    <Dialog open={open} onClose={(_, reason) => { if (!saving && reason !== 'backdropClick') onClose(); }} maxWidth="sm" fullWidth aria-labelledby="enroll-title">
+      <DialogTitle id="enroll-title">Add contact</DialogTitle>
       <DialogContent>
-        {error && (
-          <Alert severity="error" sx={{ mb: 2 }}>
-            {error}
-          </Alert>
-        )}
-        {success && (
-          <Alert severity="success" sx={{ mb: 2 }}>
-            {success}
-          </Alert>
-        )}
-
-        <Alert severity="info" sx={{ mb: 3 }}>
-          <Typography variant="body2">
-            <strong>How enrollment works:</strong>
-          </Typography>
-          <Typography variant="body2" component="div">
-            <ul style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>
-              <li>Contact will be enrolled starting from Step 1</li>
-              <li>Emails will be sent according to step delays</li>
-              <li>You can pause or unenroll at any time</li>
-            </ul>
-          </Typography>
-        </Alert>
-
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 2 }}>
-          {/* Contact Autocomplete */}
+        <Stack spacing={2.5} sx={{ pt: 1 }}>
+          {error && <Alert severity="error">{error}</Alert>}
           <Autocomplete
-            options={contacts}
-            value={selectedContact}
-            onChange={(event, newValue) => setSelectedContact(newValue)}
-            onInputChange={(event, newInputValue) => setSearchQuery(newInputValue)}
-            getOptionLabel={(option) => `${option.name} (${option.email})`}
-            loading={loadingContacts}
-            renderInput={(params) => (
-              <TextField
-                {...params}
-                label="Contact"
-                required
-                placeholder="Search by name or email"
-                InputProps={{
-                  ...params.InputProps,
-                  endAdornment: (
-                    <>
-                      {loadingContacts ? <CircularProgress color="inherit" size={20} /> : null}
-                      {params.InputProps.endAdornment}
-                    </>
-                  ),
-                }}
-              />
-            )}
-            renderOption={(props, option) => (
+            options={contacts} value={contact} loading={searching} filterOptions={(options) => options} noOptionsText="No contacts found"
+            getOptionLabel={nameOf} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionDisabled={(option) => !option.email}
+            onChange={(_, next) => { setContact(next); setError(''); }}
+            onInputChange={(_, text, reason) => { if (reason !== 'reset') setSearch(reason === 'clear' ? '' : text); }}
+            renderOption={({ key, ...props }: any, option) => (
               <li {...props} key={option.id}>
-                <Box>
-                  <Typography variant="body2" fontWeight="500">
-                    {option.name}
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {option.email}
-                    {option.company_name && ` - ${option.company_name}`}
-                  </Typography>
-                </Box>
+                <span>
+                  <Typography component="span" sx={{ display: 'block', fontSize: '0.875rem' }}>{nameOf(option)}</Typography>
+                  <Typography component="span" variant="body2" color="text.secondary">{option.email || 'No email address'}</Typography>
+                </span>
               </li>
             )}
+            renderInput={(params) => <TextField {...params} label="Contact" required placeholder="Name, email or company" helperText={contact?.email || 'The contact starts with the first email.'} />}
           />
-
-          {/* Notes TextField */}
-          <TextField
-            label="Notes"
-            multiline
-            rows={3}
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Optional notes about this enrollment..."
-            fullWidth
-          />
-
-          {/* Status Radio Group */}
-          <FormControl component="fieldset">
-            <FormLabel component="legend">Enrollment Status</FormLabel>
-            <RadioGroup
-              row
-              value={status}
-              onChange={(e) => setStatus(e.target.value as 'active' | 'paused')}
-            >
-              <FormControlLabel
-                value="active"
-                control={<Radio />}
-                label="Active (Start sending emails)"
-              />
-              <FormControlLabel
-                value="paused"
-                control={<Radio />}
-                label="Paused (Enroll but don't send)"
-              />
-            </RadioGroup>
-          </FormControl>
-        </Box>
+          <TextField label="Notes" fullWidth multiline minRows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          <FormControlLabel control={<Checkbox checked={paused} onChange={(e) => setPaused(e.target.checked)} />} label="Add paused, without sending emails yet" />
+        </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={handleClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button
-          onClick={handleSubmit}
-          variant="contained"
-          disabled={loading || !selectedContact}
-          sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-        >
-          {loading ? <CircularProgress size={24} /> : 'Enroll Contact'}
-        </Button>
+        <Button onClick={onClose} disabled={saving}>Cancel</Button>
+        <Button variant="contained" onClick={save} disabled={saving}>{saving ? 'Adding…' : 'Add Contact'}</Button>
       </DialogActions>
     </Dialog>
   );
