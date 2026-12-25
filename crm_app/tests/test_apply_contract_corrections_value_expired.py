@@ -126,15 +126,18 @@ def test_expired_old_term_zone_links_handed_over_and_reopened_on_revert(tmp_path
 # --- set_value -----------------------------------------------------------------------
 
 def _value_pair(**successor_extra):
+    """A pair whose successor nobody outside has: a Draft with a DRAFT- number (see change_terms for the rest)."""
     company = _company()
     old = _contract(company, status='Active')
-    new = _contract(company, status='Sent', start=date(2026, 11, 1), renewed_from=old,
+    new = _contract(company, **{'status': 'Draft', 'number': next(_drafts), **successor_extra}, start=date(2026, 11, 1),
+                    renewed_from=old,
                     value=Decimal('26000.00'), tax_rate=Decimal('7.00'), tax_amount=Decimal('1820.00'),
-                    total_value=Decimal('27820.00'), currency='THB', **successor_extra)
+                    total_value=Decimal('27820.00'), currency='THB')
     return old, new
 
 
 SET = {'from': '26000.00', 'to': '21000.00'}
+_drafts = (f'DRAFT-V{n:04d}' for n in range(1, 10_000))
 
 
 def test_set_value_activates_with_new_value_and_recomputes_tax(tmp_path):
@@ -158,7 +161,7 @@ def test_set_value_activates_with_new_value_and_recomputes_tax(tmp_path):
     assert _run('--file', path).count('[ALREADY-APPLIED]') == 2
     _run('--revert', journal, '--execute')
     assert _values(new) == (Decimal('26000.00'), Decimal('1820.00'), Decimal('27820.00'))
-    assert _status(new) == 'Sent' and _status(old) == 'Active'
+    assert _status(new) == 'Draft' and _status(old) == 'Active'
 
 
 def test_set_value_refused_when_current_value_differs_from_file(tmp_path):
@@ -205,7 +208,7 @@ def test_set_value_allowed_when_rows_carry_no_price(tmp_path):
 
 
 def test_set_value_on_class_c(tmp_path):
-    c = _contract(_company(), status='Sent', value=Decimal('500.00'), total_value=Decimal('500.00'))
+    c = _contract(_company(), status='Draft', number=next(_drafts), value=Decimal('500.00'), total_value=Decimal('500.00'))
     out, _ = _execute(tmp_path, _file(tmp_path, _c(c, set_value={'from': '500.00', 'to': '450.00'})))
     assert '[APPLIED] C' in out
     assert _values(c) == (Decimal('450.00'), Decimal('0.00'), Decimal('450.00'))
@@ -249,7 +252,7 @@ def test_set_value_refused_when_currency_differs(tmp_path):
     old, new = _value_pair()
     out = _refusal(tmp_path, _b(old, new, set_value={**SET, 'currency': 'USD'}))
     assert '[SKIPPED:currency_differs]' in out
-    assert _values(new)[0] == Decimal('26000.00') and _status(new) == 'Sent'
+    assert _values(new)[0] == Decimal('26000.00') and _status(new) == 'Draft'
 
 
 @pytest.mark.parametrize('kind', ['A', 'B'])
@@ -297,3 +300,12 @@ def test_set_value_currency_must_be_a_code(tmp_path, currency):
     entry['set_value'] = {'from': '1.00', 'to': '2.00', 'currency': currency}
     with pytest.raises(CommandError, match='3-letter code'):
         _run('--file', _file(tmp_path, [entry]))
+
+
+@pytest.mark.parametrize('issued', [
+    {'status': 'Sent'}, {'number': 'TH-CT-FIXTURE-1'}, {'sent_date': date(2026, 10, 1)}, {'signed_date': date(2026, 10, 1)}])
+def test_set_value_on_a_contract_the_customer_may_hold_is_left_to_change_terms(tmp_path, issued):
+    old, new = _value_pair(**issued)
+    out = _refusal(tmp_path, _b(old, new, set_value=SET))
+    assert out.count('[SKIPPED:issued_document_use_change_terms]') == 2 and 'format v2, change_terms' in out
+    assert _values(new)[0] == Decimal('26000.00')

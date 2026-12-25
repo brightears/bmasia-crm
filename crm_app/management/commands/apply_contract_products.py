@@ -106,7 +106,6 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import List, Optional
 
@@ -124,7 +123,9 @@ from crm_app.management.commands.apply_contract_corrections import (
 )
 from crm_app.models import AuditLog, Contract, ContractServiceLocation
 from crm_app.services.contract_player_boxes import contract_player_box_variant_error
-from crm_app.services.contract_service_locations import service_location_pricing_mismatch
+from crm_app.services.contract_service_locations import (  # noqa: F401 (row_line is part of this module's interface)
+    row_line, row_tuple as _row_tuple, rows_digest, rows_summary, service_location_pricing_mismatch,
+)
 
 COMMAND = 'apply_contract_products'
 FILE_FORMAT = 'contract-products/v1'
@@ -319,40 +320,8 @@ def parse_products(data):
 # row digest and snapshots
 # --------------------------------------------------------------------------
 
-def _price_text(price):
-    if price is None or price == '':
-        return ''
-    try:
-        return f'{Decimal(str(price)):.2f}'
-    except (InvalidOperation, ValueError):
-        return str(price)
-
-
-def row_line(row_id, location_name, platform, custom_service_name, sort_order, price):
-    return '|'.join([str(row_id), location_name or '', platform or '', custom_service_name or '',
-                     str(sort_order if sort_order is not None else 0), _price_text(price)])
-
-
-def rows_digest(rows):
-    """rows: iterables of (id, location_name, platform, custom_service_name, sort_order, price)."""
-    lines = sorted((row_line(*r) for r in rows), key=lambda line: line.split('|', 1)[0])
-    return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()
-
-
 def _db_rows(contract):
     return list(ContractServiceLocation.objects.filter(contract=contract).order_by('id'))
-
-
-def _row_tuple(row):
-    return (row.id, row.location_name, row.platform, row.custom_service_name, row.sort_order, row.price)
-
-
-def rows_summary(rows):
-    return {
-        'count': len(rows),
-        'digest': rows_digest([_row_tuple(r) for r in rows]),
-        'by_platform': dict(sorted(Counter(r.platform for r in rows).items())),
-    }
 
 
 class _Rows:

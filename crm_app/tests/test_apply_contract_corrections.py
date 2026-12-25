@@ -15,6 +15,7 @@ import pytest
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError, transaction
 from django.utils import timezone as dj_timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -687,3 +688,60 @@ def test_renewed_target_with_signed_date_is_malformed(tmp_path):
     entry['class'] = 'A'
     with pytest.raises(CommandError, match='Active targets only'):
         _run('--file', _file(tmp_path, [entry]))
+
+
+# --- journal before commit ------------------------------------------------------------
+
+def test_the_journal_holds_the_group_before_the_commit(tmp_path):
+    """A crash after the commit must not leave a change without its revert data."""
+    c = _contract(_company(), status='Sent')
+    real, seen = cmd._write_json_atomic, []
+
+    def spy(path, payload):
+        if payload['groups']:
+            seen.append(transaction.get_connection().in_atomic_block and len(transaction.get_connection().savepoint_ids))
+        real(path, payload)
+    outer = len(transaction.get_connection().savepoint_ids)
+    with mock.patch.object(cmd, '_write_json_atomic', spy):
+        _execute(tmp_path, _file(tmp_path, _c(c)))
+    assert seen == [outer + 1]
+
+
+def test_a_journal_that_cannot_be_written_stops_the_group(tmp_path):
+    c = _contract(_company(), status='Sent')
+    real = cmd._write_json_atomic
+
+    def full_disk(path, payload):
+        if payload['groups']:
+            raise OSError('no space left')
+        real(path, payload)
+    with mock.patch.object(cmd, '_write_json_atomic', full_disk):
+        out, journal = _execute(tmp_path, _file(tmp_path, _c(c)))
+    assert '[SKIPPED:journal_write_failed]' in out and _status(c) == 'Sent'
+    assert json.load(open(journal))['groups'] == []
+
+
+def test_an_error_at_commit_is_reported_and_the_journal_keeps_the_group(tmp_path):
+    c = _contract(_company(), status='Sent')
+    real = transaction.Atomic.__exit__
+    armed = []
+
+    def failing(self, exc_type, exc, tb):
+        result = real(self, exc_type, exc, tb)
+        if armed and exc_type is None:
+            armed.clear()
+            raise OperationalError('connection lost at commit')
+        return result
+
+    write = cmd._write_json_atomic
+
+    def arm(path, payload):
+        write(path, payload)
+        if payload['groups'] and not payload['groups'][-1].get('commit_uncertain'):
+            armed.append(True)
+    with mock.patch.object(transaction.Atomic, '__exit__', failing), mock.patch.object(cmd, '_write_json_atomic', arm):
+        out, journal = _execute(tmp_path, _file(tmp_path, _c(c)))
+    assert '[COMMIT-UNCERTAIN:commit_uncertain(OperationalError)]' in out and 'WARNING: 1 group(s)' in out
+    assert json.load(open(journal))['groups'][0]['commit_uncertain'] is True
+    assert '[REVERTED]' in _run('--revert', journal, '--execute')  # here the commit had gone through
+    assert _status(c) == 'Sent'

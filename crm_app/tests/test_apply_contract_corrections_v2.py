@@ -247,7 +247,9 @@ def test_cancel_allows_a_zone_shared_with_a_contract_cancelled_in_the_same_group
     renewal = _contract(company, status='Sent', start=date(2026, 1, 1), renewed_from=old)
     zone, _ = _zone_link(old)
     ContractZone.objects.create(contract=renewal, zone=zone, start_date=renewal.start_date)
-    out, _ = _execute(tmp_path, _file(tmp_path, [_cancel(old, 'D:x'), _cancel(renewal, 'D:x')]))
+    # The renewal has an active zone and ends 31 Dec 2026: closing it before then needs a reason.
+    entries = [_cancel(old, 'D:x'), {**_cancel(renewal, 'D:x'), 'running_term_reason': 'Fixture: terminated early'}]
+    out, _ = _execute(tmp_path, _file(tmp_path, entries))
     assert out.count('[APPLIED]') == 2
     _reload(old, renewal, zone)
     assert old.status == renewal.status == 'Cancelled' and zone.status == 'cancelled'
@@ -743,7 +745,8 @@ def test_creates_for_one_company_with_consecutive_terms_both_apply(tmp_path):
     old_a = _contract(company, status='Expired', start=date(2025, 1, 1))
     old_b = _contract(company, status='Expired', start=date(2025, 2, 1))
     entries = [_create(old_a, group='G:1'),
-               _create(old_b, group='G:2', start_date='2027-03-01', end_date='2028-02-29')]
+               {**_create(old_b, group='G:2', start_date='2027-03-01', end_date='2028-02-29'),
+                'early_start_reason': 'Fixture: agreed in advance'}]
     out, _ = _execute(tmp_path, _file(tmp_path, entries))
     assert out.count('[APPLIED]') == 2
 

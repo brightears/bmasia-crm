@@ -6,6 +6,8 @@ per-zone pricing, otherwise a stale location row can produce a commercially
 incorrect document.
 """
 
+import hashlib
+from collections import Counter
 from decimal import Decimal, InvalidOperation
 
 
@@ -88,3 +90,38 @@ def pricing_mismatch_message(mismatch):
         "A one-time charge (e.g. a player) belongs in line_items, one line per "
         "item plus one for the subscription; contract.value is then their sum."
     )
+
+
+# Row digest: how a reviewed corrections file pins the exact service-location rows it was written for
+# (format in the docstring of the apply_contract_products command).
+
+def _price_text(price):
+    if price is None or price == '':
+        return ''
+    try:
+        return f'{Decimal(str(price)):.2f}'
+    except (InvalidOperation, ValueError):
+        return str(price)
+
+
+def row_line(row_id, location_name, platform, custom_service_name, sort_order, price):
+    return '|'.join([str(row_id), location_name or '', platform or '', custom_service_name or '',
+                     str(sort_order if sort_order is not None else 0), _price_text(price)])
+
+
+def rows_digest(rows):
+    """rows: iterables of (id, location_name, platform, custom_service_name, sort_order, price)."""
+    lines = sorted((row_line(*r) for r in rows), key=lambda line: line.split('|', 1)[0])
+    return hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest()
+
+
+def row_tuple(row):
+    return (row.id, row.location_name, row.platform, row.custom_service_name, row.sort_order, row.price)
+
+
+def rows_summary(rows):
+    return {
+        'count': len(rows),
+        'digest': rows_digest([row_tuple(r) for r in rows]),
+        'by_platform': dict(sorted(Counter(r.platform for r in rows).items())),
+    }
