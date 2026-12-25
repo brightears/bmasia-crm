@@ -33,6 +33,7 @@ from typing import Dict, Optional, List
 from django.db.models import Sum, Count, Q
 
 from crm_app.dates import business_today
+from crm_app.services.report_currency import require_currency
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +69,7 @@ class ProfitLossService:
             year: Year (e.g., 2026)
             month: Month (1-12)
             billing_entity: Filter by billing entity (bmasia_th, bmasia_hk)
-            currency: Filter by currency (THB, USD)
+            currency: THB, USD or SGD; required, reports never mix currencies
 
         Returns:
             {
@@ -99,6 +100,7 @@ class ProfitLossService:
                 "net_margin": 3.7
             }
         """
+        currency = require_currency(currency)
         from crm_app.services.document_entity_filters import finance_entity_slug
         billing_entity = finance_entity_slug(billing_entity)
         month_names = [
@@ -136,7 +138,7 @@ class ProfitLossService:
                 'type': 'monthly'
             },
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'revenue': {
                 'new': {'count': revenue['new_count'], 'value': float(revenue['new_value'])},
                 'renewal': {'count': revenue['renewal_count'], 'value': float(revenue['renewal_value'])},
@@ -181,11 +183,12 @@ class ProfitLossService:
             year: Year (e.g., 2026)
             through_month: Include months 1 through this month
             billing_entity: Filter by billing entity
-            currency: Filter by currency
+            currency: THB, USD or SGD; required
 
         Returns:
             Same structure as get_monthly_profit_loss but with YTD totals
         """
+        currency = require_currency(currency)
         from crm_app.services.document_entity_filters import finance_entity_slug
         billing_entity = finance_entity_slug(billing_entity)
         # Initialize accumulators
@@ -244,7 +247,7 @@ class ProfitLossService:
                 'type': 'ytd'
             },
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'revenue': {
                 'new': {'count': total_revenue['new_count'], 'value': float(total_revenue['new_value'])},
                 'renewal': {'count': total_revenue['renewal_count'], 'value': float(total_revenue['renewal_value'])},
@@ -322,6 +325,7 @@ class ProfitLossService:
 
         Returns list of monthly summaries for trend charts.
         """
+        currency = require_currency(currency)
         trends = []
         current_month = business_today().month if business_today().year == year else 12
 

@@ -95,7 +95,7 @@ class BalanceSheetService:
             year: Year (e.g., 2026)
             quarter: Quarter (1-4)
             billing_entity: Filter by billing entity (bmasia_th, bmasia_hk)
-            currency: Filter by currency (THB, USD)
+            currency: THB, USD or SGD; required, reports never mix currencies
 
         Returns:
             Complete balance sheet dictionary with:
@@ -105,6 +105,8 @@ class BalanceSheetService:
             - equity
             - is_balanced check
         """
+        from crm_app.services.report_currency import require_currency
+        currency = require_currency(currency)
         from crm_app.services.document_entity_filters import finance_entity_slug
         billing_entity = finance_entity_slug(billing_entity)
         quarter_names = {1: 'Q1', 2: 'Q2', 3: 'Q3', 4: 'Q4'}
@@ -202,7 +204,7 @@ class BalanceSheetService:
                 'type': 'quarterly'
             },
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'assets': {
                 'current_assets': {
                     'cash_and_bank': float(cash_and_bank),
@@ -263,6 +265,8 @@ class BalanceSheetService:
         Get quarterly balance sheet trend for charts.
         Returns summarized data for each quarter up to current quarter.
         """
+        from crm_app.services.report_currency import require_currency
+        currency = require_currency(currency)
         trends = []
         quarter_names = {1: 'Q1', 2: 'Q2', 3: 'Q3', 4: 'Q4'}
 
@@ -293,7 +297,7 @@ class BalanceSheetService:
         return {
             'year': year,
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'quarters': trends
         }
 

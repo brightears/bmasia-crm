@@ -18,6 +18,7 @@ import re
 
 from django.db.models import ProtectedError, RestrictedError
 from rest_framework import status
+from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_exception_handler, set_rollback
 
@@ -40,7 +41,13 @@ def _log(request, exc, summary):
 
 
 def internal_error_text(request, exc, summary=GENERIC_ERROR):
-    """Log ``exc`` and return text safe to show: the summary plus the request id."""
+    """Log ``exc`` and return text safe to show: the summary plus the request id.
+
+    An API refusal (bad input, no permission) that a view's broad ``except`` caught is raised
+    again, so it keeps its own status and message instead of looking like a server fault.
+    """
+    if isinstance(exc, APIException):
+        raise exc
     _log(request, exc, summary)
     return f'{summary}. Reference: {request_id_for(request)}'
 

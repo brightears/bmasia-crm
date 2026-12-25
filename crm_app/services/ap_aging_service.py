@@ -31,6 +31,7 @@ from django.db.models import Sum, Count, Q, F
 from django.db.models.functions import Coalesce
 
 from crm_app.dates import business_today
+from crm_app.services.report_currency import require_currency
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +185,7 @@ class APAgingService:
             ]
         }
         """
+        currency = require_currency(currency)
         if as_of_date is None:
             as_of_date = business_today()
 
@@ -308,7 +310,7 @@ class APAgingService:
 
         return {
             'as_of_date': as_of_date.isoformat(),
-            'currency': currency or 'all',
+            'currency': currency,
             'billing_entity': billing_entity or 'all',
             'summary': summary,
             'by_vendor': vendor_list,
@@ -389,6 +391,7 @@ class APAgingService:
         Get prioritized list of expenses for payment.
         Sorted by: amount * days_overdue (highest priority first)
         """
+        currency = require_currency(currency)
         overdue = self.get_overdue_expenses(
             min_days_overdue=1,
             currency=currency,
@@ -415,6 +418,7 @@ class APAgingService:
         Get expense summary by category for a specific month/year.
         Used for P&L statement generation.
         """
+        currency = require_currency(currency)
         queryset = self.ExpenseEntry.objects.filter(
             expense_date__year=year,
             status__in=['approved', 'paid']  # Only count approved/paid expenses
@@ -467,7 +471,7 @@ class APAgingService:
         return {
             'year': year,
             'month': month,
-            'currency': currency or 'all',
+            'currency': currency,
             'billing_entity': billing_entity or 'all',
             'by_category_type': list(by_type.values()),
             'totals': {

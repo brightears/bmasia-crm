@@ -452,7 +452,7 @@ const CashFlow: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [year, setYear] = useState<number>(new Date().getFullYear());
   const [month, setMonth] = useState<number>(new Date().getMonth() + 1);
-  const [currency, setCurrency] = useState<string>('');
+  const [currency, setCurrency] = useState<string>('THB'); // always one: amounts in two currencies cannot be added
   const [billingEntity, setBillingEntity] = useState<string>('');
   const [viewMode, setViewMode] = useState<'monthly' | 'ytd'>('monthly');
   const [exporting, setExporting] = useState<'pdf' | 'excel' | null>(null);
@@ -711,9 +711,9 @@ const CashFlow: React.FC = () => {
               label="Currency"
               onChange={(e) => setCurrency(e.target.value)}
             >
-              <MenuItem value="">All</MenuItem>
               <MenuItem value="THB">THB</MenuItem>
               <MenuItem value="USD">USD</MenuItem>
+              <MenuItem value="SGD">SGD</MenuItem>
             </Select>
           </FormControl>
           <FormControl size="small" sx={{ minWidth: 160 }}>
