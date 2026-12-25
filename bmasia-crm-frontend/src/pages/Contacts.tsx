@@ -48,6 +48,7 @@ import ContactDetail from '../components/ContactDetail';
 import { PageHeader, EmptyState } from '../components/ui';
 import { initialsOf, visuallyHidden } from '../theme';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
@@ -118,6 +119,7 @@ const Contacts: React.FC = () => {
     }
   }, [searchParams, setSearchParams]);
 
+  const showPageBefore = useMissingPage(totalCount, rowsPerPage, setPage);
   const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
@@ -137,7 +139,7 @@ const Contacts: React.FC = () => {
       setContacts(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || showPageBefore(err, page)) return;
       setLoadFailed(true);
       setContacts([]);
       setTotalCount(0);
@@ -146,7 +148,7 @@ const Contacts: React.FC = () => {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [page, rowsPerPage, search, selectedCompany, selectedStatus, sortBy]);
+  }, [page, rowsPerPage, search, selectedCompany, selectedStatus, sortBy, showPageBefore]);
   const loadContacts = useCurrentLoad(load);
 
   const loadCompanies = async () => {

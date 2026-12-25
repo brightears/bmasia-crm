@@ -154,6 +154,7 @@ test.each([
   fireEvent.click(screen.getByRole('button', { name: 'Record and email receipt' }));
   await screen.findByText(text);
   await waitFor(() => expect(api.getInvoice).toHaveBeenCalledTimes(2));
+  await act(async () => {}); // the answer has arrived
   await act(async () => { jest.advanceTimersByTime(50); });
   expect(screen.getByText(text)).toBeInTheDocument();
   expect(screen.getByLabelText('Payment reference')).toHaveValue('typed ref');

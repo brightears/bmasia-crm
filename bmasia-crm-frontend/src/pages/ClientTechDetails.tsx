@@ -8,6 +8,7 @@ import ApiService from '../services/api';
 import ClientTechDetailForm from '../components/ClientTechDetailForm';
 import CompanyFilter from '../components/CompanyFilter';
 import { ConfirmDialog, DetailField, EmptyState, PageHeader, ProductChip } from '../components/ui';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { idFromList, ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDate, visuallyHidden } from '../theme';
@@ -73,6 +74,7 @@ const ClientTechDetails: React.FC = () => {
   const filtersActive = Boolean(q || company);
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(totalCount, size, (previous) => list.set('page', previous));
   const loadData = useCallback(async () => {
     const request = ++latest.current;
     setLoading(true);
@@ -90,10 +92,7 @@ const ClientTechDetails: React.FC = () => {
     } catch (err: any) {
       if (request !== latest.current) return;
       // The page in the address is past the end, for example after a delete.
-      if (err.response?.status === 404 && page > 0) {
-        list.set('page', 0);
-        return;
-      }
+      if (showPageBefore(err, page)) return;
       logApiError('Failed to load tech details:', err);
       setError('The tech details could not be loaded.');
       setDetails([]);

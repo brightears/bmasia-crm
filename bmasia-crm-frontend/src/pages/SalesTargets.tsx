@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   Box,
   Paper,
@@ -39,7 +39,9 @@ import {
   ENTITY_OPTIONS, SERVICE_OPTIONS,
   formatCurrency as formatCurrencyFn, getServiceLabel,
 } from '../constants/entities';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
+import { parseCalendarDate } from '../utils/calendarDate';
 
 interface PeriodData {
   period: string;
@@ -47,6 +49,9 @@ interface PeriodData {
   totalValue: number;
   avgValue: number;
 }
+
+/** The day a deal counts for: when it was closed, or its last change when no closing date was entered. */
+const countedOn = (opp: Opportunity): Date => parseCalendarDate(opp.actual_close_date) ?? new Date(opp.updated_at);
 
 const SalesPerformance: React.FC = () => {
   const navigate = useNavigate();
@@ -64,11 +69,7 @@ const SalesPerformance: React.FC = () => {
   const currentYear = new Date().getFullYear();
   const yearOptions = [currentYear, currentYear - 1, currentYear - 2];
 
-  useEffect(() => {
-    loadData();
-  }, [selectedYear, entityFilter, serviceFilter]);
-
-  const loadData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
       setError('');
@@ -92,6 +93,8 @@ const SalesPerformance: React.FC = () => {
         page_size: 1000,
       });
 
+      if (!isCurrent()) return;
+
       // Load Lost opportunities for win rate calculation
       const lostResponse: ApiResponse<Opportunity> = await ApiService.getOpportunities({
         ...baseParams,
@@ -99,15 +102,22 @@ const SalesPerformance: React.FC = () => {
         page_size: 1000,
       });
 
-      setWonOpportunities(wonResponse.results);
-      setLostOpportunities(lostResponse.results);
+      if (!isCurrent()) return;
+      // The server gives everything created since the start of the year, later years included.
+      const inYear = (opp: Opportunity) => countedOn(opp).getFullYear() === selectedYear;
+      setWonOpportunities(wonResponse.results.filter(inYear));
+      setLostOpportunities(lostResponse.results.filter(inYear));
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setWonOpportunities([]);
+      setLostOpportunities([]);
       setError('Failed to load sales performance data');
       logApiError('Sales performance error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [selectedYear, entityFilter, serviceFilter]);
+  const loadData = useCurrentLoad(load);
 
   const handleYearChange = useCallback((event: SelectChangeEvent<number>) => {
     setSelectedYear(event.target.value as number);
@@ -163,8 +173,8 @@ const SalesPerformance: React.FC = () => {
     }
   };
 
-  // Calculate KPIs
-  const totalWonValue = wonOpportunities.reduce((sum, opp) => sum + (opp.expected_value || 0), 0);
+  // Calculate KPIs. The API sends amounts as text ("18500.00"): convert before adding.
+  const totalWonValue = wonOpportunities.reduce((sum, opp) => sum + Number(opp.expected_value || 0), 0);
   const dealsWon = wonOpportunities.length;
   const avgDealSize = dealsWon > 0 ? totalWonValue / dealsWon : 0;
   const totalDeals = wonOpportunities.length + lostOpportunities.length;
@@ -173,7 +183,7 @@ const SalesPerformance: React.FC = () => {
 
   // Get month/quarter from opportunity date
   const getOpportunityPeriod = (opp: Opportunity): string => {
-    const date = new Date(opp.actual_close_date || opp.updated_at);
+    const date = countedOn(opp);
     const month = date.getMonth(); // 0-11
 
     if (periodType === 'monthly') {
@@ -206,7 +216,7 @@ const SalesPerformance: React.FC = () => {
     // Calculate totals for each period
     const periodData: PeriodData[] = [];
     periodMap.forEach((opps, period) => {
-      const totalValue = opps.reduce((sum, opp) => sum + (opp.expected_value || 0), 0);
+      const totalValue = opps.reduce((sum, opp) => sum + Number(opp.expected_value || 0), 0);
       const dealsWon = opps.length;
       const avgValue = dealsWon > 0 ? totalValue / dealsWon : 0;
 
@@ -224,7 +234,7 @@ const SalesPerformance: React.FC = () => {
   // Get top 5 won deals
   const getTopDeals = (): Opportunity[] => {
     return [...wonOpportunities]
-      .sort((a, b) => (b.expected_value || 0) - (a.expected_value || 0))
+      .sort((a, b) => Number(b.expected_value || 0) - Number(a.expected_value || 0))
       .slice(0, 5);
   };
 
@@ -299,8 +309,16 @@ const SalesPerformance: React.FC = () => {
 
   if (loading) {
     return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '400px' }}>
-        <CircularProgress />
+      <Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
+          <Typography variant="h4" component="h1">
+            Sales Performance
+          </Typography>
+          {renderFilters()}
+        </Box>
+        <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '400px' }}>
+          <CircularProgress />
+        </Box>
       </Box>
     );
   }
@@ -308,10 +326,13 @@ const SalesPerformance: React.FC = () => {
   if (error) {
     return (
       <Box>
-        <Typography variant="h4" component="h1" sx={{ mb: 3 }}>
-          Sales Performance
-        </Typography>
-        <Alert severity="error">{error}</Alert>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
+          <Typography variant="h4" component="h1">
+            Sales Performance
+          </Typography>
+          {renderFilters()}
+        </Box>
+        <Alert severity="error" action={<Button color="inherit" size="small" onClick={loadData}>Try again</Button>}>{error}</Alert>
       </Box>
     );
   }

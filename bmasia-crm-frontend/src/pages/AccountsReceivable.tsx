@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
 import {
   Box,
+  Button,
   Paper,
   Typography,
   Card,
@@ -94,23 +96,23 @@ const AccountsReceivable: React.FC = () => {
   const [report, setReport] = useState<ARAgingReport | null>(null);
   const [expandedCompanies, setExpandedCompanies] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    loadARData();
-  }, [currency, billingEntity]);
-
-  const loadARData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
       setError('');
+      // The figures of the choice before must not stand under the new currency.
+      setReport(null);
       const response = await ApiService.getARAgingReport(currency, billingEntity);
-      setReport(response);
+      if (isCurrent()) setReport(response);
     } catch (err: any) {
+      if (!isCurrent()) return;
       logApiError('AR Aging error:', err);
       setError('Failed to load AR aging data.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [currency, billingEntity]);
+  const loadARData = useCurrentLoad(load);
 
   const handleCurrencyChange = (event: SelectChangeEvent<string>) => {
     setCurrency(event.target.value);
@@ -223,11 +225,13 @@ const AccountsReceivable: React.FC = () => {
       </Box>
 
       {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
+        <Alert severity="error" sx={{ mb: 3 }} action={<Button color="inherit" size="small" onClick={loadARData}>Try again</Button>}>
           {error}
         </Alert>
       )}
 
+      {/* Left out without an answer: zeros would read as "nothing owed" */}
+      {report && (<>
       {/* KPI Cards */}
       <Grid container spacing={3} sx={{ mb: 4 }}>
         <Grid item xs={12} sm={6} md={3}>
@@ -480,6 +484,7 @@ const AccountsReceivable: React.FC = () => {
           </Table>
         </TableContainer>
       </Paper>
+      </>)}
     </Box>
   );
 };

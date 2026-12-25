@@ -10,10 +10,11 @@ import { NoAnswerError } from '../utils/documentEmail';
 import { EmailFrame } from '../components/EmailTemplatePreview';
 import RichTextEditor from '../components/RichTextEditor';
 import { ConfirmDialog, DetailField, EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { formatDateTime, StatusTone } from '../theme';
 import { hasOwnLayout } from '../utils/emailTemplates';
-import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { logApiError } from '../utils/logApiError';
 
 const STATUSES: { value: AIEmailDraft['status']; label: string; tone: StatusTone }[] = [
   { value: 'pending_review', label: 'To review', tone: 'warning' },
@@ -56,6 +57,7 @@ const AIEmailDrafts: React.FC = () => {
   const { status, page, size } = list.values;
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(totalCount, size, (previous) => list.set('page', previous));
   const load = useCallback(async () => {
     const request = ++latest.current;
     setLoading(true);
@@ -67,7 +69,7 @@ const AIEmailDrafts: React.FC = () => {
       setTotalCount(response.count || 0);
     } catch (err: any) {
       if (request !== latest.current) return;
-      if (err.response?.status === 404 && page > 0) { list.set('page', 0); return; }
+      if (showPageBefore(err, page)) return;
       logApiError('AI email drafts error:', err);
       setError('The drafts could not be loaded.');
       setDrafts([]);

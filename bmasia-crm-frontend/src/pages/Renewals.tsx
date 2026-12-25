@@ -766,7 +766,17 @@ const Renewals: React.FC = () => {
     row.renewal.attention ? { boxShadow: `inset 3px 0 0 ${theme.palette.error.main}` } : undefined;
 
   const table = (
-    <TableContainer sx={{ overflow: 'visible', borderRadius: 0 }}>
+    <TableContainer
+      sx={{
+        overflow: 'visible',
+        borderRadius: 0,
+        // A little short of room (a small laptop): less space between the columns.
+        '@container (max-width: 900px)': { '& .MuiTableCell-root': { px: 1 } },
+        // Too narrow for the columns, e.g. beside the open side menu: the table scrolls, not the page. The header
+        // then stays with its table, because it can only stick to what scrolls.
+        '@container (max-width: 840px)': { overflowX: 'auto', '& .MuiTableCell-stickyHeader': { position: 'static' } },
+      }}
+    >
       <Table stickyHeader size="small" aria-label={`Renewals, ${viewTitle}`} sx={{ tableLayout: 'auto' }}>
         <TableHead>
           <TableRow>
@@ -1032,7 +1042,7 @@ const Renewals: React.FC = () => {
 
       {current && <SummaryStrip summaries={summaries} filtered={anyFilter} openView={openView} />}
 
-      <Paper sx={{ overflow: 'visible' }}>
+      <Paper sx={{ overflow: 'visible', containerType: 'inline-size' }}>
         {loading && <LinearProgress aria-label="Loading renewals" sx={{ height: 2 }} />}
         <Box
           sx={{ p: 2, display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}

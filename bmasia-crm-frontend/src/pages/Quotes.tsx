@@ -62,6 +62,7 @@ import EmailSendDialog from '../components/EmailSendDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { PageHeader, EmptyState } from '../components/ui';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
@@ -182,6 +183,7 @@ const Quotes: React.FC = () => {
       });
   }, [searchParams, setSearchParams]);
 
+  const showPageBefore = useMissingPage(totalCount, rowsPerPage, setPage);
   const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
@@ -202,7 +204,7 @@ const Quotes: React.FC = () => {
       setQuotes(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || showPageBefore(err, page)) return;
       setLoadFailed(true);
       setQuotes([]);
       setTotalCount(0);
@@ -211,7 +213,7 @@ const Quotes: React.FC = () => {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [page, rowsPerPage, search, statusFilter, companyFilter, sortBy]);
+  }, [page, rowsPerPage, search, statusFilter, companyFilter, sortBy, showPageBefore]);
   const loadQuotes = useCurrentLoad(load);
 
   const loadCompanies = async () => {

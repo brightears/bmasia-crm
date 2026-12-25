@@ -8,6 +8,7 @@ import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { EmailCampaign } from '../types';
 import ApiService from '../services/api';
 import { EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDateTime } from '../theme';
@@ -35,6 +36,7 @@ const Campaigns: React.FC = () => {
   const filtersActive = Boolean(q || status || type);
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(totalCount, size, (previous) => list.set('page', previous));
   const load = useCallback(async () => {
     const request = ++latest.current;
     setLoading(true);
@@ -48,10 +50,7 @@ const Campaigns: React.FC = () => {
       setTotalCount(response.count || 0);
     } catch (err: any) {
       if (request !== latest.current) return;
-      if (err.response?.status === 404 && page > 0) {
-        list.set('page', 0);
-        return;
-      }
+      if (showPageBefore(err, page)) return;
       logApiError('Campaigns error:', err);
       setError('The campaigns could not be loaded.');
       setCampaigns([]);

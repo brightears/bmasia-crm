@@ -13,6 +13,7 @@ import EnrollContactDialog from '../components/EnrollContactDialog';
 import SequenceForm from '../components/SequenceForm';
 import SequenceStepForm from '../components/SequenceStepForm';
 import { ConfirmDialog, DetailField, EmptyState, FilterSelect, PageHeader, SectionCard } from '../components/ui';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { ROWS_PER_PAGE_OPTIONS } from '../hooks/useListState';
 import { formatDate, formatDateTime, humanize, visuallyHidden } from '../theme';
 import { automationTone, automationTypeLabel, ENROLLMENT_STATUSES } from '../utils/emailAutomations';
@@ -101,6 +102,7 @@ const SequenceDetail: React.FC = () => {
   useEffect(() => { load(); }, [load]);
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(enrollmentCount, size, setPage);
   const loadEnrollments = useCallback(async () => {
     const request = ++latest.current;
     try {
@@ -112,12 +114,12 @@ const SequenceDetail: React.FC = () => {
       setEnrollmentCount(response.count || 0);
     } catch (err: any) {
       if (request !== latest.current) return;
-      if (err.response?.status === 404 && page > 0) { setPage(0); return; }
+      if (showPageBefore(err, page)) return;
       logApiError('Failed to fetch enrollments:', err);
       setEnrollments([]);
       setFailure('The contacts could not be loaded.');
     }
-  }, [id, page, size, enrollmentStatus]);
+  }, [id, page, size, enrollmentStatus, showPageBefore]);
   useEffect(() => { loadEnrollments(); }, [loadEnrollments]);
 
   const refresh = () => Promise.all([load(), loadEnrollments()]);

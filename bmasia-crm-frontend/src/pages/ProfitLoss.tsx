@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
 import {
   Box,
@@ -480,13 +481,12 @@ const ProfitLoss: React.FC = () => {
 
   const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - i);
 
-  useEffect(() => {
-    loadData();
-  }, [year, month, currency, billingEntity, viewMode]);
-
-  const loadData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     setLoading(true);
     setError(null);
+    // The figures of the choice before must not stand under the new currency, also not while loading.
+    setStatement(null);
+    setTrendData([]);
     try {
       // Load P&L statement - use raw fetch to get proper response
       const token = localStorage.getItem('bmasia_access_token') || sessionStorage.getItem('bmasia_access_token');
@@ -520,6 +520,7 @@ const ProfitLoss: React.FC = () => {
       }
 
       const statementData: PLResponse = await plResponse.json();
+      if (!isCurrent()) return;
       setStatement(statementData);
 
       // Load trend data
@@ -540,15 +541,18 @@ const ProfitLoss: React.FC = () => {
 
       if (trendResponse.ok) {
         const trend: TrendData[] = await trendResponse.json();
+        if (!isCurrent()) return;
         setTrendData(trend);
       }
     } catch (err: any) {
+      if (!isCurrent()) return;
       logApiError('Error loading P&L data:', err);
       setError(err.message || 'Failed to load P&L report');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [year, month, currency, billingEntity, viewMode]);
+  const loadData = useCurrentLoad(load);
 
   const handleExportPDF = async () => {
     setExporting('pdf');
@@ -631,14 +635,6 @@ const ProfitLoss: React.FC = () => {
       setExporting(null);
     }
   };
-
-  if (loading && !statement) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress />
-      </Box>
-    );
-  }
 
   const displayCurrency = currency || 'THB';
 
@@ -738,7 +734,7 @@ const ProfitLoss: React.FC = () => {
       {loading && <LinearProgress sx={{ mb: 2 }} />}
 
       {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
+        <Alert severity="error" sx={{ mb: 3 }} action={<Button color="inherit" size="small" onClick={loadData}>Try again</Button>}>
           {error}
         </Alert>
       )}
