@@ -92,17 +92,13 @@ const Settings: React.FC = () => {
   return (
     <Box>
       <PageHeader
-        title="Settings"
-        subtitle="Dates used across the CRM."
+        title="Seasonal email dates"
+        subtitle="Holidays that fall on a different date each year. The email is planned for the send date, usually two weeks before the holiday."
         actions={<Button variant="contained" startIcon={<Add />} onClick={() => openForm(null)}>Add Date</Button>}
       />
       {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
 
-      <SectionCard
-        title="Seasonal email dates"
-        subtitle="Holidays that fall on a different date each year. The email is planned for the send date, usually two weeks before the holiday."
-        disablePadding
-      >
+      <SectionCard disablePadding>
         <TableContainer sx={{ borderRadius: 0 }}>
           <Table aria-label="Seasonal email dates">
             <TableHead>

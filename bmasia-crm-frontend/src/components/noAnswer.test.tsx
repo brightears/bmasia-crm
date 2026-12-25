@@ -7,6 +7,9 @@ import MarkPaidDialog from './MarkPaidDialog';
 import InterruptedSteps from './InterruptedSteps';
 import ApiService from '../services/api';
 import { NoAnswerError } from '../utils/documentEmail';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 jest.mock('../services/api', () => ({ __esModule: true, default: {
   markInvoicePaid: jest.fn(), getInterruptedSequenceSteps: jest.fn(), getOverdueSequenceSteps: jest.fn(), sendSequenceStepNow: jest.fn(),

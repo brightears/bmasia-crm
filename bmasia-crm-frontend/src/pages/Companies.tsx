@@ -27,13 +27,12 @@ import {
   MenuItem,
   Avatar,
   Skeleton,
-  Tooltip,
+  Menu,
 } from '@mui/material';
 import {
   Add,
   Search,
-  Edit,
-  Visibility,
+  MoreVert,
   Business,
   Delete,
   Sort,
@@ -45,10 +44,11 @@ import CompanyForm from '../components/CompanyForm';
 import { PageHeader, EmptyState, ProductChip } from '../components/ui';
 import { visuallyHidden } from '../theme/a11y';
 import { initialsOf } from '../theme';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { useListState, optionValues } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
-import { hideOnLaptop, hideOnPhone } from '../utils/tableColumns';
+import { hideOnLaptop } from '../utils/tableColumns';
 
 const companyInitials = initialsOf;
 
@@ -71,6 +71,8 @@ const Companies: React.FC = () => {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; company: Company } | null>(null);
   // Search, filters, sort and page live in the address, so Back returns to the same view.
   const list = useListState({ q: '', sort: 'name', page: 0, size: 25 }, { sort: optionValues(sortOptions) });
   const [search, setSearch] = list.bind('q');
@@ -89,9 +91,10 @@ const Companies: React.FC = () => {
   const [companyToDelete, setCompanyToDelete] = useState<Company | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
-  const loadCompanies = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
+      setLoadFailed(false);
       setError(''); // Clear previous errors
       const params = {
         page: page + 1,
@@ -101,22 +104,22 @@ const Companies: React.FC = () => {
       };
 
       const response: ApiResponse<Company> = await ApiService.getCompanies(params);
+      if (!isCurrent()) return;
 
       setCompanies(response.results || []);
       setTotalCount(response.count || 0);
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setLoadFailed(true);
       logApiError('Companies error:', err);
       setError(`Failed to load companies: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
       setCompanies([]);
       setTotalCount(0);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [page, rowsPerPage, search, sortBy]);
-
-  useEffect(() => {
-    loadCompanies();
-  }, [loadCompanies]);
+  const loadCompanies = useCurrentLoad(load);
 
   // ?new=true opens the form for a new company (the old /companies/new address leads here).
   const opensNew = list.searchParams.get('new') === 'true';
@@ -289,7 +292,7 @@ const Companies: React.FC = () => {
                 <TableCell sx={notOnLaptop} align="right">Opportunities</TableCell>
                 <TableCell sx={hideOnMobile} align="right">Active contracts</TableCell>
                 <TableCell>Status</TableCell>
-                <TableCell align="right" sx={hideOnPhone}>
+                <TableCell align="right">
                   <Box component="span" sx={visuallyHidden}>Actions</Box>
                 </TableCell>
               </TableRow>
@@ -308,12 +311,18 @@ const Companies: React.FC = () => {
                       </Box>
                     </TableCell>
                     {Array.from({ length: 8 }).map((__, j) => (
-                      <TableCell key={j} sx={j === 3 ? wideOnly : j === 2 || j === 4 ? notOnLaptop : j < 6 ? hideOnMobile : j === 7 ? hideOnPhone : undefined}>
-                        <Skeleton width={j === 7 ? 60 : '70%'} />
+                      <TableCell key={j} sx={j === 3 ? wideOnly : j === 2 || j === 4 ? notOnLaptop : j < 6 ? hideOnMobile : undefined}>
+                        <Skeleton width={j === 7 ? 24 : '70%'} />
                       </TableCell>
                     ))}
                   </TableRow>
                 ))
+              ) : loadFailed ? (
+                <TableRow>
+                  <TableCell colSpan={9}>
+                    <EmptyState icon={<Business />} title="The companies could not be loaded" action={<Button variant="outlined" onClick={loadCompanies}>Try Again</Button>} />
+                  </TableCell>
+                </TableRow>
               ) : companies.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={9}>
@@ -385,37 +394,10 @@ const Companies: React.FC = () => {
                         color={company.is_active ? 'success' : 'default'}
                       />
                     </TableCell>
-                    <TableCell align="right" sx={{ ...hideOnPhone, whiteSpace: 'nowrap', py: 0.5 }}>
-                      <Box className="row-actions">
-                        <Tooltip title="Open">
-                          <IconButton
-                            size="small"
-                            aria-label={`Open ${company.name}`}
-                            onClick={(e) => { e.stopPropagation(); handleViewCompany(company.id); }}
-                          >
-                            <Visibility fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="Edit">
-                          <IconButton
-                            size="small"
-                            aria-label={`Edit ${company.name}`}
-                            onClick={(e) => { e.stopPropagation(); handleEditCompany(company); }}
-                          >
-                            <Edit fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="Delete">
-                          <IconButton
-                            size="small"
-                            aria-label={`Delete ${company.name}`}
-                            onClick={(e) => { e.stopPropagation(); handleDeleteClick(company); }}
-                            sx={{ '&:hover': { color: 'error.main' } }}
-                          >
-                            <Delete fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                      </Box>
+                    <TableCell align="right" sx={{ py: 0.5, pl: 0 }} onClick={(e) => e.stopPropagation()}>
+                      <IconButton size="small" aria-label={`Actions for ${company.name}`} onClick={(e) => setMenu({ anchor: e.currentTarget, company })}>
+                        <MoreVert fontSize="small" />
+                      </IconButton>
                     </TableCell>
                   </TableRow>
                 ))
@@ -433,6 +415,12 @@ const Companies: React.FC = () => {
           onRowsPerPageChange={handleChangeRowsPerPage}
         />
       </Paper>
+
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={() => { const { company } = menu!; setMenu(null); handleViewCompany(company.id); }}>Open</MenuItem>
+        <MenuItem onClick={() => { const { company } = menu!; setMenu(null); handleEditCompany(company); }}>Edit</MenuItem>
+        <MenuItem sx={{ color: 'error.main' }} onClick={() => { const { company } = menu!; setMenu(null); handleDeleteClick(company); }}>Delete</MenuItem>
+      </Menu>
 
       {/* Company Form Modal */}
       <CompanyForm

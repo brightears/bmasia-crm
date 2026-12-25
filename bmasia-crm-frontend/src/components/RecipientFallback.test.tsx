@@ -6,6 +6,9 @@ import RecipientFallback, { noRecipientMessage } from './RecipientFallback';
 import InvoiceDetail from './InvoiceDetail';
 import QuoteDetail from './QuoteDetail';
 import ApiService from '../services/api';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 // A Sales user: sending is open to every role, recording payments is not (utils/access.ts).
 let mockRole = 'Sales';

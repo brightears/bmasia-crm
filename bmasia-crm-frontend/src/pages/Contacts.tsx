@@ -47,6 +47,7 @@ import ContactForm from '../components/ContactForm';
 import ContactDetail from '../components/ContactDetail';
 import { PageHeader, EmptyState } from '../components/ui';
 import { initialsOf, visuallyHidden } from '../theme';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
@@ -73,6 +74,7 @@ const Contacts: React.FC = () => {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
 
   // Search, filters, sort and page live in the address, so a filtered list can be shared as a
@@ -116,9 +118,11 @@ const Contacts: React.FC = () => {
     }
   }, [searchParams, setSearchParams]);
 
-  const loadContacts = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
+      setLoadFailed(false);
+      setError('');
       const params: any = {
         page: page + 1,
         page_size: rowsPerPage,
@@ -129,15 +133,21 @@ const Contacts: React.FC = () => {
       };
 
       const response: ApiResponse<Contact> = await ApiService.getContacts(params);
+      if (!isCurrent()) return;
       setContacts(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setLoadFailed(true);
+      setContacts([]);
+      setTotalCount(0);
       setError('Failed to load contacts');
       logApiError('Contacts error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [page, rowsPerPage, search, selectedCompany, selectedStatus, sortBy]);
+  const loadContacts = useCurrentLoad(load);
 
   const loadCompanies = async () => {
     try {
@@ -147,10 +157,6 @@ const Contacts: React.FC = () => {
       logApiError('Failed to load companies:', err);
     }
   };
-
-  useEffect(() => {
-    loadContacts();
-  }, [loadContacts]);
 
   useEffect(() => {
     loadCompanies();
@@ -334,6 +340,12 @@ const Contacts: React.FC = () => {
                     ))}
                   </TableRow>
                 ))
+              ) : loadFailed ? (
+                <TableRow>
+                  <TableCell colSpan={6}>
+                    <EmptyState icon={<People />} title="The contacts could not be loaded" action={<Button variant="outlined" onClick={loadContacts}>Try Again</Button>} />
+                  </TableCell>
+                </TableRow>
               ) : contacts.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6}>

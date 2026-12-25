@@ -4,6 +4,9 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { MemoryRouter } from 'react-router-dom';
 import QuoteDetail from './QuoteDetail';
 import ApiService from '../services/api';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 jest.mock('../services/authService', () => ({ __esModule: true, default: {}, authApi: {} }));
 jest.mock('../services/api', () => ({ __esModule: true, default: { getQuote: jest.fn(), getCompany: jest.fn(), getEmailLogs: jest.fn(), sendQuoteEmail: jest.fn(), acceptQuote: jest.fn(), rejectQuote: jest.fn() } }));

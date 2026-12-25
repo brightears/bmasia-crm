@@ -1,48 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Box,
-  Paper,
-  Typography,
-  Button,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Checkbox,
-  FormControlLabel,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  IconButton,
-  Chip,
-  CircularProgress,
-  Alert,
-  Tooltip,
-  Stack,
+  Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, FormControlLabel, IconButton,
+  InputLabel, MenuItem, Select, Skeleton, Stack, TextField, Typography,
 } from '@mui/material';
-import {
-  Upload,
-  Download,
-  Delete,
-  Description,
-  CheckCircle,
-  Verified,
-  Close,
-} from '@mui/icons-material';
+import { Close, DeleteOutline, Download, Upload } from '@mui/icons-material';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { ContractDocument } from '../types';
 import ApiService from '../services/api';
-import { formatDate as formatDisplayDate, formatMoney } from '../theme';
+import { formatDate } from '../theme';
+import { ConfirmDialog, SectionCard } from './ui';
 import { logApiError } from '../utils/logApiError';
 import { formatCalendarDate } from '../utils/calendarDate';
 
@@ -167,16 +135,8 @@ const ContractDocuments: React.FC<ContractDocumentsProps> = ({ contractId }) => 
 
   const handleDeleteConfirm = async () => {
     if (!documentToDelete) return;
-
-    try {
-      await ApiService.deleteContractDocument(documentToDelete);
-      setDeleteConfirmOpen(false);
-      setDocumentToDelete(null);
-      await loadDocuments();
-    } catch (err: any) {
-      logApiError('Delete error:', err);
-      setError('Failed to delete document');
-    }
+    await ApiService.deleteContractDocument(documentToDelete);
+    await loadDocuments();
   };
 
   const resetUploadForm = () => {
@@ -202,183 +162,39 @@ const ContractDocuments: React.FC<ContractDocumentsProps> = ({ contractId }) => 
     return docType ? docType.label : type;
   };
 
-  const getDocumentTypeColor = (type: string): 'default' | 'primary' | 'secondary' | 'success' | 'warning' | 'info' => {
-    switch (type) {
-      case 'generated':
-      case 'master_agreement':
-      case 'participation_agreement':
-        return 'primary';
-      case 'principal_terms':
-      case 'standard_terms':
-        return 'info';
-      case 'insurance':
-        return 'warning';
-      default:
-        return 'default';
-    }
-  };
-
-  const formatDate = (dateString: string | undefined): string => {
-    if (!dateString) return '-';
-    return formatDisplayDate(dateString);
-  };
-
-  if (loading) {
-    return (
-      <Paper sx={{ p: 3, textAlign: 'center' }}>
-        <CircularProgress />
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
-          Loading documents...
-        </Typography>
-      </Paper>
-    );
-  }
-
   return (
     <LocalizationProvider dateAdapter={AdapterDateFns}>
-      <Paper sx={{ p: 3 }}>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <Description sx={{ color: '#FFA500', fontSize: 28 }} />
-            <Box>
-              <Typography variant="h6">Contract Documents</Typography>
-              <Typography variant="body2" color="text.secondary">
-                {documents.length} {documents.length === 1 ? 'document' : 'documents'} attached
-              </Typography>
-            </Box>
-          </Box>
-          <Button
-            variant="contained"
-            startIcon={<Upload />}
-            onClick={() => setUploadDialogOpen(true)}
-            sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#FF8C00' } }}
-          >
-            Upload Document
-          </Button>
-        </Box>
-
-        {error && (
-          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-            {error}
-          </Alert>
-        )}
-
-        {documents.length === 0 ? (
-          <Box sx={{ textAlign: 'center', py: 6, bgcolor: 'grey.50', borderRadius: 1 }}>
-            <Description sx={{ fontSize: 80, color: 'text.secondary', mb: 2 }} />
-            <Typography variant="h6" color="text.secondary" gutterBottom>
-              No documents attached yet
-            </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-              Upload your first contract document to get started
-            </Typography>
-            <Button
-              variant="outlined"
-              startIcon={<Upload />}
-              onClick={() => setUploadDialogOpen(true)}
-              sx={{ borderColor: '#FFA500', color: '#FFA500' }}
-            >
-              Upload Document
-            </Button>
-          </Box>
+      <SectionCard
+        title="Documents"
+        action={<Button size="small" variant="outlined" startIcon={<Upload />} onClick={() => setUploadDialogOpen(true)}>Upload</Button>}
+      >
+        {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+        {loading ? <Skeleton width="70%" /> : documents.length === 0 ? (
+          !error && <Typography variant="body2" color="text.secondary">No documents yet. Upload the signed contract here.</Typography>
         ) : (
-          <TableContainer>
-            <Table>
-              <TableHead>
-                <TableRow>
-                  <TableCell>Document Title</TableCell>
-                  <TableCell>Type</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell>Uploaded Date</TableCell>
-                  <TableCell>Uploaded By</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {documents.map((doc) => (
-                  <TableRow key={doc.id} hover>
-                    <TableCell>
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <Description color="action" />
-                        <Box>
-                          <Typography variant="body2" fontWeight="medium">
-                            {doc.title}
-                          </Typography>
-                          {doc.notes && (
-                            <Typography variant="caption" color="text.secondary">
-                              {doc.notes}
-                            </Typography>
-                          )}
-                        </Box>
-                      </Box>
-                    </TableCell>
-                    <TableCell>
-                      <Chip
-                        label={getDocumentTypeLabel(doc.document_type)}
-                        size="small"
-                        color={getDocumentTypeColor(doc.document_type)}
-                        variant="outlined"
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Stack direction="row" spacing={1}>
-                        {doc.is_official && (
-                          <Tooltip title="Official Document">
-                            <Chip
-                              icon={<Verified />}
-                              label="Official"
-                              size="small"
-                              color="primary"
-                            />
-                          </Tooltip>
-                        )}
-                        {doc.is_signed && (
-                          <Tooltip title={`Signed on ${formatDate(doc.signed_date)}`}>
-                            <Chip
-                              icon={<CheckCircle />}
-                              label="Signed"
-                              size="small"
-                              color="success"
-                            />
-                          </Tooltip>
-                        )}
-                      </Stack>
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="body2">
-                        {formatDate(doc.uploaded_at)}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="body2" color="text.secondary">
-                        {doc.uploaded_by_name || '-'}
-                      </Typography>
-                    </TableCell>
-                    <TableCell align="right">
-                      <Tooltip title="Download">
-                        <IconButton
-                          size="small"
-                          onClick={() => window.open(doc.file, '_blank')}
-                          sx={{ color: '#FFA500' }}
-                        >
-                          <Download />
-                        </IconButton>
-                      </Tooltip>
-                      <Tooltip title="Delete">
-                        <IconButton
-                          size="small"
-                          onClick={() => handleDeleteClick(doc.id)}
-                          color="error"
-                        >
-                          <Delete />
-                        </IconButton>
-                      </Tooltip>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </TableContainer>
+          <Stack spacing={2}>
+            {documents.map((doc) => (
+              <Box key={doc.id} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{doc.title}</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    {[getDocumentTypeLabel(doc.document_type), formatDate(doc.uploaded_at), doc.uploaded_by_name].filter(Boolean).join(' · ')}
+                  </Typography>
+                  {doc.notes && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{doc.notes}</Typography>}
+                  {(doc.is_official || doc.is_signed) && (
+                    <Stack direction="row" spacing={0.75} sx={{ mt: 0.75 }}>
+                      {doc.is_official && <Chip label="Official" size="small" variant="outlined" />}
+                      {doc.is_signed && <Chip label={doc.signed_date ? `Signed ${formatDate(doc.signed_date)}` : 'Signed'} size="small" color="success" />}
+                    </Stack>
+                  )}
+                </Box>
+                <Box sx={{ display: 'flex', flexShrink: 0 }}>
+                  <IconButton size="small" aria-label={`Download ${doc.title}`} onClick={() => window.open(doc.file, '_blank')}><Download fontSize="small" /></IconButton>
+                  <IconButton size="small" aria-label={`Delete ${doc.title}`} onClick={() => handleDeleteClick(doc.id)}><DeleteOutline fontSize="small" /></IconButton>
+                </Box>
+              </Box>
+            ))}
+          </Stack>
         )}
 
         {/* Upload Dialog */}
@@ -390,8 +206,8 @@ const ContractDocuments: React.FC<ContractDocumentsProps> = ({ contractId }) => 
         >
           <DialogTitle>
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Typography variant="h6">Upload Document</Typography>
-              <IconButton onClick={handleUploadDialogClose}>
+              <span>Upload Document</span>
+              <IconButton aria-label="Close" onClick={handleUploadDialogClose}>
                 <Close />
               </IconButton>
             </Box>
@@ -481,6 +297,7 @@ const ContractDocuments: React.FC<ContractDocumentsProps> = ({ contractId }) => 
                   <Box sx={{ mt: 2 }}>
                     <DatePicker
                       label="Signed Date"
+                      format="d MMM yyyy"
                       value={uploadData.signed_date}
                       onChange={(date) => setUploadData(prev => ({ ...prev, signed_date: date }))}
                       slotProps={{
@@ -514,40 +331,19 @@ const ContractDocuments: React.FC<ContractDocumentsProps> = ({ contractId }) => 
               onClick={handleUploadSubmit}
               disabled={uploading || !uploadFile}
               startIcon={uploading ? <CircularProgress size={20} /> : <Upload />}
-              sx={{ bgcolor: '#FFA500', '&:hover': { bgcolor: '#FF8C00' } }}
             >
               {uploading ? 'Uploading...' : 'Upload'}
             </Button>
           </DialogActions>
         </Dialog>
 
-        {/* Delete Confirmation Dialog */}
-        <Dialog
-          open={deleteConfirmOpen}
-          onClose={() => setDeleteConfirmOpen(false)}
-          maxWidth="xs"
+        <ConfirmDialog
+          open={deleteConfirmOpen} title="Delete this document?" confirmLabel="Delete" destructive
+          onConfirm={handleDeleteConfirm} onClose={() => setDeleteConfirmOpen(false)}
         >
-          <DialogTitle>Confirm Delete</DialogTitle>
-          <DialogContent>
-            <Typography>
-              Are you sure you want to delete this document? This action cannot be undone.
-            </Typography>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setDeleteConfirmOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              variant="contained"
-              color="error"
-              onClick={handleDeleteConfirm}
-              startIcon={<Delete />}
-            >
-              Delete
-            </Button>
-          </DialogActions>
-        </Dialog>
-      </Paper>
+          {documents.find((doc) => doc.id === documentToDelete)?.title} is removed from this contract. This cannot be undone.
+        </ConfirmDialog>
+      </SectionCard>
     </LocalizationProvider>
   );
 };

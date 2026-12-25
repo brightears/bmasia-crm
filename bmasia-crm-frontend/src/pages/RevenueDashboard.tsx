@@ -1,92 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
 import { logApiError } from '../utils/logApiError';
 import {
-  Box,
-  Paper,
-  Typography,
-  Card,
-  CardContent,
-  FormControl,
-  Select,
-  MenuItem,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  GridLegacy as Grid,
-  Alert,
-  CircularProgress,
-  SelectChangeEvent,
-  Button,
-  Snackbar,
-  Tooltip,
-  IconButton,
-  Menu,
-  ListItemIcon,
-  ListItemText,
+  Alert, Box, Button, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Skeleton, Snackbar, Table, TableBody, TableCell,
+  TableContainer, TableHead, TableRow, Tooltip, Typography,
 } from '@mui/material';
-import {
-  TrendingUp,
-  Autorenew,
-  AddCircle,
-  RemoveCircle,
-  Refresh,
-  Settings,
-  PlayArrow,
-  MoreVert,
-} from '@mui/icons-material';
+import { MoreVert, PlayArrow, Refresh, Settings } from '@mui/icons-material';
 import { MonthlyRevenueData } from '../types';
 import ApiService from '../services/api';
+import { FilterSelect, PageHeader } from '../components/ui';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { formatMoney } from '../theme';
+import { hideOnPhone, phoneOnly } from '../utils/tableColumns';
 
-interface KPICardProps {
-  title: string;
-  value: string;
-  count: number;
-  icon: React.ReactNode;
-  color: string;
-}
-
-const KPICard: React.FC<KPICardProps> = ({ title, value, count, icon, color }) => {
-  return (
-    <Card sx={{ height: '100%' }}>
-      <CardContent>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
-          <Box
-            sx={{
-              backgroundColor: color,
-              borderRadius: '50%',
-              width: 48,
-              height: 48,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'white',
-            }}
-          >
-            {icon}
-          </Box>
-          <Typography variant="caption" color="text.secondary">
-            {count} contracts
-          </Typography>
-        </Box>
-        <Typography variant="h4" component="div" sx={{ mb: 0.5, fontWeight: 600 }}>
-          {value}
-        </Typography>
-        <Typography variant="body2" color="text.secondary">
-          {title}
-        </Typography>
-      </CardContent>
-    </Card>
-  );
-};
+const CURRENCIES = ['USD', 'THB'].map((c) => ({ value: c, label: c }));
+const ENTITIES = [{ value: 'bmasia_th', label: 'Thailand' }, { value: 'bmasia_hk', label: 'Hong Kong' }];
+const KINDS = [
+  { key: 'new', label: 'New business' },
+  { key: 'renewal', label: 'Renewals' },
+  { key: 'addon', label: 'Add-ons' },
+  { key: 'churn', label: 'Churned' },
+] as const;
+const contracts = (n: number) => `${n} ${n === 1 ? 'contract' : 'contracts'}`;
 
 const RevenueDashboard: React.FC = () => {
   const currentYear = new Date().getFullYear();
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
-  const [currency, setCurrency] = useState<string>('USD');
+  const [currency, setCurrency] = useState<string>('THB');
   const [billingEntity, setBillingEntity] = useState<string>('bmasia_th');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
@@ -102,16 +41,19 @@ const RevenueDashboard: React.FC = () => {
   // Generate year options (current year and 3 years back)
   const yearOptions = Array.from({ length: 4 }, (_, i) => currentYear - i);
 
-  useEffect(() => {
-    loadRevenueData();
-  }, [selectedYear, currency, billingEntity]);
+  // Each company invoices mostly in one currency, so the figures start with that one.
+  const changeEntity = (entity: string) => {
+    setBillingEntity(entity);
+    setCurrency(entity === 'bmasia_th' ? 'THB' : 'USD');
+  };
 
-  const loadRevenueData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
       setError('');
 
       const response = await ApiService.getRevenueMonthly(selectedYear, currency, billingEntity);
+      if (!isCurrent()) return;
 
       // Transform API response to component format
       const months = response.months || [];
@@ -137,24 +79,15 @@ const RevenueDashboard: React.FC = () => {
 
       setMonthlyData(transformedData);
     } catch (err: any) {
+      if (!isCurrent()) return;
       logApiError('Revenue dashboard error:', err);
-      setError('Failed to load revenue data. Make sure to initialize the finance module first.');
+      setMonthlyData([]);
+      setError('The revenue figures could not be loaded. If this is the first time, choose Initialize Finance Module in the menu at the top right.');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
-
-  const handleYearChange = (event: SelectChangeEvent<number>) => {
-    setSelectedYear(event.target.value as number);
-  };
-
-  const handleCurrencyChange = (event: SelectChangeEvent<string>) => {
-    setCurrency(event.target.value);
-  };
-
-  const handleEntityChange = (event: SelectChangeEvent<string>) => {
-    setBillingEntity(event.target.value);
-  };
+  }, [selectedYear, currency, billingEntity]);
+  const loadRevenueData = useCurrentLoad(load);
 
   const handleInitialize = async () => {
     setActionLoading('initialize');
@@ -222,254 +155,102 @@ const RevenueDashboard: React.FC = () => {
     }
   };
 
-  const calculateYTDTotals = () => {
-    const currentMonth = new Date().getMonth() + 1;
-    const relevantMonths = selectedYear === currentYear
-      ? monthlyData.slice(0, currentMonth)
-      : monthlyData;
+  // The current year up to this month, an earlier year in full.
+  const counted = selectedYear === currentYear ? monthlyData.slice(0, new Date().getMonth() + 1) : monthlyData;
 
-    return {
-      new: relevantMonths.reduce((sum, m) => sum + m.new.value, 0),
-      newCount: relevantMonths.reduce((sum, m) => sum + m.new.count, 0),
-      renewal: relevantMonths.reduce((sum, m) => sum + m.renewal.value, 0),
-      renewalCount: relevantMonths.reduce((sum, m) => sum + m.renewal.count, 0),
-      addon: relevantMonths.reduce((sum, m) => sum + m.addon.value, 0),
-      addonCount: relevantMonths.reduce((sum, m) => sum + m.addon.count, 0),
-      churn: relevantMonths.reduce((sum, m) => sum + m.churn.value, 0),
-      churnCount: relevantMonths.reduce((sum, m) => sum + m.churn.count, 0),
-    };
-  };
-
-  // House money format, e.g. "THB 108,000" (was Intl with a currency symbol).
-  const formatCurrency = (value: number): string => formatMoney(Math.round(Math.abs(value)), currency); // whole units, as before
-
-  const getMonthTotal = (month: MonthlyRevenueData): number => {
-    return month.new.value + month.renewal.value + month.addon.value + month.churn.value;
-  };
-
-  if (loading) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress />
-      </Box>
-    );
-  }
-
-  const ytdTotals = calculateYTDTotals();
-  const hasData = monthlyData.some(m => m.new.count > 0 || m.renewal.count > 0 || m.addon.count > 0 || m.churn.count > 0);
+  // Whole units, with a minus where money was lost.
+  const money = (value: number): string => `${value < 0 ? '-' : ''}${formatMoney(Math.round(Math.abs(value)), currency)}`;
+  const monthTotal = (month: MonthlyRevenueData): number => month.new.value + month.renewal.value + month.addon.value + month.churn.value;
+  const hasData = monthlyData.some((m) => KINDS.some(({ key }) => m[key].count > 0));
 
   return (
     <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Box>
-          <Typography variant="h4" component="h1" gutterBottom>
-            Revenue Dashboard
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Year-to-date revenue breakdown by category
-          </Typography>
-        </Box>
-        <Box sx={{ display: 'flex', gap: 2, alignItems: 'center' }}>
-          <FormControl size="small" sx={{ minWidth: 100 }}>
-            <Select value={currency} onChange={handleCurrencyChange}>
-              <MenuItem value="USD">USD</MenuItem>
-              <MenuItem value="THB">THB</MenuItem>
-            </Select>
-          </FormControl>
-          <FormControl size="small" sx={{ minWidth: 150 }}>
-            <Select value={billingEntity} onChange={handleEntityChange}>
-              <MenuItem value="bmasia_th">Thailand</MenuItem>
-              <MenuItem value="bmasia_hk">Hong Kong</MenuItem>
-            </Select>
-          </FormControl>
-          <FormControl size="small" sx={{ minWidth: 100 }}>
-            <Select value={selectedYear} onChange={handleYearChange}>
-              {yearOptions.map((year) => (
-                <MenuItem key={year} value={year}>
-                  {year}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          <Tooltip title="Refresh data">
-            <IconButton onClick={loadRevenueData} disabled={loading}>
-              <Refresh />
-            </IconButton>
-          </Tooltip>
-          <IconButton onClick={(e) => setMenuAnchor(e.currentTarget)}>
-            <MoreVert />
-          </IconButton>
-          <Menu
-            anchorEl={menuAnchor}
-            open={Boolean(menuAnchor)}
-            onClose={() => setMenuAnchor(null)}
-          >
-            <MenuItem onClick={handleInitialize} disabled={actionLoading !== null}>
-              <ListItemIcon>
-                {actionLoading === 'initialize' ? <CircularProgress size={20} /> : <Settings fontSize="small" />}
-              </ListItemIcon>
-              <ListItemText>Initialize Finance Module</ListItemText>
-            </MenuItem>
-            <MenuItem onClick={handleClassifyContracts} disabled={actionLoading !== null}>
-              <ListItemIcon>
-                {actionLoading === 'classify' ? <CircularProgress size={20} /> : <PlayArrow fontSize="small" />}
-              </ListItemIcon>
-              <ListItemText>Classify All Contracts</ListItemText>
-            </MenuItem>
-            <MenuItem onClick={handleGenerateSnapshots} disabled={actionLoading !== null}>
-              <ListItemIcon>
-                {actionLoading === 'generate' ? <CircularProgress size={20} /> : <Refresh fontSize="small" />}
-              </ListItemIcon>
-              <ListItemText>Generate {selectedYear} Snapshots</ListItemText>
-            </MenuItem>
-          </Menu>
-        </Box>
+      <PageHeader
+        title="Revenue" subtitle="Contract value per month: new business, renewals, add-ons and contracts that ended."
+        actions={
+          <>
+            <Tooltip title="Refresh"><span>
+              <IconButton onClick={loadRevenueData} disabled={loading} aria-label="Refresh" sx={{ border: 1, borderColor: 'divider' }}><Refresh fontSize="small" /></IconButton>
+            </span></Tooltip>
+            <IconButton onClick={(e) => setMenuAnchor(e.currentTarget)} aria-label="More actions" sx={{ border: 1, borderColor: 'divider' }}><MoreVert fontSize="small" /></IconButton>
+          </>
+        }
+      />
+      <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
+        <MenuItem onClick={handleInitialize} disabled={actionLoading !== null}>
+          <ListItemIcon>{actionLoading === 'initialize' ? <CircularProgress size={20} /> : <Settings fontSize="small" />}</ListItemIcon>
+          <ListItemText>Initialize Finance Module</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={handleClassifyContracts} disabled={actionLoading !== null}>
+          <ListItemIcon>{actionLoading === 'classify' ? <CircularProgress size={20} /> : <PlayArrow fontSize="small" />}</ListItemIcon>
+          <ListItemText>Classify All Contracts</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={handleGenerateSnapshots} disabled={actionLoading !== null}>
+          <ListItemIcon>{actionLoading === 'generate' ? <CircularProgress size={20} /> : <Refresh fontSize="small" />}</ListItemIcon>
+          <ListItemText>Generate {selectedYear} Snapshots</ListItemText>
+        </MenuItem>
+      </Menu>
+
+      {error && <Alert severity="error" sx={{ mb: 3, flexWrap: { xs: 'wrap', sm: 'nowrap' }, '& .MuiAlert-message': { flex: '1 1 220px' } }} action={<Button color="inherit" size="small" onClick={loadRevenueData}>Try Again</Button>}>{error}</Alert>}
+      {!loading && !hasData && !error && (
+        <Alert severity="info" sx={{ mb: 3 }}>
+          No figures in {currency} for {ENTITIES.find((e) => e.value === billingEntity)?.label} in {selectedYear}. Try the other currency. If both are empty, choose Generate {selectedYear} Snapshots in the menu at the top right.
+        </Alert>
+      )}
+
+      <Box sx={{ display: 'grid', gap: { xs: 1.5, sm: 2 }, mb: 3, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' } }}>
+        {KINDS.map(({ key, label }) => (
+          <Paper key={key} sx={{ p: 2, minWidth: 0 }}>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
+            <Typography sx={{ fontSize: { xs: '1.125rem', sm: '1.5rem' }, fontWeight: 700, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}>
+              {loading ? <Skeleton width="70%" /> : error ? '—' : money(counted.reduce((sum, m) => sum + m[key].value, 0))}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              {loading ? <Skeleton width="40%" /> : error ? 'Not loaded' : `${contracts(counted.reduce((sum, m) => sum + m[key].count, 0))}${selectedYear === currentYear ? ' so far' : ''}`}
+            </Typography>
+          </Paper>
+        ))}
       </Box>
 
-      {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
-          {error}
-        </Alert>
-      )}
-
-      {!hasData && !error && (
-        <Alert severity="info" sx={{ mb: 3 }}>
-          No revenue data found for {selectedYear}. Click the menu (⋮) to initialize the finance module or generate snapshots.
-        </Alert>
-      )}
-
-      {/* KPI Cards */}
-      <Grid container spacing={3} sx={{ mb: 4 }}>
-        <Grid item xs={12} sm={6} md={3}>
-          <KPICard
-            title="New Business"
-            value={formatCurrency(ytdTotals.new)}
-            count={ytdTotals.newCount}
-            icon={<TrendingUp />}
-            color="#FFA500"
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={3}>
-          <KPICard
-            title="Renewals"
-            value={formatCurrency(ytdTotals.renewal)}
-            count={ytdTotals.renewalCount}
-            icon={<Autorenew />}
-            color="#4CAF50"
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={3}>
-          <KPICard
-            title="Add-ons"
-            value={formatCurrency(ytdTotals.addon)}
-            count={ytdTotals.addonCount}
-            icon={<AddCircle />}
-            color="#2196F3"
-          />
-        </Grid>
-        <Grid item xs={12} sm={6} md={3}>
-          <KPICard
-            title="Churned"
-            value={formatCurrency(ytdTotals.churn)}
-            count={ytdTotals.churnCount}
-            icon={<RemoveCircle />}
-            color="#F44336"
-          />
-        </Grid>
-      </Grid>
-
-      {/* Monthly Breakdown Table */}
-      <Paper sx={{ width: '100%', overflow: 'hidden' }}>
-        <TableContainer sx={{ maxHeight: 600 }}>
-          <Table stickyHeader>
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <FilterSelect label="Year" value={String(selectedYear)} options={yearOptions.map((y) => ({ value: String(y), label: String(y) }))} onChange={(v) => setSelectedYear(Number(v))} />
+          <FilterSelect label="Company" value={billingEntity} options={ENTITIES} onChange={changeEntity} />
+          <FilterSelect label="Currency" value={currency} options={CURRENCIES} onChange={setCurrency} />
+        </Box>
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Revenue per month">
             <TableHead>
               <TableRow>
-                <TableCell sx={{ fontWeight: 600, backgroundColor: '#f5f5f5' }}>
-                  Month
-                </TableCell>
-                <TableCell align="right" sx={{ fontWeight: 600, backgroundColor: '#f5f5f5' }}>
-                  New Business
-                </TableCell>
-                <TableCell align="right" sx={{ fontWeight: 600, backgroundColor: '#f5f5f5' }}>
-                  Renewals
-                </TableCell>
-                <TableCell align="right" sx={{ fontWeight: 600, backgroundColor: '#f5f5f5' }}>
-                  Add-ons
-                </TableCell>
-                <TableCell align="right" sx={{ fontWeight: 600, backgroundColor: '#f5f5f5' }}>
-                  Churned
-                </TableCell>
-                <TableCell align="right" sx={{ fontWeight: 600, backgroundColor: '#f5f5f5' }}>
-                  Total
-                </TableCell>
+                <TableCell>Month</TableCell>
+                {KINDS.map(({ key, label }) => <TableCell key={key} align="right" sx={hideOnPhone}>{label}</TableCell>)}
+                <TableCell align="right">Total</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
-              {monthlyData.map((month) => {
-                const total = getMonthTotal(month);
-                return (
-                  <TableRow
-                    key={month.month}
-                    hover
-                    sx={{ '&:last-child td, &:last-child th': { border: 0 } }}
-                  >
-                    <TableCell component="th" scope="row" sx={{ fontWeight: 500 }}>
-                      {month.month_name}
+              {loading ? [0, 1, 2, 3, 4, 5].map((i) => (
+                <TableRow key={i}><TableCell colSpan={6}><Skeleton width={`${85 - i * 6}%`} /></TableCell></TableRow>
+              )) : monthlyData.map((month) => (
+                <TableRow key={month.month} hover sx={{ '& td, & th': { fontVariantNumeric: 'tabular-nums' } }}>
+                  <TableCell component="th" scope="row">
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem' }}>{month.month_name}</Typography>
+                    {KINDS.filter(({ key }) => month[key].count > 0).map(({ key, label }) => (
+                      <Typography key={key} variant="body2" color="text.secondary" sx={phoneOnly}>{label}: {money(month[key].value)} ({month[key].count})</Typography>
+                    ))}
+                  </TableCell>
+                  {KINDS.map(({ key }) => (
+                    <TableCell key={key} align="right" sx={hideOnPhone}>
+                      {month[key].count === 0 && month[key].value === 0 ? <Box component="span" sx={{ color: 'text.disabled' }}>—</Box> : (
+                        <>
+                          <Typography variant="body2" color={key === 'churn' ? 'error' : undefined}>{money(month[key].value)}</Typography>
+                          <Typography variant="caption" color="text.secondary">{contracts(month[key].count)}</Typography>
+                        </>
+                      )}
                     </TableCell>
-                    <TableCell align="right">
-                      <Box>
-                        <Typography variant="body2">
-                          {formatCurrency(month.new.value)}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {month.new.count} contracts
-                        </Typography>
-                      </Box>
-                    </TableCell>
-                    <TableCell align="right">
-                      <Box>
-                        <Typography variant="body2">
-                          {formatCurrency(month.renewal.value)}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {month.renewal.count} contracts
-                        </Typography>
-                      </Box>
-                    </TableCell>
-                    <TableCell align="right">
-                      <Box>
-                        <Typography variant="body2">
-                          {formatCurrency(month.addon.value)}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {month.addon.count} contracts
-                        </Typography>
-                      </Box>
-                    </TableCell>
-                    <TableCell align="right">
-                      <Box>
-                        <Typography variant="body2" color="error">
-                          {month.churn.value < 0 ? '-' : ''}{formatCurrency(month.churn.value)}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {month.churn.count} contracts
-                        </Typography>
-                      </Box>
-                    </TableCell>
-                    <TableCell align="right">
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          fontWeight: 600,
-                          color: total >= 0 ? 'success.main' : 'error.main',
-                        }}
-                      >
-                        {formatCurrency(total)}
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
+                  ))}
+                  <TableCell align="right" sx={{ fontWeight: 600, whiteSpace: 'nowrap', color: monthTotal(month) < 0 ? 'error.main' : undefined }}>{money(monthTotal(month))}</TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         </TableContainer>

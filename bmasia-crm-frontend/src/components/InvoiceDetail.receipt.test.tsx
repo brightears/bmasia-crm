@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import InvoiceDetail from './InvoiceDetail';
 import ApiService from '../services/api';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-1', role: 'Admin', is_active: true } }) }));
 jest.mock('../services/authService', () => ({ __esModule: true, default: {}, authApi: {} }));
@@ -38,7 +41,7 @@ test('a receipt that reached only one of two addresses says so until the window 
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
   await waitFor(() => expect(api.sendReceiptEmail).toHaveBeenCalledTimes(1));
   expect(api.sendReceiptEmail.mock.calls[0][1].recipients).toEqual(['first@example.com', 'second@example.com']);
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); }); // whatever reloads has reloaded
+  await act(async () => { jest.advanceTimersByTime(100); }); // whatever reloads has reloaded
 
   const warning = screen.getByRole('dialog', { name: 'Not everyone got the email' });
   expect(within(warning).getByText(/Receipt sent to only 1 of 2 addresses/)).toBeInTheDocument();

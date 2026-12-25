@@ -3,6 +3,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import SendDocumentDialog from './SendDocumentDialog';
 import ApiService from '../services/api';
 import { describeSend } from '../utils/documentEmail';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 jest.mock('../services/api', () => ({ __esModule: true, default: { getCompany: jest.fn(), sendQuoteEmail: jest.fn(), sendInvoiceEmail: jest.fn() } }));
 
