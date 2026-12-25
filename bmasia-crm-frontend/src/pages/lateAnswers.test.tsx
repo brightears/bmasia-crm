@@ -213,6 +213,49 @@ test('sales targets: a late answer for the other company is dropped, and the fil
   await chooseEntity(one); // still possible: the filters are there
 });
 
+test('sales targets: a filter changed while the lost deals are loading drops the won deals of the choice before', async () => {
+  const requests = hold(api.getOpportunities);
+  page(SalesTargets);
+  const first = requests[0].params[0].company__billing_entity;
+  const other = first !== 'BMAsia Limited' ? /USD/ : /THB/;
+  await requests[0].answer({ results: [deal('A', 77000)], count: 1 });
+  expect(requests[1].params[0].stage).toBe('Lost'); // still running
+  await chooseEntity(other);
+  expect(requests[2].params[0]).toMatchObject({ stage: 'Won' });
+  expect(requests[2].params[0].company__billing_entity).not.toBe(first);
+  await requests[1].answer({ results: [], count: 0 });
+  expect(screen.queryByText(/77,000/)).toBeNull();
+  expect(screen.queryByText('Total Won Value')).toBeNull(); // still loading, no figures yet
+  await requests[2].answer({ results: [deal('B', 1000)], count: 1 });
+  await requests[3].answer({ results: [], count: 0 });
+  expect(requests).toHaveLength(4);
+  expect(screen.getAllByText(/1,000/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/77,000/)).toBeNull();
+});
+
+test('sales targets: a past year shows only the deals closed in it', async () => {
+  const now = new Date().getFullYear();
+  const closed = (name: string, value: string, date: string | null, updated = `${now}-02-02T05:00:00Z`) => ({ ...deal(name, 0), expected_value: value, actual_close_date: date, updated_at: updated });
+  const requests = hold(api.getOpportunities);
+  page(SalesTargets);
+  await choose('Year', String(now - 1));
+  const [won, lost] = [() => requests[requests.length - 1], () => requests[requests.length - 1]];
+  await won().answer({ results: [
+    closed('First of the year', '1000.00', `${now - 1}-01-01`), closed('Last of the year', '2500.00', `${now - 1}-12-31`),
+    closed('No date, changed then', '500.00', null, `${now - 1}-03-15T05:00:00Z`),
+    closed('Next January', '77000.00', `${now}-01-01`), closed('No date, changed later', '88000.00', null),
+  ], count: 5 });
+  await lost().answer({ results: [closed('Lost then', '1.00', `${now - 1}-05-05`), closed('Lost later', '1.00', `${now}-05-05`)], count: 2 });
+  const month = (name: string) => screen.getByText(name).closest('tr')!.textContent;
+  expect(month('Jan')).toMatch(/^Jan1\D*1,000/);
+  expect(month('Mar')).toMatch(/^Mar1\D*500/);
+  expect(month('Dec')).toMatch(/^Dec1\D*2,500/);
+  expect(screen.getAllByText(/4,000$/).length).toBe(2); // the card and the total line
+  expect(screen.getByText('75.0%')).toBeInTheDocument(); // three won, one lost
+  expect(screen.queryByText(/77,000|88,000/)).toBeNull();
+  expect(screen.queryByText('Next January')).toBeNull();
+});
+
 test('receivables: baht figures never stand under dollars, and a failed load is not "nothing owed"', async () => {
   const report = (v: number) => ({
     as_of_date: '2026-12-25', currency: 'x', by_company: [],
@@ -251,6 +294,82 @@ test('opportunities: only the answer to the current filters is shown, and none a
   expect(screen.queryByText('Second deal')).toBeNull();
   expect(screen.getByText('Failed to load opportunities')).toBeInTheDocument();
   expect(screen.queryByText(/No opportunities/i)).toBeNull();
+});
+
+test('opportunities: the message of a failed load goes when it is tried again', async () => {
+  const requests = hold(api.getOpportunities);
+  page(Opportunities);
+  await requests[0].fail();
+  expect(screen.getByText('Failed to load opportunities')).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try Again' })); });
+  await requests[1].answer({ results: [deal('A deal', 1000)], count: 1 });
+  expect(screen.getAllByText('A deal').length).toBeGreaterThan(0);
+  expect(screen.queryByText('Failed to load opportunities')).toBeNull();
+});
+
+describe('pipeline board', () => {
+  const open = async () => {
+    const requests = hold(api.getOpportunities);
+    page(Opportunities);
+    await requests[0].answer({ results: [], count: 0 });
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: /pipeline/i })); });
+    const board = () => requests.filter((r) => r.params[0].page_size === 1000);
+    await board()[0].answer({ results: [deal('Dollar deal', 77000)], count: 1 });
+    expect(screen.getAllByText('USD 77,000').length).toBeGreaterThan(0);
+    return board;
+  };
+  const noFigures = () => {
+    expect(screen.queryByText(/77,000/)).toBeNull();
+    expect(screen.queryByText('Dollar deal')).toBeNull();
+    expect(screen.queryByText('Total Pipeline Value')).toBeNull(); // no "THB 0" either
+  };
+  const chooseIn = async (now: string | RegExp, option: string | RegExp) => {
+    const text = (box: HTMLElement) => box.textContent || '';
+    fireEvent.mouseDown(screen.getAllByRole('combobox').find((box) => (typeof now === 'string' ? text(box) === now : now.test(text(box))))!);
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: option })); });
+  };
+
+  test('dollar figures never stand as baht: not while loading, not after a failure', async () => {
+    const board = await open();
+    await chooseIn(/USD/, /THB/);
+    noFigures();
+    await board()[1].fail();
+    noFigures();
+    expect(screen.getByText('Failed to load the pipeline')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try Again' })); });
+    expect(screen.queryByText('Failed to load the pipeline')).toBeNull();
+    await board()[2].answer({ results: [deal('Baht deal', 1000)], count: 1 });
+    expect(screen.getAllByText('THB 1,000').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Failed to load the pipeline')).toBeNull();
+  });
+
+  test('a late answer for the company before is not shown', async () => {
+    const board = await open();
+    await chooseIn(/USD/, /THB/);
+    await chooseIn(/THB/, /USD/);
+    await chooseIn(/USD/, /THB/);
+    await board()[3].answer({ results: [deal('Baht deal', 1000)], count: 1 });
+    await board()[2].answer({ results: [deal('Dollar deal', 77000)], count: 1 });
+    expect(screen.queryByText(/77,000/)).toBeNull();
+    expect(screen.getAllByText('THB 1,000').length).toBeGreaterThan(0);
+  });
+
+  test.each([['All Stages', 'Won'], ['All Services', /Beat Breeze/]] as [string, string | RegExp][])('%s: figures of the filter before are not shown either', async (now, option) => {
+    const board = await open();
+    await chooseIn(now, option);
+    noFigures();
+    await board()[1].fail();
+    noFigures();
+  });
+
+  test('another order keeps the board, and a failed refresh of the same choice says so', async () => {
+    const board = await open();
+    await chooseIn('Newest First', 'Oldest First');
+    expect(screen.getAllByText('USD 77,000').length).toBeGreaterThan(0);
+    await board()[1].fail();
+    expect(screen.getAllByText('USD 77,000').length).toBeGreaterThan(0);
+    expect(screen.getByText('Failed to load the pipeline')).toBeInTheDocument();
+  });
 });
 
 const row = (name: string) => ({

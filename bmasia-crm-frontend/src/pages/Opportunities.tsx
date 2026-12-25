@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -145,8 +145,9 @@ const Opportunities: React.FC = () => {
   const [currentTab, setCurrentTab] = useState(0);
   // The pipeline board loads its own copy of the list (not the table's 25-row page), so its
   // totals cover every opportunity that matches the filters, up to the server's limit.
-  const [pipeline, setPipeline] = useState<{ items: Opportunity[]; count: number } | null>(null);
-  const [pipelineLoading, setPipelineLoading] = useState(false);
+  // Kept with the filters it was loaded for: shown under others, one company's dollars would read as baht.
+  const [pipeline, setPipeline] = useState<{ filters: string; items: Opportunity[]; count: number } | null>(null);
+  const [pipelineFailedFor, setPipelineFailedFor] = useState<string | null>(null);
   const [pipelineVersion, setPipelineVersion] = useState(0);
   const pipelineRequest = useRef(0);
 
@@ -185,6 +186,7 @@ const Opportunities: React.FC = () => {
     try {
       setLoading(true);
       setLoadFailed(false);
+      setError('');
       const params: any = {
         page: page + 1,
         page_size: rowsPerPage,
@@ -216,27 +218,33 @@ const Opportunities: React.FC = () => {
 
   useEffect(() => { loadUsers(); }, []);
 
-  useEffect(() => {
-    if (currentTab !== 1) return;
-    const request = ++pipelineRequest.current;
-    const params: any = { page: 1, page_size: PIPELINE_LIMIT, ordering: sortBy, company__billing_entity: entityFilter };
+  // What the board's figures depend on, as sent to the server; the order changes no figure.
+  const pipelineFilters = useMemo(() => {
+    const params: any = { company__billing_entity: entityFilter };
     if (search) params.search = search;
     if (stageFilter) params.stage = stageFilter;
     if (ownerFilter) params.owner = ownerFilter;
     if (serviceFilter !== 'all') params.service_type = serviceFilter;
-    setPipelineLoading(true);
-    ApiService.getOpportunities(params)
+    return JSON.stringify(params);
+  }, [search, stageFilter, ownerFilter, entityFilter, serviceFilter]);
+  const shownPipeline = pipeline?.filters === pipelineFilters ? pipeline : null;
+
+  useEffect(() => {
+    if (currentTab !== 1) return;
+    const request = ++pipelineRequest.current;
+    setPipelineFailedFor(null);
+    setError('');
+    ApiService.getOpportunities({ page: 1, page_size: PIPELINE_LIMIT, ordering: sortBy, ...JSON.parse(pipelineFilters) })
       .then((response: ApiResponse<Opportunity>) => {
-        if (request === pipelineRequest.current) setPipeline({ items: response.results, count: response.count });
+        if (request === pipelineRequest.current) setPipeline({ filters: pipelineFilters, items: response.results, count: response.count });
       })
       .catch((err) => {
         logApiError('Pipeline error:', err);
-        if (request === pipelineRequest.current) setError('Failed to load the pipeline');
-      })
-      .finally(() => {
-        if (request === pipelineRequest.current) setPipelineLoading(false);
+        if (request !== pipelineRequest.current) return;
+        setPipelineFailedFor(pipelineFilters);
+        setError('Failed to load the pipeline');
       });
-  }, [currentTab, search, stageFilter, ownerFilter, entityFilter, serviceFilter, sortBy, pipelineVersion]);
+  }, [currentTab, pipelineFilters, sortBy, pipelineVersion]);
 
   const loadUsers = async () => {
     try {
@@ -678,14 +686,18 @@ const Opportunities: React.FC = () => {
 
         <TabPanel value={currentTab} index={1}>
           <Box sx={{ p: 2 }}>
-            <OpportunityPipeline
-              opportunities={pipeline?.items ?? []}
-              totalCount={pipeline?.count}
-              onOpportunityUpdate={handleOpportunityUpdate}
-              onOpportunityEdit={handleEditOpportunity}
-              loading={pipelineLoading && !pipeline}
-              entityFilter={entityFilter}
-            />
+            {!shownPipeline && pipelineFailedFor === pipelineFilters ? (
+              <EmptyState icon={<Handshake />} title="The pipeline could not be loaded" action={<Button variant="outlined" onClick={() => setPipelineVersion((v) => v + 1)}>Try Again</Button>} />
+            ) : (
+              <OpportunityPipeline
+                opportunities={shownPipeline?.items ?? []}
+                totalCount={shownPipeline?.count}
+                onOpportunityUpdate={handleOpportunityUpdate}
+                onOpportunityEdit={handleEditOpportunity}
+                loading={!shownPipeline}
+                entityFilter={entityFilter}
+              />
+            )}
           </Box>
         </TabPanel>
       </Paper>

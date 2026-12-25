@@ -41,6 +41,7 @@ import {
 } from '../constants/entities';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
+import { parseCalendarDate } from '../utils/calendarDate';
 
 interface PeriodData {
   period: string;
@@ -48,6 +49,9 @@ interface PeriodData {
   totalValue: number;
   avgValue: number;
 }
+
+/** The day a deal counts for: when it was closed, or its last change when no closing date was entered. */
+const countedOn = (opp: Opportunity): Date => parseCalendarDate(opp.actual_close_date) ?? new Date(opp.updated_at);
 
 const SalesPerformance: React.FC = () => {
   const navigate = useNavigate();
@@ -99,8 +103,10 @@ const SalesPerformance: React.FC = () => {
       });
 
       if (!isCurrent()) return;
-      setWonOpportunities(wonResponse.results);
-      setLostOpportunities(lostResponse.results);
+      // The server gives everything created since the start of the year, later years included.
+      const inYear = (opp: Opportunity) => countedOn(opp).getFullYear() === selectedYear;
+      setWonOpportunities(wonResponse.results.filter(inYear));
+      setLostOpportunities(lostResponse.results.filter(inYear));
     } catch (err: any) {
       if (!isCurrent()) return;
       setWonOpportunities([]);
@@ -167,8 +173,8 @@ const SalesPerformance: React.FC = () => {
     }
   };
 
-  // Calculate KPIs
-  const totalWonValue = wonOpportunities.reduce((sum, opp) => sum + (opp.expected_value || 0), 0);
+  // Calculate KPIs. The API sends amounts as text ("18500.00"): convert before adding.
+  const totalWonValue = wonOpportunities.reduce((sum, opp) => sum + Number(opp.expected_value || 0), 0);
   const dealsWon = wonOpportunities.length;
   const avgDealSize = dealsWon > 0 ? totalWonValue / dealsWon : 0;
   const totalDeals = wonOpportunities.length + lostOpportunities.length;
@@ -177,7 +183,7 @@ const SalesPerformance: React.FC = () => {
 
   // Get month/quarter from opportunity date
   const getOpportunityPeriod = (opp: Opportunity): string => {
-    const date = new Date(opp.actual_close_date || opp.updated_at);
+    const date = countedOn(opp);
     const month = date.getMonth(); // 0-11
 
     if (periodType === 'monthly') {
@@ -210,7 +216,7 @@ const SalesPerformance: React.FC = () => {
     // Calculate totals for each period
     const periodData: PeriodData[] = [];
     periodMap.forEach((opps, period) => {
-      const totalValue = opps.reduce((sum, opp) => sum + (opp.expected_value || 0), 0);
+      const totalValue = opps.reduce((sum, opp) => sum + Number(opp.expected_value || 0), 0);
       const dealsWon = opps.length;
       const avgValue = dealsWon > 0 ? totalValue / dealsWon : 0;
 
@@ -228,7 +234,7 @@ const SalesPerformance: React.FC = () => {
   // Get top 5 won deals
   const getTopDeals = (): Opportunity[] => {
     return [...wonOpportunities]
-      .sort((a, b) => (b.expected_value || 0) - (a.expected_value || 0))
+      .sort((a, b) => Number(b.expected_value || 0) - Number(a.expected_value || 0))
       .slice(0, 5);
   };
 
