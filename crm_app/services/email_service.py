@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.urls import reverse
 from crm_app.dates import business_today
 from crm_app.currency_format import format_amount
+from django.db import transaction
 from django.db.models import Q
 
 from crm_app.models import (
@@ -1278,10 +1279,15 @@ class EmailService:
                 if 'email_log' in locals() and email_log and email_log.status == 'pending':
                     email_log.mark_as_failed(error_msg)
 
-        # Update contract status
+        # Only a Draft becomes Sent. Any other contract keeps its status, so sending a copy of a
+        # running contract does not put it back to unsigned. Read again under a lock: it may have
+        # been signed while the PDF was made and the email went out.
         if success_count > 0:
-            contract.status = 'Sent'
-            contract.save()
+            with transaction.atomic():
+                contract = Contract.objects.select_for_update().get(pk=contract.pk)
+                if contract.status in ('Draft', 'Sent'):
+                    contract.status = 'Sent'
+                    contract.save()  # stamps sent_date when there is none
 
             return True, f"Contract sent successfully to {success_count} recipient(s)"
         else:
