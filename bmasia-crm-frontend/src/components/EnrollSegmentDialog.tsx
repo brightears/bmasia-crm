@@ -1,259 +1,83 @@
-import React, { useState, useEffect } from 'react';
-import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  TextField,
-  Alert,
-  CircularProgress,
-  Box,
-  Typography,
-  Chip,
-} from '@mui/material';
-import {
-  PlaylistAdd,
-  Group,
-} from '@mui/icons-material';
-import { CustomerSegment, EmailSequence } from '../types';
+import React, { useEffect, useState } from 'react';
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, TextField, Typography } from '@mui/material';
+import { CustomerSegment, EmailSequence, EnrollInSequenceResponse } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { loadAll } from '../utils/loadAll';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
 interface EnrollSegmentDialogProps {
   open: boolean;
   onClose: () => void;
   segment: CustomerSegment;
-  onSuccess: () => void;
 }
 
-const EnrollSegmentDialog: React.FC<EnrollSegmentDialogProps> = ({
-  open,
-  onClose,
-  segment,
-  onSuccess,
-}) => {
-  const [sequences, setSequences] = useState<EmailSequence[]>([]);
-  const [selectedSequenceId, setSelectedSequenceId] = useState('');
-  const [notes, setNotes] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [loadingSequences, setLoadingSequences] = useState(false);
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
-  const [enrollmentResult, setEnrollmentResult] = useState<{
-    enrolled_count: number;
-    skipped_count: number;
-    total_members: number;
-  } | null>(null);
+const people = (n: number) => `${n.toLocaleString('en-US')} contact${n === 1 ? '' : 's'}`;
 
-  // Load sequences on mount
+const EnrollSegmentDialog: React.FC<EnrollSegmentDialogProps> = ({ open, onClose, segment }) => {
+  const [sequences, setSequences] = useState<EmailSequence[] | null>(null);
+  const [sequenceId, setSequenceId] = useState('');
+  const [notes, setNotes] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<EnrollInSequenceResponse | null>(null);
+
   useEffect(() => {
-    if (open) {
-      loadSequences();
-    }
+    if (!open) return;
+    loadAll<EmailSequence>((params) => ApiService.getEmailSequences({ ...params, status: 'active' })).then(setSequences).catch((err) => {
+      logApiError('Failed to load automations:', err);
+      setError('The automations could not be loaded.');
+      setSequences([]);
+    });
   }, [open]);
 
-  const loadSequences = async () => {
+  const save = async () => {
+    setSaving(true);
+    setError('');
     try {
-      setLoadingSequences(true);
-      setError('');
-      const response = await ApiService.getEmailSequences({ status: 'active' });
-      setSequences(response.results || []);
-    } catch (err: any) {
-      logApiError('Failed to load sequences:', err);
-      setError(`Failed to load sequences: ${err.response?.data?.detail || err.message}`);
+      setResult(await ApiService.enrollSegmentInSequence(segment.id, { sequence_id: sequenceId, notes }));
+    } catch (err) {
+      logApiError('Failed to add segment to automation:', err);
+      setError(apiErrorMessage(err, 'The contacts could not be added. Please try again.'));
     } finally {
-      setLoadingSequences(false);
+      setSaving(false);
     }
   };
 
-  const handleSubmit = async () => {
-    if (!selectedSequenceId) {
-      setError('Please select an email sequence');
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError('');
-      const response = await ApiService.enrollSegmentInSequence(segment.id, {
-        sequence_id: selectedSequenceId,
-        notes,
-      });
-
-      setEnrollmentResult({
-        enrolled_count: response.enrolled_count,
-        skipped_count: response.skipped_count,
-        total_members: response.total_members,
-      });
-      setSuccess(true);
-
-      // Auto-close after 2 seconds
-      setTimeout(() => {
-        onSuccess();
-        handleClose();
-      }, 2000);
-    } catch (err: any) {
-      logApiError('Failed to enroll segment:', err);
-      setError(`Failed to enroll segment: ${err.response?.data?.detail || err.message}`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleClose = () => {
-    if (!loading) {
-      setSelectedSequenceId('');
-      setNotes('');
-      setError('');
-      setSuccess(false);
-      setEnrollmentResult(null);
-      onClose();
-    }
-  };
-
-  const selectedSequence = sequences.find(s => s.id === selectedSequenceId);
+  // The server counts failures as skipped, so they are taken out again here.
+  const failed = result?.errors?.length || 0;
+  const skipped = Math.max(0, (result?.skipped_count || 0) - failed);
+  const chosen = sequences?.find((s) => s.id === sequenceId);
 
   return (
-    <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
-      <DialogTitle>
-        <Box display="flex" alignItems="center" gap={1}>
-          <PlaylistAdd sx={{ color: '#FFA500' }} />
-          <span>Enroll Segment in Email Sequence</span>
-        </Box>
-      </DialogTitle>
+    <Dialog open={open} onClose={(_, reason) => { if (!saving && reason !== 'backdropClick') onClose(); }} maxWidth="sm" fullWidth aria-labelledby="segment-automation-title">
+      <DialogTitle id="segment-automation-title" sx={{ overflowWrap: 'anywhere' }}>Add {segment.name} to an automation</DialogTitle>
       <DialogContent>
-        {success ? (
-          <Alert severity="success" sx={{ mb: 2 }}>
-            <Typography variant="body2" fontWeight={500} gutterBottom>
-              Successfully enrolled segment members!
-            </Typography>
-            {enrollmentResult && (
-              <Box sx={{ mt: 1 }}>
-                <Typography variant="caption" display="block">
-                  Enrolled: {enrollmentResult.enrolled_count} contacts
-                </Typography>
-                <Typography variant="caption" display="block">
-                  Skipped: {enrollmentResult.skipped_count} contacts (already enrolled)
-                </Typography>
-                <Typography variant="caption" display="block">
-                  Total members: {enrollmentResult.total_members}
-                </Typography>
-              </Box>
-            )}
-          </Alert>
+        {result ? (
+          <Stack spacing={1.5}>
+            {result.enrolled_count > 0 && <Alert severity="success">{people(result.enrolled_count)} added to {result.sequence_name}.</Alert>}
+            {failed > 0 && <Alert severity="error">{people(failed)} could not be added. The first: {result.errors[0]}</Alert>}
+            {skipped > 0 && <Alert severity="info">{people(skipped)} left out, mostly because they are in it already.</Alert>}
+            {result.total_members === 0 && <Alert severity="info">This segment has no members.</Alert>}
+          </Stack>
         ) : (
-          <>
-            {error && (
-              <Alert severity="error" onClose={() => setError('')} sx={{ mb: 2 }}>
-                {error}
-              </Alert>
-            )}
-
-            {/* Segment Info */}
-            <Box sx={{ mb: 3, p: 2, bgcolor: '#f5f5f5', borderRadius: 1 }}>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Segment
-              </Typography>
-              <Typography variant="body1" fontWeight={500} gutterBottom>
-                {segment.name}
-              </Typography>
-              <Box display="flex" alignItems="center" gap={1}>
-                <Group fontSize="small" color="action" />
-                <Typography variant="body2" color="text.secondary">
-                  {segment.member_count} member{segment.member_count !== 1 ? 's' : ''}
-                </Typography>
-                <Chip
-                  label={segment.segment_type === 'dynamic' ? 'Dynamic' : 'Static'}
-                  size="small"
-                  sx={{ ml: 1 }}
-                />
-              </Box>
-            </Box>
-
-            {/* Sequence Selector */}
-            <FormControl fullWidth sx={{ mb: 2 }}>
-              <InputLabel id="sequence-select-label">Email Sequence *</InputLabel>
-              <Select
-                labelId="sequence-select-label"
-                value={selectedSequenceId}
-                onChange={(e) => setSelectedSequenceId(e.target.value)}
-                label="Email Sequence *"
-                disabled={loadingSequences || loading}
-              >
-                {loadingSequences ? (
-                  <MenuItem disabled>
-                    <CircularProgress size={16} sx={{ mr: 1 }} />
-                    Loading sequences...
-                  </MenuItem>
-                ) : sequences.length === 0 ? (
-                  <MenuItem disabled>No active sequences available</MenuItem>
-                ) : (
-                  sequences.map((sequence) => (
-                    <MenuItem key={sequence.id} value={sequence.id}>
-                      {sequence.name} ({sequence.total_steps} steps)
-                    </MenuItem>
-                  ))
-                )}
-              </Select>
-            </FormControl>
-
-            {/* Sequence Details */}
-            {selectedSequence && (
-              <Box sx={{ mb: 2, p: 2, bgcolor: '#FFF8E1', borderRadius: 1 }}>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Sequence Details
-                </Typography>
-                <Typography variant="body2" sx={{ mt: 0.5 }}>
-                  {selectedSequence.description || 'No description'}
-                </Typography>
-                <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-                  {selectedSequence.total_steps} email{selectedSequence.total_steps !== 1 ? 's' : ''} will be sent
-                </Typography>
-              </Box>
-            )}
-
-            {/* Notes */}
+          <Stack spacing={2.5} sx={{ pt: 1 }}>
+            {error && <Alert severity="error">{error}</Alert>}
+            <Typography variant="body2" color="text.secondary">
+              This adds {people(segment.member_count)}. An active automation can start emailing them soon after.
+            </Typography>
             <TextField
-              fullWidth
-              label="Notes (Optional)"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              multiline
-              rows={3}
-              placeholder="Add any notes about this enrollment..."
-              disabled={loading}
-            />
-
-            {/* Warning */}
-            <Alert severity="info" sx={{ mt: 2 }}>
-              Members will be enrolled immediately. Contacts already enrolled in this sequence will be skipped.
-            </Alert>
-          </>
+              select label="Automation" required fullWidth value={sequenceId} onChange={(e) => setSequenceId(e.target.value)} disabled={!sequences}
+              helperText={sequences?.length === 0 ? 'There is no active automation. Make one active first.' : chosen ? `${chosen.total_steps} email${chosen.total_steps === 1 ? '' : 's'}` : ' '}
+            >
+              {(sequences || []).map((s) => <MenuItem key={s.id} value={s.id} sx={{ whiteSpace: 'normal' }}>{s.name}</MenuItem>)}
+            </TextField>
+            <TextField label="Notes" fullWidth multiline minRows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </Stack>
         )}
       </DialogContent>
-      <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={handleClose} disabled={loading}>
-          {success ? 'Close' : 'Cancel'}
-        </Button>
-        {!success && (
-          <Button
-            onClick={handleSubmit}
-            variant="contained"
-            disabled={loading || !selectedSequenceId || loadingSequences}
-            startIcon={loading ? <CircularProgress size={16} /> : <PlaylistAdd />}
-            sx={{
-              bgcolor: '#FFA500',
-              '&:hover': { bgcolor: '#FF8C00' },
-            }}
-          >
-            Enroll {segment.member_count} Member{segment.member_count !== 1 ? 's' : ''}
-          </Button>
-        )}
+      <DialogActions>
+        <Button onClick={onClose} disabled={saving}>{result ? 'Close' : 'Cancel'}</Button>
+        {!result && <Button variant="contained" onClick={save} disabled={saving || !sequenceId || segment.member_count === 0}>{saving ? 'Adding…' : `Add ${people(segment.member_count)}`}</Button>}
       </DialogActions>
     </Dialog>
   );

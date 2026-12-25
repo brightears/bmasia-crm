@@ -22,6 +22,8 @@ import {
   Close as CloseIcon,
 } from '@mui/icons-material';
 import { Contact } from '../types';
+import { defaultRecipients, DocumentKind, EMAIL_SETTING } from '../utils/defaultRecipients';
+import { canBeEmailed, describeSend, SendAnswer } from '../utils/documentEmail';
 
 export interface EmailSendData {
   recipients: string[];
@@ -34,14 +36,15 @@ export interface EmailSendData {
 interface EmailSendDialogProps {
   open: boolean;
   onClose: () => void;
-  documentType: 'quote' | 'contract' | 'invoice' | 'receipt';
+  documentType: DocumentKind;
   documentId: string;
   documentNumber: string;
   companyName: string;
-  /** The company's contacts; the dialog itself leaves out inactive ones and those without an address. */
+  /** All contacts of the company; the dialog itself leaves out inactive ones and those without an address. */
   contacts: Contact[];
-  onSendSuccess: () => void;
-  onSendEmail: (data: EmailSendData) => Promise<void>;
+  /** Called once the email went out, with a sentence that says who got it. */
+  onSendSuccess: (result: string) => void;
+  onSendEmail: (data: EmailSendData) => Promise<SendAnswer | void>;
   documentDetails?: {
     currency?: string;
     totalValue?: number;
@@ -55,33 +58,14 @@ interface EmailSendDialogProps {
    * from a normal send. Subject and message are not shown and not posted.
    */
   standardEmail?: boolean;
-  /**
-   * Opened because the server refused to choose the recipients: nobody is ticked,
-   * and contacts whose setting for this kind of email is off are marked.
-   */
+  /** Opened because the server refused to choose the recipients: nobody is ticked. */
   chooseRecipients?: boolean;
 }
 
 /** The contacts the picker offers: active contacts with an email address. Inactive ones are left out. */
 export function pickableContacts(contacts: Contact[]): Contact[] {
-  return contacts.filter(c => c.email && c.is_active !== false);
+  return contacts.filter(canBeEmailed);
 }
-
-/** The contact setting that belongs to each kind of document (a receipt follows the invoice setting). */
-const EMAIL_SETTING = {
-  quote: { key: 'receives_quote_emails', offLabel: 'Quote emails off' },
-  contract: { key: 'receives_contract_emails', offLabel: 'Contract emails off' },
-  invoice: { key: 'receives_invoice_emails', offLabel: 'Invoice emails off' },
-  receipt: { key: 'receives_invoice_emails', offLabel: 'Invoice emails off' },
-} as const;
-
-/** Who is ticked when the picker opens: the setting, else Primary and Billing, else the first contact. */
-const defaultRecipients = (contacts: Contact[], documentType: EmailSendDialogProps['documentType']): string[] => {
-  const byPreference = contacts.filter(c => c[EMAIL_SETTING[documentType].key] === true);
-  if (byPreference.length > 0) return byPreference.map(c => c.email);
-  const byType = contacts.filter(c => c.contact_type === 'Primary' || c.contact_type === 'Billing');
-  return (byType.length > 0 ? byType : contacts.slice(0, 1)).map(c => c.email);
-};
 
 const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   open,
@@ -98,6 +82,8 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   chooseRecipients = false,
 }) => {
   const contacts = useMemo(() => pickableContacts(companyContacts), [companyContacts]);
+  const preselected = useMemo(() => (chooseRecipients ? [] : defaultRecipients(companyContacts, documentType)),
+    [chooseRecipients, companyContacts, documentType]);
   const [selectedContacts, setSelectedContacts] = useState<string[]>([]);
   const [ccContacts, setCcContacts] = useState<string[]>([]);
   const [ccExternal, setCcExternal] = useState('');
@@ -105,12 +91,14 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   const [body, setBody] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  /** Set when some of the addresses did not get the email; the window then stays open to say so. */
+  const [partial, setPartial] = useState('');
 
   // Initialize default values when dialog opens or document changes
   useEffect(() => {
     if (open) {
       // Also with no contacts: nobody ticked for the document before may stay ticked for this one.
-      setSelectedContacts(chooseRecipients ? [] : defaultRecipients(contacts, documentType));
+      setSelectedContacts(preselected);
 
       // Reset CC
       setCcContacts([]);
@@ -125,8 +113,9 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
 
       // Reset error
       setError('');
+      setPartial('');
     }
-  }, [open, documentType, documentNumber, companyName, contacts, chooseRecipients]);
+  }, [open, documentType, documentNumber, companyName, preselected]);
 
   const getDefaultEmailBody = (): string => {
     const { currency, totalValue, validUntil, startDate, endDate } = documentDetails;
@@ -228,7 +217,7 @@ BMAsia Music Team`;
     c => !selectedContacts.includes(c.email)
   );
 
-  const settingOffChip = (contact: Contact) => chooseRecipients && contact[EMAIL_SETTING[documentType].key] === false && (
+  const settingOffChip = (contact: Contact) => contact[EMAIL_SETTING[documentType].key] === false && (
     <Chip label={EMAIL_SETTING[documentType].offLabel} size="small" color="warning" variant="outlined" sx={{ ml: 1 }} />
   );
 
@@ -253,7 +242,12 @@ BMAsia Music Team`;
     const externalCcList = ccExternal
       .split(',')
       .map(e => e.trim())
-      .filter(e => e && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+      .filter(Boolean);
+    const badCc = externalCcList.filter(e => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+    if (badCc.length > 0) {
+      setError(`Not a valid CC address: ${badCc.join(', ')}. Nothing was sent.`);
+      return;
+    }
 
     const allCc = [...ccContacts, ...externalCcList];
 
@@ -262,14 +256,20 @@ BMAsia Music Team`;
       setError('');
 
       // In standard mode no subject or message is posted: the server uses its standard ones.
-      await onSendEmail(standardEmail
+      const answer = await onSendEmail(standardEmail
         ? { recipients: selectedContacts, cc: allCc }
         : { recipients: selectedContacts, cc: allCc, subject: subject.trim(), body: body.trim() });
 
-      onSendSuccess();
+      const name = documentType.charAt(0).toUpperCase() + documentType.slice(1);
+      const result = describeSend(name, selectedContacts, answer);
+      if (result.partial) {
+        setPartial(result.text);
+        return;
+      }
+      onSendSuccess(result.text);
       handleClose();
     } catch (err: any) {
-      if (standardEmail) {
+      if (standardEmail || err.response?.status >= 500) {
         // Never the server's raw text (a mail server's reply); the fixed message instead.
         setError(`Failed to send ${documentType}`);
         return;
@@ -282,9 +282,20 @@ BMAsia Music Team`;
 
   const handleClose = () => {
     if (!loading) {
+      if (partial) onSendSuccess(partial);
       onClose();
     }
   };
+
+  if (partial) {
+    return (
+      <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth aria-labelledby="partly-sent-title">
+        <DialogTitle id="partly-sent-title">Not everyone got the email</DialogTitle>
+        <DialogContent><Alert severity="warning" sx={{ overflowWrap: 'anywhere' }}>{partial}</Alert></DialogContent>
+        <DialogActions><Button variant="contained" onClick={handleClose}>Close</Button></DialogActions>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog
@@ -301,7 +312,7 @@ BMAsia Music Team`;
       <DialogTitle>
         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <Box sx={{ display: 'flex', alignItems: 'center' }}>
-            <EmailIcon sx={{ mr: 1, color: '#FFA500' }} />
+            <EmailIcon sx={{ mr: 1, color: 'primary.main' }} />
             <Typography variant="h6">
               Send {documentType.charAt(0).toUpperCase() + documentType.slice(1)}
             </Typography>
@@ -310,7 +321,7 @@ BMAsia Music Team`;
             <Chip
               label={documentNumber}
               size="small"
-              sx={{ mr: 1, bgcolor: '#FFA500', color: 'white', fontWeight: 600 }}
+              sx={{ mr: 1, bgcolor: 'primary.main', color: 'white', fontWeight: 600 }}
             />
           </Box>
         </Box>
@@ -344,7 +355,13 @@ BMAsia Music Team`;
             <Alert severity="warning">
               This company has no active contact with an email address. Activate or add one before sending emails.
             </Alert>
-          ) : (
+          ) : (<>
+            {/* Hidden, not removed, once somebody is ticked: the list must not move under a second click. */}
+            {preselected.length === 0 && (
+              <Alert severity="info" sx={{ mb: 1, visibility: selectedContacts.length === 0 ? 'visible' : 'hidden' }}>
+                Nobody is ticked: the contacts this {documentType} would go to have these emails switched off, or no address. Choose who gets it.
+              </Alert>
+            )}
             <FormGroup>
               {contacts.map((contact) => (
                 <FormControlLabel
@@ -355,9 +372,9 @@ BMAsia Music Team`;
                       onChange={() => handleContactToggle(contact.email)}
                       disabled={loading}
                       sx={{
-                        color: '#FFA500',
+                        color: 'primary.main',
                         '&.Mui-checked': {
-                          color: '#FFA500',
+                          color: 'primary.main',
                         },
                       }}
                     />
@@ -377,7 +394,7 @@ BMAsia Music Team`;
                 />
               ))}
             </FormGroup>
-          )}
+          </>)}
         </Box>
 
         {/* CC Recipients */}
@@ -494,7 +511,7 @@ BMAsia Music Team`;
           disabled={loading || selectedContacts.length === 0}
           startIcon={loading ? <CircularProgress size={20} /> : <SendIcon />}
           sx={{
-            bgcolor: '#FFA500',
+            bgcolor: 'primary.main',
             '&:hover': {
               bgcolor: '#FF8C00',
             },

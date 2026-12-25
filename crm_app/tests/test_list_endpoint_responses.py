@@ -68,7 +68,9 @@ GOLDEN_DIR = Path(__file__).parent / 'golden' / 'list_endpoints'
 GOLDEN_COMPANIES = 7
 
 # Field name -> why it was added after the golden bodies were made. See the module docstring.
-FIELDS_ADDED_SINCE_GOLDENS = {}
+FIELDS_ADDED_SINCE_GOLDENS = {
+    'notification_types': 'the send window finds the billing contacts as the server does',
+}
 
 # name -> URL. Every list sorts by values that are unique in the dataset.
 CHANGED_CASES = {

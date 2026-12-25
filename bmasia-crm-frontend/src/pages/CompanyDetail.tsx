@@ -40,7 +40,7 @@ import {
   SupportAgent,
   ChevronRight,
 } from '@mui/icons-material';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { Company, Contact, Opportunity, Contract, Zone, Ticket } from '../types';
 import ApiService from '../services/api';
 import CompanyForm from '../components/CompanyForm';
@@ -123,7 +123,9 @@ const CompanyDetail: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tabValue, setTabValue] = useState(0);
-  const [editFormOpen, setEditFormOpen] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  // ?edit=true opens the form (the old /companies/:id/edit address leads here).
+  const [editFormOpen, setEditFormOpen] = useState(searchParams.get('edit') === 'true');
   const [contactFormOpen, setContactFormOpen] = useState(false);
   // Contacts open in the same side panel the Contacts page uses (there is no contact page).
   const [viewContact, setViewContact] = useState<Contact | null>(null);
@@ -135,6 +137,14 @@ const CompanyDetail: React.FC = () => {
       loadCompanyData();
     }
   }, [id]);
+
+  const closeEditForm = () => {
+    setEditFormOpen(false);
+    if (searchParams.has('edit')) {
+      searchParams.delete('edit');
+      setSearchParams(searchParams, { replace: true, state: routerLocation.state });
+    }
+  };
 
   const loadCompanyData = async () => {
     if (!id) return;
@@ -149,8 +159,8 @@ const CompanyDetail: React.FC = () => {
 
       // Load related data
       const [contactsResponse, opportunitiesResponse, contractsResponse, zonesResponse, ticketsResponse] = await Promise.all([
-        ApiService.getContacts({ company: id }),
-        ApiService.getOpportunities({ company: id }),
+        ApiService.getContacts({ company: id, page_size: 1000 }),
+        ApiService.getOpportunities({ company: id, page_size: 1000 }),
         // All of this company's contracts (not just the first page), so the per-currency totals are complete.
         ApiService.getContracts({ company: id, page_size: 1000 }),
         ApiService.getZonesByCompany(id),
@@ -175,7 +185,7 @@ const CompanyDetail: React.FC = () => {
   };
 
   const handleEditSave = () => {
-    setEditFormOpen(false);
+    closeEditForm();
     loadCompanyData();
   };
 
@@ -872,7 +882,7 @@ const CompanyDetail: React.FC = () => {
       {/* Forms */}
       <CompanyForm
         open={editFormOpen}
-        onClose={() => setEditFormOpen(false)}
+        onClose={closeEditForm}
         onSave={handleEditSave}
         company={company}
       />

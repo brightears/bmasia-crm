@@ -120,9 +120,11 @@ class ContactSerializer(serializers.ModelSerializer):
             'receives_soundtrack_alerts',
             # Document email preferences
             'receives_quote_emails', 'receives_contract_emails',
-            'receives_invoice_emails'
+            'receives_invoice_emails',
+            # The send window needs it to find the billing contacts as the server does
+            'notification_types',
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'notification_types', 'created_at', 'updated_at']
     
     def validate_phone(self, value):
         if not value:

@@ -1,664 +1,166 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  TextField,
-  GridLegacy as Grid,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  FormControlLabel,
-  Switch,
-  Box,
-  Typography,
-  Alert,
-  CircularProgress,
-  Accordion,
-  AccordionSummary,
-  AccordionDetails,
-  Chip,
-  Paper,
-  Tooltip,
-  FormHelperText,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography,
 } from '@mui/material';
-import {
-  Save,
-  Cancel,
-  ExpandMore,
-  ContentCopy,
-  Code,
-} from '@mui/icons-material';
-import ReactQuill from 'react-quill-new';
-import 'react-quill-new/dist/quill.snow.css';
+import type ReactQuill from 'react-quill-new';
 import { EmailTemplate, TemplateVariable } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { EmailFrame } from './EmailTemplatePreview';
+import RichTextEditor from './RichTextEditor';
+import { COMMON_VARIABLES, hasOwnLayout, TEMPLATE_LANGUAGES, TEMPLATE_TYPES } from '../utils/emailTemplates';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
 interface EmailTemplateFormProps {
   open: boolean;
   onClose: () => void;
   onSave: () => void;
+  /** The template to change; leave out for a new one. */
   template: EmailTemplate | null;
+  /** Starting text for a new template, for a copy. */
+  copyOf?: Partial<EmailTemplate> | null;
+  /** Types that have a template already: the server allows one each. */
+  usedTypes?: string[];
 }
 
-interface FormData {
-  name: string;
-  template_type: string;
-  language: 'en' | 'th';
-  department: string;
-  subject: string;
-  body_html: string;
-  notes: string;
-  is_active: boolean;
-}
+type Form = Pick<EmailTemplate, 'name' | 'template_type' | 'language' | 'subject' | 'body_html' | 'is_active'> & { department: string; notes: string };
+const DEPARTMENTS = ['Sales', 'Finance', 'Tech', 'Music', 'Admin'];
+const DEPARTMENT_NAMES: Record<string, string> = { Tech: 'Tech support', Music: 'Music design' };
+const textOf = (html: string) => new DOMParser().parseFromString(html, 'text/html').body.textContent?.trim() || '';
 
-const TEMPLATE_TYPES = [
-  { value: 'renewal_30_days', label: 'Renewal 30 Days' },
-  { value: 'renewal_14_days', label: 'Renewal 14 Days' },
-  { value: 'renewal_7_days', label: 'Renewal 7 Days' },
-  { value: 'renewal_urgent', label: 'Renewal Urgent' },
-  { value: 'invoice_new', label: 'Invoice New' },
-  { value: 'payment_reminder_7_days', label: 'Payment Reminder 7 Days' },
-  { value: 'payment_reminder_14_days', label: 'Payment Reminder 14 Days' },
-  { value: 'payment_overdue', label: 'Payment Overdue' },
-  { value: 'quarterly_checkin', label: 'Quarterly Check-in' },
-  { value: 'seasonal_christmas', label: 'Seasonal Christmas' },
-  { value: 'seasonal_newyear', label: 'Seasonal New Year' },
-  { value: 'seasonal_songkran', label: 'Seasonal Songkran' },
-  { value: 'seasonal_ramadan', label: 'Seasonal Ramadan' },
-  { value: 'zone_offline_48h', label: 'Zone Offline 48h' },
-  { value: 'zone_offline_7d', label: 'Zone Offline 7d' },
-  { value: 'welcome', label: 'Welcome' },
-  { value: 'contract_signed', label: 'Contract Signed' },
-  { value: 'quote_send', label: 'Quote Send' },
-  { value: 'contract_send', label: 'Contract Send' },
-  { value: 'invoice_send', label: 'Invoice Send' },
-  { value: 'renewal_manual', label: 'Renewal Manual' },
-];
-
-// Quill editor configuration
-const quillModules = {
-  toolbar: [
-    [{ 'header': [1, 2, 3, false] }],
-    ['bold', 'italic', 'underline', 'strike'],
-    [{ 'list': 'ordered'}, { 'list': 'bullet' }],
-    [{ 'color': [] }, { 'background': [] }],
-    ['link'],
-    ['clean']
-  ],
+const EmailTemplateForm: React.FC<EmailTemplateFormProps> = (props) => {
+  const [saving, setSaving] = useState(false);
+  return (
+    <Dialog open={props.open} onClose={(_, reason) => { if (!saving && reason !== 'backdropClick') props.onClose(); }} maxWidth="md" fullWidth aria-labelledby="template-form-title">
+      <Fields {...props} saving={saving} setSaving={setSaving} />
+    </Dialog>
+  );
 };
 
-// Predefined variables for each template type (matches backend structure)
-const TEMPLATE_VARIABLES: Record<string, TemplateVariable[]> = {
-  // Common variables included in all templates
-  common: [
-    { name: 'company_name', description: 'Company name' },
-    { name: 'contact_name', description: 'Contact person name' },
-    { name: 'current_year', description: 'Current year' },
-    { name: 'unsubscribe_url', description: 'Unsubscribe link' },
-  ],
-  // Renewal templates
-  renewal_30_days: [
-    { name: 'contract_number', description: 'Contract number' },
-    { name: 'end_date', description: 'Contract end date' },
-    { name: 'days_until_expiry', description: 'Days until contract expires' },
-    { name: 'monthly_value', description: 'Monthly contract value' },
-  ],
-  renewal_14_days: [
-    { name: 'contract_number', description: 'Contract number' },
-    { name: 'end_date', description: 'Contract end date' },
-    { name: 'days_until_expiry', description: 'Days until contract expires' },
-    { name: 'monthly_value', description: 'Monthly contract value' },
-  ],
-  renewal_7_days: [
-    { name: 'contract_number', description: 'Contract number' },
-    { name: 'end_date', description: 'Contract end date' },
-    { name: 'days_until_expiry', description: 'Days until contract expires' },
-    { name: 'monthly_value', description: 'Monthly contract value' },
-  ],
-  renewal_urgent: [
-    { name: 'contract_number', description: 'Contract number' },
-    { name: 'end_date', description: 'Contract end date' },
-    { name: 'days_until_expiry', description: 'Days until contract expires' },
-    { name: 'monthly_value', description: 'Monthly contract value' },
-  ],
-  // Invoice templates
-  invoice_new: [
-    { name: 'invoice_number', description: 'Invoice number' },
-    { name: 'due_date', description: 'Payment due date' },
-    { name: 'total_amount', description: 'Total invoice amount' },
-    { name: 'payment_url', description: 'Payment link' },
-  ],
-  payment_reminder_7_days: [
-    { name: 'invoice_number', description: 'Invoice number' },
-    { name: 'due_date', description: 'Payment due date' },
-    { name: 'total_amount', description: 'Total invoice amount' },
-    { name: 'payment_url', description: 'Payment link' },
-    { name: 'days_overdue', description: 'Days payment is overdue' },
-  ],
-  payment_reminder_14_days: [
-    { name: 'invoice_number', description: 'Invoice number' },
-    { name: 'due_date', description: 'Payment due date' },
-    { name: 'total_amount', description: 'Total invoice amount' },
-    { name: 'payment_url', description: 'Payment link' },
-    { name: 'days_overdue', description: 'Days payment is overdue' },
-  ],
-  payment_overdue: [
-    { name: 'invoice_number', description: 'Invoice number' },
-    { name: 'due_date', description: 'Payment due date' },
-    { name: 'total_amount', description: 'Total invoice amount' },
-    { name: 'payment_url', description: 'Payment link' },
-    { name: 'days_overdue', description: 'Days payment is overdue' },
-  ],
-  // Zone offline templates
-  zone_offline_48h: [
-    { name: 'zone_name', description: 'Zone name' },
-    { name: 'offline_duration', description: 'How long zone has been offline' },
-    { name: 'support_email', description: 'Support contact email' },
-  ],
-  zone_offline_7d: [
-    { name: 'zone_name', description: 'Zone name' },
-    { name: 'offline_duration', description: 'How long zone has been offline' },
-    { name: 'support_email', description: 'Support contact email' },
-  ],
-  // Quarterly checkin
-  quarterly_checkin: [
-    { name: 'quarter', description: 'Current quarter (Q1, Q2, Q3, Q4)' },
-  ],
-  // Seasonal templates
-  seasonal_christmas: [],
-  seasonal_newyear: [],
-  seasonal_songkran: [],
-  seasonal_ramadan: [],
-  // General templates
-  welcome: [
-    { name: 'login_url', description: 'Login URL' },
-  ],
-  contract_signed: [
-    { name: 'contract_number', description: 'Contract number' },
-    { name: 'start_date', description: 'Contract start date' },
-  ],
-};
-
-const EmailTemplateForm: React.FC<EmailTemplateFormProps> = ({
-  open,
-  onClose,
-  onSave,
-  template,
+/** Mounted each time the dialog opens, so the text editor starts with the template's text. */
+const Fields: React.FC<EmailTemplateFormProps & { saving: boolean; setSaving: (saving: boolean) => void }> = ({
+  onClose, onSave, template, copyOf, usedTypes = [], saving, setSaving,
 }) => {
-  const [formData, setFormData] = useState<FormData>({
-    name: '',
-    template_type: '',
-    language: 'en',
-    department: '',
-    subject: '',
-    body_html: '',
-    notes: '',
-    is_active: true,
+  const from: Partial<EmailTemplate> = template || copyOf || {};
+  const [form, setForm] = useState<Form>({
+    name: from.name || '', template_type: from.template_type || '', language: from.language || 'en', department: from.department || '',
+    subject: from.subject || '', body_html: from.body_html || '', notes: from.notes || '', is_active: from.is_active ?? true,
   });
-
-  const [loading, setLoading] = useState(false);
+  const [asHtml] = useState(hasOwnLayout(from.body_html || ''));
+  const [variables, setVariables] = useState<TemplateVariable[]>(COMMON_VARIABLES);
   const [error, setError] = useState('');
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [advancedExpanded, setAdvancedExpanded] = useState(false);
-
-  const quillRef = useRef<ReactQuill>(null);
+  const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
+  const editor = useRef<ReactQuill>(null);
+  const source = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    if (template) {
-      setFormData({
-        name: template.name || '',
-        template_type: template.template_type || '',
-        language: template.language || 'en',
-        department: template.department || '',
-        subject: template.subject || '',
-        body_html: template.body_html || '',
-        notes: template.notes || '',
-        is_active: template.is_active !== undefined ? template.is_active : true,
-      });
-    } else {
-      setFormData({
-        name: '',
-        template_type: '',
-        language: 'en',
-        department: '',
-        subject: '',
-        body_html: '',
-        notes: '',
-        is_active: true,
-      });
-    }
-    setError('');
-    setErrors({});
-    setAdvancedExpanded(false);
-  }, [template, open]);
+    if (!form.template_type) { setVariables(COMMON_VARIABLES); return undefined; }
+    let current = true;
+    ApiService.getTemplateVariables(form.template_type)
+      .then((list) => { if (current && list.length > 0) setVariables(list); })
+      .catch((err) => logApiError('Template variables error:', err));
+    return () => { current = false; };
+  }, [form.template_type]);
 
-  const validateForm = (): boolean => {
-    const newErrors: Record<string, string> = {};
-
-    if (!formData.name.trim()) {
-      newErrors.name = 'Template name is required';
-    }
-
-    if (!formData.template_type) {
-      newErrors.template_type = 'Template type is required';
-    }
-
-    if (!formData.subject.trim()) {
-      newErrors.subject = 'Subject is required';
-    }
-
-    // Validate body_html is not empty
-    if (!formData.body_html || !formData.body_html.trim()) {
-      newErrors.body_html = 'Email body is required';
-    } else {
-      // Check for actual content (not just empty Quill tags like <p><br></p>)
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = formData.body_html;
-      const textContent = tempDiv.textContent || '';
-
-      if (!textContent.trim()) {
-        newErrors.body_html = 'Email body cannot be empty';
-      }
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+  const change = <K extends keyof Form>(key: K, value: Form[K]) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setErrors((prev) => (prev[key] ? { ...prev, [key]: undefined } : prev));
   };
 
-  const handleSubmit = async () => {
-    if (!validateForm()) return;
+  const insert = (variable: string) => {
+    if (asHtml) {
+      const box = source.current;
+      const at = box?.selectionStart ?? form.body_html.length;
+      change('body_html', form.body_html.slice(0, at) + variable + form.body_html.slice(box?.selectionEnd ?? at));
+      return;
+    }
+    const quill = editor.current?.getEditor();
+    if (!quill) return;
+    const at = quill.getSelection(true)?.index ?? quill.getLength();
+    quill.insertText(at, variable, 'user');
+    quill.setSelection(at + variable.length, 0);
+  };
 
-    setLoading(true);
+  const save = async () => {
+    const found: typeof errors = {
+      name: form.name.trim() ? undefined : 'Enter a name.',
+      template_type: form.template_type ? undefined : 'Choose a type.',
+      subject: form.subject.trim() ? undefined : 'Enter a subject.',
+      body_html: textOf(form.body_html) ? undefined : 'Write the email.',
+    };
+    setErrors(found);
+    if (Object.values(found).some(Boolean)) return;
+    setSaving(true);
     setError('');
-
     try {
-      const submitData = {
-        ...formData,
-        department: formData.department || undefined,
-        notes: formData.notes || undefined,
-      };
-
-      if (template) {
-        await ApiService.updateEmailTemplate(template.id, submitData);
-      } else {
-        await ApiService.createEmailTemplate(submitData);
-      }
-
+      if (template) await ApiService.updateEmailTemplate(template.id, form);
+      else await ApiService.createEmailTemplate(form);
       onSave();
-    } catch (err: any) {
+    } catch (err) {
       logApiError('Template save error:', err);
-      if (err.response?.data) {
-        if (typeof err.response.data === 'object') {
-          const fieldErrors: Record<string, string> = {};
-          Object.keys(err.response.data).forEach((field) => {
-            if (Array.isArray(err.response.data[field])) {
-              fieldErrors[field] = err.response.data[field][0];
-            } else {
-              fieldErrors[field] = err.response.data[field];
-            }
-          });
-          setErrors(fieldErrors);
-        } else {
-          setError(err.response.data.message || 'Failed to save template');
-        }
-      } else {
-        setError('Failed to save template. Please try again.');
-      }
+      setError(apiErrorMessage(err, 'The template could not be saved. Please try again.'));
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
-
-  const handleClose = () => {
-    if (!loading) {
-      onClose();
-    }
-  };
-
-  const handleFieldChange = (field: keyof FormData, value: any) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-
-    if (errors[field]) {
-      setErrors((prev) => ({
-        ...prev,
-        [field]: '',
-      }));
-    }
-  };
-
-  const handleCopyVariable = (variable: string) => {
-    navigator.clipboard.writeText(variable);
-  };
-
-  const handleInsertVariable = (variable: string) => {
-    if (quillRef.current) {
-      const editor = quillRef.current.getEditor();
-      const selection = editor.getSelection();
-      const index = selection ? selection.index : editor.getLength();
-      editor.insertText(index, variable);
-      // Move cursor after inserted variable
-      editor.setSelection(index + variable.length, 0);
-    }
-  };
-
-  // Get available variables - prioritize backend data if available
-  const availableVariables: TemplateVariable[] = React.useMemo(() => {
-    // If editing existing template with variable_list from backend, use that
-    if (template?.variable_list && template.variable_list.length > 0) {
-      return template.variable_list as TemplateVariable[];
-    }
-
-    // Otherwise, combine common variables with template-specific ones
-    if (formData.template_type) {
-      const common = TEMPLATE_VARIABLES.common || [];
-      const specific = TEMPLATE_VARIABLES[formData.template_type] || [];
-      return [...common, ...specific];
-    }
-
-    return [];
-  }, [template, formData.template_type]);
 
   return (
-    <Dialog open={open} onClose={handleClose} maxWidth="md" fullWidth>
-      <DialogTitle>
-        <Typography variant="h6">
-          {template ? 'Edit Email Template' : 'New Email Template'}
-        </Typography>
-      </DialogTitle>
-
-      <DialogContent dividers>
-        {error && (
-          <Alert severity="error" sx={{ mb: 2 }}>
-            {error}
-          </Alert>
-        )}
-
-        <Grid container spacing={3}>
-          {/* Basic Information */}
-          <Grid item xs={12}>
-            <Typography variant="subtitle1" gutterBottom sx={{ fontWeight: 600 }}>
-              Basic Information
-            </Typography>
-          </Grid>
-
-          <Grid item xs={12}>
+    <>
+      <DialogTitle id="template-form-title">{template ? 'Edit email template' : 'New email template'}</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2.5} sx={{ pt: 1 }}>
+          <TextField label="Name" required fullWidth value={form.name} error={Boolean(errors.name)} helperText={errors.name} inputProps={{ maxLength: 200 }} onChange={(e) => change('name', e.target.value)} />
+          <Box sx={{ display: 'grid', gap: 2.5, gridTemplateColumns: { xs: '1fr', sm: '2fr 1fr 1fr' } }}>
             <TextField
-              fullWidth
-              label="Template Name"
-              value={formData.name}
-              onChange={(e) => handleFieldChange('name', e.target.value)}
-              error={!!errors.name}
-              helperText={errors.name}
-              required
-              size="medium"
-            />
-          </Grid>
+              select label="Type" required fullWidth value={form.template_type} error={Boolean(errors.template_type)}
+              helperText={errors.template_type || 'Each type has one template.'} onChange={(e) => change('template_type', e.target.value)}
+            >
+              {TEMPLATE_TYPES.map((t) => {
+                const taken = usedTypes.includes(t.value) && t.value !== template?.template_type;
+                return <MenuItem key={t.value} value={t.value} disabled={taken}>{t.label}{taken ? ' (has a template)' : ''}</MenuItem>;
+              })}
+            </TextField>
+            <TextField select label="Language" fullWidth value={form.language} onChange={(e) => change('language', e.target.value as Form['language'])}>
+              {TEMPLATE_LANGUAGES.map((l) => <MenuItem key={l.value} value={l.value}>{l.label}</MenuItem>)}
+            </TextField>
+            <TextField select label="Department" fullWidth value={form.department} onChange={(e) => change('department', e.target.value)}>
+              <MenuItem value="">None</MenuItem>
+              {DEPARTMENTS.map((d) => <MenuItem key={d} value={d}>{DEPARTMENT_NAMES[d] || d}</MenuItem>)}
+            </TextField>
+          </Box>
+          <TextField label="Subject" required fullWidth value={form.subject} error={Boolean(errors.subject)} helperText={errors.subject} onChange={(e) => change('subject', e.target.value)} />
 
-          <Grid item xs={12} sm={6}>
-            <FormControl fullWidth error={!!errors.template_type} size="medium">
-              <InputLabel>Template Type *</InputLabel>
-              <Select
-                value={formData.template_type}
-                onChange={(e) => handleFieldChange('template_type', e.target.value)}
-                label="Template Type *"
-                required
-              >
-                {TEMPLATE_TYPES.map((type) => (
-                  <MenuItem key={type.value} value={type.value}>
-                    {type.label}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-            {errors.template_type && (
-              <Typography variant="caption" color="error" sx={{ mt: 0.5, display: 'block' }}>
-                {errors.template_type}
-              </Typography>
-            )}
-          </Grid>
-
-          <Grid item xs={12} sm={6}>
-            <FormControl fullWidth size="medium">
-              <InputLabel>Language *</InputLabel>
-              <Select
-                value={formData.language}
-                onChange={(e) => handleFieldChange('language', e.target.value as 'en' | 'th')}
-                label="Language *"
-                required
-              >
-                <MenuItem value="en">English</MenuItem>
-                <MenuItem value="th">Thai</MenuItem>
-              </Select>
-            </FormControl>
-          </Grid>
-
-          <Grid item xs={12} sm={6}>
-            <FormControl fullWidth>
-              <InputLabel>Department</InputLabel>
-              <Select
-                value={formData.department || ''}
-                onChange={(e) => handleFieldChange('department', e.target.value)}
-                label="Department"
-              >
-                <MenuItem value="">
-                  <em>None</em>
-                </MenuItem>
-                <MenuItem value="Sales">Sales</MenuItem>
-                <MenuItem value="Finance">Finance</MenuItem>
-                <MenuItem value="Tech">Tech Support</MenuItem>
-                <MenuItem value="Music">Music Design</MenuItem>
-                <MenuItem value="Admin">Admin</MenuItem>
-              </Select>
-              <FormHelperText>Optional: for organizational purposes</FormHelperText>
-            </FormControl>
-          </Grid>
-
-          <Grid item xs={12} sm={6}>
-            <Box sx={{ pt: 2 }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={formData.is_active}
-                    onChange={(e) => handleFieldChange('is_active', e.target.checked)}
-                  />
-                }
-                label="Active"
+          {asHtml ? (
+            <>
+              <Alert severity="info">This template has its own layout, so you edit its HTML here. Change only the words between the tags.</Alert>
+              <TextField
+                label="Email (HTML)" required fullWidth multiline minRows={10} maxRows={20} value={form.body_html} error={Boolean(errors.body_html)} helperText={errors.body_html}
+                inputRef={source} inputProps={{ spellCheck: false, style: { fontFamily: 'monospace', fontSize: '0.8125rem' } }} onChange={(e) => change('body_html', e.target.value)}
               />
-            </Box>
-          </Grid>
-
-          {/* Email Content */}
-          <Grid item xs={12}>
-            <Typography variant="subtitle1" gutterBottom sx={{ fontWeight: 600, mt: 2 }}>
-              Email Content
-            </Typography>
-          </Grid>
-
-          <Grid item xs={12}>
-            <TextField
-              fullWidth
-              label="Subject"
-              value={formData.subject}
-              onChange={(e) => handleFieldChange('subject', e.target.value)}
-              error={!!errors.subject}
-              helperText={errors.subject}
-              required
-              placeholder="e.g., Your contract is expiring soon"
-            />
-          </Grid>
-
-          {/* Email Body - Rich Text Editor */}
-          <Grid item xs={12}>
-            <Typography variant="subtitle1" gutterBottom sx={{ fontWeight: 600, mt: 2 }}>
-              Email Body
-            </Typography>
-          </Grid>
-
-          <Grid item xs={12}>
-            <Box sx={{ mb: 2 }}>
-              <Typography variant="caption" color="text.secondary" gutterBottom>
-                Compose your email message using the formatting toolbar. Template variables like {'{{company_name}}'} can be inserted using the buttons below. A plain text version will be automatically generated.
-              </Typography>
-              <Box sx={{
-                mt: 1,
-                '& .ql-container': {
-                  minHeight: '300px',
-                  backgroundColor: 'white',
-                  borderBottomLeftRadius: '4px',
-                  borderBottomRightRadius: '4px',
-                },
-                '& .ql-editor': {
-                  minHeight: '300px',
-                  fontSize: '14px',
-                  fontFamily: 'inherit',
-                },
-                '& .ql-toolbar': {
-                  backgroundColor: '#f5f5f5',
-                  borderTopLeftRadius: '4px',
-                  borderTopRightRadius: '4px',
-                },
-                '& .ql-toolbar .ql-stroke': {
-                  stroke: '#424242',
-                },
-                '& .ql-toolbar .ql-fill': {
-                  fill: '#424242',
-                },
-                '& .ql-toolbar button:hover .ql-stroke': {
-                  stroke: '#FFA500',
-                },
-                '& .ql-toolbar button:hover .ql-fill': {
-                  fill: '#FFA500',
-                },
-                '& .ql-toolbar button.ql-active .ql-stroke': {
-                  stroke: '#FFA500',
-                },
-                '& .ql-toolbar button.ql-active .ql-fill': {
-                  fill: '#FFA500',
-                },
-              }}>
-                <ReactQuill
-                  ref={quillRef}
-                  theme="snow"
-                  value={formData.body_html || ''}
-                  onChange={(value) => handleFieldChange('body_html', value)}
-                  modules={quillModules}
-                  placeholder="Compose your email message..."
-                />
+              <Box>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75, fontWeight: 500 }}>Preview</Typography>
+                <EmailFrame html={form.body_html} height={300} />
               </Box>
-              {errors.body_html && (
-                <Typography variant="caption" color="error" sx={{ mt: 0.5, display: 'block' }}>
-                  {errors.body_html}
-                </Typography>
-              )}
-            </Box>
-          </Grid>
-
-          {/* Variable Guide */}
-          {availableVariables.length > 0 && (
-            <Grid item xs={12}>
-              <Paper sx={{ p: 2, backgroundColor: '#f5f5f5' }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-                  <Code sx={{ mr: 1, fontSize: 20 }} />
-                  <Typography variant="subtitle2" fontWeight={600}>
-                    Available Variables
-                  </Typography>
-                </Box>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-                  Click "Insert" to add a variable at the cursor position in your email body, or click the variable to copy it.
-                </Typography>
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-                  {availableVariables.map((variable) => {
-                    const varString = `{{${variable.name}}}`;
-                    return (
-                      <Box key={variable.name} sx={{ display: 'flex', gap: 0.5 }}>
-                        <Tooltip title={`${variable.description} - Click to copy`}>
-                          <Chip
-                            label={varString}
-                            size="small"
-                            onClick={() => handleCopyVariable(varString)}
-                            icon={<ContentCopy />}
-                            sx={{ cursor: 'pointer' }}
-                          />
-                        </Tooltip>
-                        <Tooltip title={`Insert ${variable.description.toLowerCase()} at cursor`}>
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            onClick={() => handleInsertVariable(varString)}
-                            sx={{
-                              minWidth: 'auto',
-                              px: 1,
-                              fontSize: '0.7rem',
-                              borderColor: '#FFA500',
-                              color: '#FFA500',
-                              '&:hover': {
-                                backgroundColor: 'rgba(255, 165, 0, 0.1)',
-                                borderColor: '#FF8C00',
-                              }
-                            }}
-                          >
-                            Insert
-                          </Button>
-                        </Tooltip>
-                      </Box>
-                    );
-                  })}
-                </Box>
-              </Paper>
-            </Grid>
+            </>
+          ) : (
+            <RichTextEditor label="Email" required forEmail editorRef={editor} minHeight={240} value={form.body_html} error={errors.body_html} onChange={(html) => change('body_html', html)} />
           )}
 
-          {/* Additional Options */}
-          <Grid item xs={12}>
-            <Accordion
-              expanded={advancedExpanded}
-              onChange={(e, isExpanded) => setAdvancedExpanded(isExpanded)}
-            >
-              <AccordionSummary expandIcon={<ExpandMore />}>
-                <Typography variant="subtitle1" fontWeight={600}>
-                  Additional Options
-                </Typography>
-              </AccordionSummary>
-              <AccordionDetails>
-                <Grid container spacing={2}>
-                  <Grid item xs={12}>
-                    <TextField
-                      fullWidth
-                      label="Notes"
-                      multiline
-                      rows={3}
-                      value={formData.notes}
-                      onChange={(e) => handleFieldChange('notes', e.target.value)}
-                      placeholder="Internal notes about this template..."
-                    />
-                  </Grid>
-                </Grid>
-              </AccordionDetails>
-            </Accordion>
-          </Grid>
-        </Grid>
+          <Box>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Click to insert. The email then shows the client's own name, date or number.</Typography>
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+              {variables.map((v) => <Chip key={v.name} size="small" variant="outlined" label={v.description} title={`{{${v.name}}}`} onClick={() => insert(`{{${v.name}}}`)} />)}
+            </Box>
+          </Box>
+          <TextField label="Notes" fullWidth multiline minRows={2} value={form.notes} helperText="Only the team sees these." onChange={(e) => change('notes', e.target.value)} />
+          <FormControlLabel control={<Switch checked={form.is_active} onChange={(e) => change('is_active', e.target.checked)} />} label="Active" />
+          {error && <Alert severity="error">{error}</Alert>}
+        </Stack>
       </DialogContent>
-
-      <DialogActions sx={{ p: 2, gap: 1 }}>
-        <Button onClick={handleClose} disabled={loading} startIcon={<Cancel />}>
-          Cancel
-        </Button>
-        <Button
-          onClick={handleSubmit}
-          variant="contained"
-          disabled={loading}
-          startIcon={loading ? <CircularProgress size={20} /> : <Save />}
-          sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-        >
-          {loading ? 'Saving...' : template ? 'Update Template' : 'Create Template'}
-        </Button>
+      <DialogActions>
+        <Button onClick={onClose} disabled={saving}>Cancel</Button>
+        <Button variant="contained" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
       </DialogActions>
-    </Dialog>
+    </>
   );
 };
 

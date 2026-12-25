@@ -1,625 +1,262 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  Paper,
-  TextField,
-  FormControl,
-  FormLabel,
-  RadioGroup,
-  FormControlLabel,
-  Radio,
-  GridLegacy as Grid,
-  Select,
-  MenuItem,
-  IconButton,
-  Alert,
-  CircularProgress,
-  Card,
-  CardContent,
-  Divider,
-  List,
-  ListItem,
-  ListItemText,
-  InputLabel,
+  Alert, Box, Button, Divider, FormControl, FormControlLabel, FormLabel, IconButton, List, ListItem, ListItemText, MenuItem, Radio, RadioGroup,
+  Skeleton, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
-import {
-  Add,
-  Delete,
-  Save,
-  Cancel,
-  Group,
-  Refresh,
-} from '@mui/icons-material';
-import { useNavigate, useParams } from 'react-router-dom';
-import { CustomerSegment, SegmentFilterRule, Contact } from '../types';
+import { Add, DeleteOutlined } from '@mui/icons-material';
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
+import { Contact, CustomerSegment, SegmentFilterCriteria, SegmentFilterRule } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { PageHeader, SectionCard } from '../components/ui';
+import { AUTOMATION_STATUSES } from '../utils/emailAutomations';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
-// Field definitions for filter builder
-const COMPANY_FIELDS = [
-  { value: 'name', label: 'Company Name', type: 'string' },
-  { value: 'industry', label: 'Industry', type: 'string' },
-  { value: 'country', label: 'Country', type: 'string' },
-  { value: 'city', label: 'City', type: 'string' },
-  { value: 'is_active', label: 'Is Active', type: 'boolean' },
-];
-
-const CONTACT_FIELDS = [
-  { value: 'name', label: 'Contact Name', type: 'string' },
-  { value: 'email', label: 'Email', type: 'string' },
-  { value: 'title', label: 'Job Title', type: 'string' },
-  { value: 'contact_type', label: 'Contact Type', type: 'string' },
-  { value: 'is_primary', label: 'Is Primary Contact', type: 'boolean' },
-  { value: 'company.name', label: 'Company Name', type: 'string' },
-  { value: 'company.industry', label: 'Company Industry', type: 'string' },
-  { value: 'company.country', label: 'Company Country', type: 'string' },
-];
-
-const OPERATORS = {
-  string: [
-    { value: 'equals', label: 'Equals' },
-    { value: 'not_equals', label: 'Not Equals' },
-    { value: 'contains', label: 'Contains' },
-    { value: 'not_contains', label: 'Does Not Contain' },
-    { value: 'starts_with', label: 'Starts With' },
-    { value: 'ends_with', label: 'Ends With' },
-    { value: 'is_empty', label: 'Is Empty' },
-    { value: 'is_not_empty', label: 'Is Not Empty' },
+interface Field { value: string; label: string; yesNo?: boolean }
+const FIELDS: Record<SegmentFilterCriteria['entity'], Field[]> = {
+  company: [
+    { value: 'name', label: 'Company name' },
+    { value: 'industry', label: 'Industry' },
+    { value: 'country', label: 'Country' },
+    { value: 'city', label: 'City' },
+    { value: 'is_active', label: 'Active', yesNo: true },
   ],
-  boolean: [
-    { value: 'equals', label: 'Is' },
+  contact: [
+    { value: 'name', label: 'Contact name' },
+    { value: 'email', label: 'Email' },
+    { value: 'title', label: 'Job title' },
+    { value: 'contact_type', label: 'Contact type' },
+    { value: 'is_primary', label: 'Main contact', yesNo: true },
+    { value: 'company.name', label: 'Company name' },
+    { value: 'company.industry', label: 'Company industry' },
+    { value: 'company.country', label: 'Company country' },
   ],
 };
+const OPERATORS: { value: SegmentFilterRule['operator']; label: string }[] = [
+  { value: 'equals', label: 'is' },
+  { value: 'not_equals', label: 'is not' },
+  { value: 'contains', label: 'contains' },
+  { value: 'not_contains', label: 'does not contain' },
+  { value: 'starts_with', label: 'starts with' },
+  { value: 'ends_with', label: 'ends with' },
+  { value: 'is_empty', label: 'is empty' },
+  { value: 'is_not_empty', label: 'is not empty' },
+];
+const NEW_RULE: SegmentFilterRule = { field: '', operator: 'equals', value: '' };
+const needsValue = (rule: SegmentFilterRule) => rule.operator !== 'is_empty' && rule.operator !== 'is_not_empty';
+const isYesNo = (entity: SegmentFilterCriteria['entity'], field: string) => Boolean(FIELDS[entity].find((f) => f.value === field)?.yesNo);
+const complete = (rule: SegmentFilterRule) => Boolean(rule.field) && (!needsValue(rule) || String(rule.value).trim() !== '');
+/** The server wants a real yes or no for these fields; it refuses the words "true" and "false". */
+const cleaned = (entity: SegmentFilterCriteria['entity'], rule: SegmentFilterRule): SegmentFilterRule => ({
+  ...rule, value: isYesNo(entity, rule.field) ? String(rule.value) === 'true' : needsValue(rule) && typeof rule.value === 'string' ? rule.value.trim() : needsValue(rule) ? rule.value : '',
+});
 
 const SegmentForm: React.FC = () => {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
-  const isEditMode = Boolean(id);
-
-  // Form state
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [segmentType, setSegmentType] = useState<'dynamic' | 'static'>('dynamic');
-  const [status, setStatus] = useState<'active' | 'paused' | 'archived'>('active');
-  const [tags, setTags] = useState('');
-  const [entity, setEntity] = useState<'company' | 'contact'>('contact');
-  const [matchType, setMatchType] = useState<'all' | 'any'>('all');
-  const [rules, setRules] = useState<SegmentFilterRule[]>([
-    { field: '', operator: 'equals', value: '' }
-  ]);
-
-  // Preview state
-  const [previewCount, setPreviewCount] = useState<number | null>(null);
-  const [previewContacts, setPreviewContacts] = useState<Contact[]>([]);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewError, setPreviewError] = useState('');
-
-  // UI state
-  const [loading, setLoading] = useState(false);
+  const [form, setForm] = useState({ name: '', description: '', status: 'active' as CustomerSegment['status'], tags: '' });
+  const [segment, setSegment] = useState<CustomerSegment | null>(null);
+  const [entity, setEntity] = useState<SegmentFilterCriteria['entity']>('contact');
+  const [matchType, setMatchType] = useState<SegmentFilterCriteria['match_type']>('all');
+  const [rules, setRules] = useState<SegmentFilterRule[]>([NEW_RULE]);
+  const [members, setMembers] = useState<{ count: number; some: Contact[] } | null>(null);
+  const [counting, setCounting] = useState(false);
+  const [membersError, setMembersError] = useState('');
+  const [loading, setLoading] = useState(Boolean(id));
+  const [saving, setSaving] = useState(false);
+  const [checked, setChecked] = useState(false);
   const [error, setError] = useState('');
-  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  const [loadError, setLoadError] = useState('');
+  const fixedList = segment?.segment_type === 'static';
 
-  // Load existing segment
-  useEffect(() => {
-    if (isEditMode && id) {
-      loadSegment();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, isEditMode]);
-
-  const loadSegment = async () => {
+  const load = useCallback(async () => {
+    if (!id) return;
+    setLoading(true);
+    setLoadError('');
     try {
-      setLoading(true);
-      const segment = await ApiService.getSegment(id!);
-      setName(segment.name);
-      setDescription(segment.description);
-      setSegmentType(segment.segment_type);
-      setStatus(segment.status);
-      setTags(segment.tags || '');
-
-      if (segment.filter_criteria) {
-        setEntity(segment.filter_criteria.entity);
-        setMatchType(segment.filter_criteria.match_type);
-        setRules(segment.filter_criteria.rules || [{ field: '', operator: 'equals', value: '' }]);
+      const found = await ApiService.getSegment(id);
+      setSegment(found);
+      setForm({ name: found.name, description: found.description || '', status: found.status, tags: found.tags || '' });
+      if (found.segment_type === 'static') {
+        const list = await ApiService.getSegmentMembers(id, { limit: 100 });
+        setMembers({ count: list.count, some: list.results || [] });
+      } else {
+        const criteria = found.filter_criteria || {};
+        setEntity(criteria.entity || 'contact');
+        setMatchType(criteria.match_type || 'all');
+        setRules(criteria.rules?.length ? criteria.rules : [NEW_RULE]);
       }
     } catch (err: any) {
       logApiError('Failed to load segment:', err);
-      setError(`Failed to load segment: ${err.response?.data?.detail || err.message}`);
+      setLoadError(err.response?.status === 404 ? 'This segment does not exist, or it was deleted.' : 'The segment could not be loaded.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
 
-  // Update preview when filters change
+  // Counts the members shortly after the last change, and only shows the newest answer.
+  const latest = useRef(0);
   useEffect(() => {
-    if (segmentType === 'dynamic') {
-      const debounceTimer = setTimeout(() => {
-        updatePreview();
-      }, 500);
-      return () => clearTimeout(debounceTimer);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entity, matchType, rules, segmentType]);
+    if (loading || fixedList) return undefined;
+    const request = ++latest.current;
+    setMembersError('');
+    if (!rules.every(complete)) { setMembers(null); setCounting(false); return undefined; }
+    setCounting(true);
+    const timer = setTimeout(async () => {
+      try {
+        const answer = await ApiService.validateSegmentFilters({ entity, match_type: matchType, rules: rules.map((rule) => cleaned(entity, rule)) });
+        if (request !== latest.current) return;
+        if (answer.valid) setMembers({ count: answer.estimated_count || 0, some: answer.preview || [] });
+        else { setMembers(null); setMembersError(answer.error || 'These rules do not work.'); }
+      } catch (err) {
+        if (request !== latest.current) return;
+        logApiError('Failed to validate filters:', err);
+        setMembers(null);
+        setMembersError(apiErrorMessage(err, 'The members could not be counted.'));
+      } finally {
+        if (request === latest.current) setCounting(false);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [entity, matchType, rules, loading, fixedList]);
 
-  const updatePreview = async () => {
-    // Only preview if we have at least one valid rule
-    const hasValidRule = rules.some(rule => rule.field && rule.operator);
-    if (!hasValidRule) {
-      setPreviewCount(null);
-      setPreviewContacts([]);
-      return;
-    }
+  const changeRule = (index: number, change: Partial<SegmentFilterRule>) => setRules(rules.map((rule, i) => (i === index ? { ...rule, ...change } : rule)));
+  const chooseField = (index: number, field: string) => {
+    const yesNo = isYesNo(entity, field);
+    const was = isYesNo(entity, rules[index].field);
+    changeRule(index, { field, ...(yesNo ? { operator: 'equals', value: 'true' } : was ? { value: '' } : {}) });
+  };
 
+  const save = async () => {
+    setChecked(true);
+    if (!form.name.trim() || (!fixedList && !rules.every(complete))) return;
+    setSaving(true);
+    setError('');
     try {
-      setPreviewLoading(true);
-      setPreviewError('');
-      const response = await ApiService.validateSegmentFilters({
-        entity,
-        match_type: matchType,
-        rules: rules.filter(rule => rule.field && rule.operator),
-      });
-
-      if (response.valid) {
-        setPreviewCount(response.estimated_count || 0);
-        setPreviewContacts(response.preview || []);
-      } else {
-        setPreviewError(response.error || 'Invalid filters');
-        setPreviewCount(null);
-        setPreviewContacts([]);
-      }
-    } catch (err: any) {
-      logApiError('Failed to validate filters:', err);
-      setPreviewError('Failed to validate filters');
-      setPreviewCount(null);
-      setPreviewContacts([]);
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
-
-  const handleAddRule = () => {
-    setRules([...rules, { field: '', operator: 'equals', value: '' }]);
-  };
-
-  const handleRemoveRule = (index: number) => {
-    const newRules = rules.filter((_, i) => i !== index);
-    setRules(newRules.length > 0 ? newRules : [{ field: '', operator: 'equals', value: '' }]);
-  };
-
-  const handleRuleChange = (index: number, field: keyof SegmentFilterRule, value: any) => {
-    const newRules = [...rules];
-    newRules[index] = { ...newRules[index], [field]: value };
-
-    // Reset operator if field type changes
-    if (field === 'field') {
-      const fieldDef = getFieldDefinition(value);
-      if (fieldDef?.type === 'boolean') {
-        newRules[index].operator = 'equals';
-        newRules[index].value = 'true';
-      }
-    }
-
-    setRules(newRules);
-  };
-
-  const getFieldDefinition = (fieldValue: string) => {
-    const fields = entity === 'company' ? COMPANY_FIELDS : CONTACT_FIELDS;
-    return fields.find(f => f.value === fieldValue);
-  };
-
-  const getOperatorsForField = (fieldValue: string) => {
-    const fieldDef = getFieldDefinition(fieldValue);
-    return OPERATORS[fieldDef?.type as keyof typeof OPERATORS] || OPERATORS.string;
-  };
-
-  const validate = (): boolean => {
-    const errors: Record<string, string> = {};
-
-    if (!name.trim()) {
-      errors.name = 'Segment name is required';
-    }
-
-    if (segmentType === 'dynamic') {
-      const hasValidRule = rules.some(rule => rule.field && rule.operator);
-      if (!hasValidRule) {
-        errors.rules = 'At least one filter rule is required for dynamic segments';
-      }
-    }
-
-    setValidationErrors(errors);
-    return Object.keys(errors).length === 0;
-  };
-
-  const handleSubmit = async () => {
-    if (!validate()) {
-      return;
-    }
-
-    try {
-      setLoading(true);
-      setError('');
-
       const data: Partial<CustomerSegment> = {
-        name,
-        description,
-        segment_type: segmentType,
-        status,
-        tags,
-        filter_criteria: segmentType === 'dynamic' ? {
-          entity,
-          match_type: matchType,
-          rules: rules.filter(rule => rule.field && rule.operator),
-        } : { entity: 'contact', match_type: 'all', rules: [] },
+        ...form, name: form.name.trim(),
+        ...(!fixedList && { segment_type: 'dynamic', filter_criteria: { entity, match_type: matchType, rules: rules.map((rule) => cleaned(entity, rule)) } }),
       };
-
-      if (isEditMode && id) {
-        await ApiService.updateSegment(id, data);
-      } else {
-        await ApiService.createSegment(data);
-      }
-
+      if (id) await ApiService.updateSegment(id, data);
+      else await ApiService.createSegment(data);
       navigate('/segments');
-    } catch (err: any) {
+    } catch (err) {
       logApiError('Failed to save segment:', err);
-      setError(`Failed to save segment: ${err.response?.data?.detail || err.message}`);
-    } finally {
-      setLoading(false);
+      setError(apiErrorMessage(err, 'The segment could not be saved. Please try again.'));
+      setSaving(false);
     }
   };
 
-  const handleCancel = () => {
-    navigate('/segments');
-  };
-
-  const availableFields = entity === 'company' ? COMPANY_FIELDS : CONTACT_FIELDS;
-
-  if (loading && isEditMode) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress sx={{ color: '#FFA500' }} />
-      </Box>
-    );
+  const header = (actions?: React.ReactNode) => (
+    <PageHeader
+      title={id ? 'Edit segment' : 'New segment'} breadcrumbs={[{ label: 'Segments', to: '/segments' }]} actions={actions}
+      subtitle={fixedList ? 'A fixed list of contacts.' : 'Contacts that match your rules. New contacts join by themselves.'}
+    />
+  );
+  if (loadError) {
+    return <Box>{header()}<Alert severity="error" action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{loadError}</Alert></Box>;
   }
+  if (loading) return <Box aria-busy="true"><Skeleton width="40%" height={48} /><Skeleton variant="rounded" height={260} sx={{ mt: 3 }} /></Box>;
 
   return (
     <Box>
-      {/* Header */}
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
-        <Box>
-          <Typography variant="h4" component="h1" gutterBottom>
-            {isEditMode ? 'Edit Segment' : 'Create New Segment'}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {isEditMode ? 'Update segment configuration' : 'Define filters to create a targeted customer segment'}
-          </Typography>
-        </Box>
-        <Box display="flex" gap={1}>
-          <Button
-            variant="outlined"
-            startIcon={<Cancel />}
-            onClick={handleCancel}
-            disabled={loading}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            startIcon={loading ? <CircularProgress size={16} /> : <Save />}
-            onClick={handleSubmit}
-            disabled={loading}
-            sx={{
-              bgcolor: '#FFA500',
-              '&:hover': { bgcolor: '#FF8C00' },
-            }}
-          >
-            {isEditMode ? 'Update Segment' : 'Create Segment'}
-          </Button>
-        </Box>
-      </Box>
-
-      {/* Error Alert */}
-      {error && (
-        <Alert severity="error" onClose={() => setError('')} sx={{ mb: 3 }}>
-          {error}
-        </Alert>
-      )}
-
-      <Grid container spacing={3}>
-        {/* Left Column - Form */}
-        <Grid item xs={12} md={7}>
-          <Paper sx={{ p: 3 }}>
-            {/* Basic Info Section */}
-            <Typography variant="h6" gutterBottom>
-              Basic Information
-            </Typography>
-            <Box sx={{ mb: 3 }}>
+      {header(<>
+        <Button component={RouterLink} to="/segments" disabled={saving}>Cancel</Button>
+        <Button variant="contained" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
+      </>)}
+      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      <Box sx={{ display: 'grid', gap: 3, alignItems: 'start', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 7fr) minmax(0, 4fr)' } }}>
+        <Stack spacing={3}>
+          <SectionCard title="Details">
+            <Stack spacing={2.5}>
               <TextField
-                fullWidth
-                label="Segment Name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                error={Boolean(validationErrors.name)}
-                helperText={validationErrors.name}
-                required
-                sx={{ mb: 2 }}
+                label="Name" required fullWidth value={form.name} error={checked && !form.name.trim()} helperText={checked && !form.name.trim() ? 'Enter a name.' : undefined}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
               />
-              <TextField
-                fullWidth
-                label="Description"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                multiline
-                rows={2}
-                sx={{ mb: 2 }}
-              />
-              <Grid container spacing={2}>
-                <Grid item xs={12} sm={4}>
-                  <FormControl fullWidth>
-                    <InputLabel>Type</InputLabel>
-                    <Select
-                      value={segmentType}
-                      onChange={(e) => setSegmentType(e.target.value as 'dynamic' | 'static')}
-                      label="Type"
-                      disabled={isEditMode}
-                    >
-                      <MenuItem value="dynamic">Dynamic</MenuItem>
-                      <MenuItem value="static">Static</MenuItem>
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={4}>
-                  <FormControl fullWidth>
-                    <InputLabel>Status</InputLabel>
-                    <Select
-                      value={status}
-                      onChange={(e) => setStatus(e.target.value as 'active' | 'paused' | 'archived')}
-                      label="Status"
-                    >
-                      <MenuItem value="active">Active</MenuItem>
-                      <MenuItem value="paused">Paused</MenuItem>
-                      <MenuItem value="archived">Archived</MenuItem>
-                    </Select>
-                  </FormControl>
-                </Grid>
-                <Grid item xs={12} sm={4}>
-                  <TextField
-                    fullWidth
-                    label="Tags (comma-separated)"
-                    value={tags}
-                    onChange={(e) => setTags(e.target.value)}
-                    placeholder="tag1, tag2"
-                  />
-                </Grid>
-              </Grid>
-            </Box>
+              <TextField label="Description" fullWidth multiline minRows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2.5}>
+                <TextField select label="Status" fullWidth value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as CustomerSegment['status'] })}>
+                  {AUTOMATION_STATUSES.map((s) => <MenuItem key={s.value} value={s.value}>{s.label}</MenuItem>)}
+                </TextField>
+                <TextField label="Tags" fullWidth value={form.tags} helperText="Separate them with commas." onChange={(e) => setForm({ ...form, tags: e.target.value })} />
+              </Stack>
+            </Stack>
+          </SectionCard>
 
-            {/* Filter Builder Section - Only for Dynamic */}
-            {segmentType === 'dynamic' && (
-              <>
-                <Divider sx={{ my: 3 }} />
-                <Typography variant="h6" gutterBottom>
-                  Filter Criteria
-                </Typography>
-
-                {validationErrors.rules && (
-                  <Alert severity="error" sx={{ mb: 2 }}>
-                    {validationErrors.rules}
-                  </Alert>
-                )}
-
-                {/* Entity Selector */}
-                <FormControl component="fieldset" sx={{ mb: 2 }}>
-                  <FormLabel component="legend">Target Entity</FormLabel>
-                  <RadioGroup
-                    row
-                    value={entity}
-                    onChange={(e) => {
-                      setEntity(e.target.value as 'company' | 'contact');
-                      setRules([{ field: '', operator: 'equals', value: '' }]);
-                    }}
-                  >
+          {!fixedList && (
+            <SectionCard title="Rules">
+              <Stack spacing={2.5}>
+                <FormControl>
+                  <FormLabel id="look-at">Look at</FormLabel>
+                  <RadioGroup row aria-labelledby="look-at" value={entity} onChange={(e) => { setEntity(e.target.value as typeof entity); setRules([NEW_RULE]); }}>
                     <FormControlLabel value="contact" control={<Radio />} label="Contacts" />
-                    <FormControlLabel value="company" control={<Radio />} label="Companies" />
+                    <FormControlLabel value="company" control={<Radio />} label="Companies, with all their contacts" />
                   </RadioGroup>
                 </FormControl>
-
-                {/* Match Type Selector */}
-                <FormControl component="fieldset" sx={{ mb: 3 }}>
-                  <FormLabel component="legend">Match Conditions</FormLabel>
-                  <RadioGroup
-                    row
-                    value={matchType}
-                    onChange={(e) => setMatchType(e.target.value as 'all' | 'any')}
-                  >
-                    <FormControlLabel value="all" control={<Radio />} label="All (AND)" />
-                    <FormControlLabel value="any" control={<Radio />} label="Any (OR)" />
+                <FormControl>
+                  <FormLabel id="must-match">Must match</FormLabel>
+                  <RadioGroup row aria-labelledby="must-match" value={matchType} onChange={(e) => setMatchType(e.target.value as typeof matchType)}>
+                    <FormControlLabel value="all" control={<Radio />} label="All rules" />
+                    <FormControlLabel value="any" control={<Radio />} label="At least one rule" />
                   </RadioGroup>
                 </FormControl>
-
-                {/* Rules */}
-                <Box>
-                  {rules.map((rule, index) => (
-                    <Card key={index} variant="outlined" sx={{ mb: 2 }}>
-                      <CardContent>
-                        <Grid container spacing={2} alignItems="center">
-                          <Grid item xs={12} sm={4}>
-                            <FormControl fullWidth size="small">
-                              <InputLabel>Field</InputLabel>
-                              <Select
-                                value={rule.field}
-                                onChange={(e) => handleRuleChange(index, 'field', e.target.value)}
-                                label="Field"
-                              >
-                                {availableFields.map((field) => (
-                                  <MenuItem key={field.value} value={field.value}>
-                                    {field.label}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
-                          </Grid>
-                          <Grid item xs={12} sm={3}>
-                            <FormControl fullWidth size="small">
-                              <InputLabel>Operator</InputLabel>
-                              <Select
-                                value={rule.operator}
-                                onChange={(e) => handleRuleChange(index, 'operator', e.target.value)}
-                                label="Operator"
-                                disabled={!rule.field}
-                              >
-                                {getOperatorsForField(rule.field).map((op) => (
-                                  <MenuItem key={op.value} value={op.value}>
-                                    {op.label}
-                                  </MenuItem>
-                                ))}
-                              </Select>
-                            </FormControl>
-                          </Grid>
-                          <Grid item xs={12} sm={4}>
-                            {getFieldDefinition(rule.field)?.type === 'boolean' ? (
-                              <FormControl fullWidth size="small">
-                                <InputLabel>Value</InputLabel>
-                                <Select
-                                  value={rule.value}
-                                  onChange={(e) => handleRuleChange(index, 'value', e.target.value)}
-                                  label="Value"
-                                >
-                                  <MenuItem value="true">Yes</MenuItem>
-                                  <MenuItem value="false">No</MenuItem>
-                                </Select>
-                              </FormControl>
-                            ) : (
-                              <TextField
-                                fullWidth
-                                size="small"
-                                label="Value"
-                                value={rule.value}
-                                onChange={(e) => handleRuleChange(index, 'value', e.target.value)}
-                                disabled={!rule.field || rule.operator === 'is_empty' || rule.operator === 'is_not_empty'}
-                              />
-                            )}
-                          </Grid>
-                          <Grid item xs={12} sm={1}>
-                            <IconButton
-                              size="small"
-                              color="error"
-                              onClick={() => handleRemoveRule(index)}
-                              disabled={rules.length === 1}
-                            >
-                              <Delete />
-                            </IconButton>
-                          </Grid>
-                        </Grid>
-                      </CardContent>
-                    </Card>
-                  ))}
-                </Box>
-
-                <Button
-                  startIcon={<Add />}
-                  onClick={handleAddRule}
-                  variant="outlined"
-                  size="small"
-                >
-                  Add Rule
-                </Button>
-              </>
-            )}
-          </Paper>
-        </Grid>
-
-        {/* Right Column - Preview */}
-        <Grid item xs={12} md={5}>
-          <Paper sx={{ p: 3, position: 'sticky', top: 20 }}>
-            <Box display="flex" justifyContent="space-between" alignItems="center" mb={2}>
-              <Typography variant="h6">
-                Live Preview
-              </Typography>
-              {segmentType === 'dynamic' && (
-                <IconButton size="small" onClick={updatePreview}>
-                  <Refresh />
-                </IconButton>
-              )}
-            </Box>
-
-            {segmentType === 'static' ? (
-              <Alert severity="info">
-                Static segments require manual member addition after creation.
-              </Alert>
-            ) : (
-              <>
-                {previewLoading ? (
-                  <Box display="flex" justifyContent="center" py={4}>
-                    <CircularProgress size={32} sx={{ color: '#FFA500' }} />
-                  </Box>
-                ) : previewError ? (
-                  <Alert severity="error">{previewError}</Alert>
-                ) : previewCount !== null ? (
-                  <>
-                    <Box
-                      sx={{
-                        p: 2,
-                        bgcolor: '#FFF8E1',
-                        borderRadius: 1,
-                        mb: 2,
-                        textAlign: 'center',
-                      }}
-                    >
-                      <Typography variant="h3" sx={{ color: '#FFA500', fontWeight: 'bold' }}>
-                        {previewCount.toLocaleString()}
-                      </Typography>
-                      <Typography variant="body2" color="text.secondary">
-                        Estimated Members
-                      </Typography>
+                {rules.map((rule, index) => (
+                  <Box key={index} role="group" aria-label={`Rule ${index + 1}`} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                    <Box sx={{ flex: 1, minWidth: 0, display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: '4fr 3fr 4fr' } }}>
+                      <TextField
+                        select label="Field" fullWidth value={rule.field} error={checked && !rule.field} helperText={checked && !rule.field ? 'Choose a field.' : undefined}
+                        onChange={(e) => chooseField(index, e.target.value)}
+                      >
+                        {FIELDS[entity].map((f) => <MenuItem key={f.value} value={f.value}>{f.label}</MenuItem>)}
+                      </TextField>
+                      <TextField select label="Rule" fullWidth value={rule.operator} onChange={(e) => changeRule(index, { operator: e.target.value as SegmentFilterRule['operator'] })}>
+                        {OPERATORS.filter((o) => !isYesNo(entity, rule.field) || o.value === 'equals').map((o) => <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>)}
+                      </TextField>
+                      {isYesNo(entity, rule.field) ? (
+                        <TextField select label="Value" fullWidth value={String(rule.value)} onChange={(e) => changeRule(index, { value: e.target.value })}>
+                          <MenuItem value="true">Yes</MenuItem>
+                          <MenuItem value="false">No</MenuItem>
+                        </TextField>
+                      ) : needsValue(rule) && (
+                        <TextField
+                          label="Value" fullWidth value={rule.value} error={checked && Boolean(rule.field) && !complete(rule)}
+                          helperText={checked && rule.field && !complete(rule) ? 'Enter a value.' : undefined} onChange={(e) => changeRule(index, { value: e.target.value })}
+                        />
+                      )}
                     </Box>
-
-                    {previewContacts.length > 0 && (
-                      <>
-                        <Typography variant="subtitle2" gutterBottom sx={{ mt: 2 }}>
-                          Sample Members (up to 5):
-                        </Typography>
-                        <List dense>
-                          {previewContacts.slice(0, 5).map((contact) => (
-                            <ListItem key={contact.id} divider>
-                              <ListItemText
-                                primary={contact.name}
-                                secondary={
-                                  <>
-                                    {contact.email}
-                                    {contact.company_name && (
-                                      <Typography
-                                        component="span"
-                                        variant="body2"
-                                        color="text.secondary"
-                                        display="block"
-                                      >
-                                        {contact.company_name}
-                                      </Typography>
-                                    )}
-                                  </>
-                                }
-                              />
-                            </ListItem>
-                          ))}
-                        </List>
-                      </>
-                    )}
-                  </>
-                ) : (
-                  <Box display="flex" flexDirection="column" alignItems="center" py={4}>
-                    <Group sx={{ fontSize: 60, color: 'text.secondary', mb: 2 }} />
-                    <Typography variant="body2" color="text.secondary" textAlign="center">
-                      Add filter rules to see estimated member count
-                    </Typography>
+                    <Tooltip title="Remove rule">
+                      <span><IconButton size="small" aria-label={`Remove rule ${index + 1}`} disabled={rules.length === 1} onClick={() => setRules(rules.filter((_, i) => i !== index))}><DeleteOutlined fontSize="small" /></IconButton></span>
+                    </Tooltip>
                   </Box>
-                )}
-              </>
-            )}
-          </Paper>
-        </Grid>
-      </Grid>
+                ))}
+                <Box><Button startIcon={<Add />} onClick={() => setRules([...rules, NEW_RULE])}>Add Rule</Button></Box>
+              </Stack>
+            </SectionCard>
+          )}
+        </Stack>
+
+        <SectionCard title={fixedList ? 'Members' : 'Members now'}>
+          {membersError ? <Alert severity="error">{membersError}</Alert> : counting && !members ? <Skeleton width="50%" /> : !members ? (
+            <Typography variant="body2" color="text.secondary">Fill in the rules to see who matches.</Typography>
+          ) : (
+            <Box sx={{ opacity: counting ? 0.6 : 1 }}>
+              <Typography role="status" sx={{ fontSize: '1.5rem', fontWeight: 600 }}>{members.count.toLocaleString('en-US')} contact{members.count === 1 ? '' : 's'}</Typography>
+              {members.count > members.some.length && members.some.length > 0 && <Typography variant="body2" color="text.secondary">The first {members.some.length}:</Typography>}
+              {members.some.length > 0 && <Divider sx={{ my: 1 }} />}
+              <List dense disablePadding sx={{ maxHeight: 420, overflowY: 'auto' }}>
+                {members.some.map((contact) => (
+                  <ListItem key={contact.id} disableGutters>
+                    <ListItemText
+                      primary={contact.name} secondary={[contact.company_name, contact.email || 'No email address'].filter(Boolean).join(', ')}
+                      primaryTypographyProps={{ sx: { fontWeight: 500, overflowWrap: 'anywhere' } }} secondaryTypographyProps={{ sx: { overflowWrap: 'anywhere' } }}
+                    />
+                  </ListItem>
+                ))}
+              </List>
+            </Box>
+          )}
+        </SectionCard>
+      </Box>
     </Box>
   );
 };

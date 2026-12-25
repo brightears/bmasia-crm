@@ -1,544 +1,264 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  Paper,
-  Card,
-  CardContent,
-  Chip,
-  CircularProgress,
-  Alert,
-  GridLegacy as Grid,
-  Divider,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  IconButton,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  DialogContentText,
-  Snackbar,
-  LinearProgress,
-  Select,
-  MenuItem,
-  FormControl,
-  InputLabel,
-  Collapse,
-  Tooltip,
-  Skeleton,
+  Alert, Box, Button, Chip, Collapse, IconButton, Menu, MenuItem, Skeleton, Snackbar, Stack, Table, TableBody, TableCell, TableContainer,
+  TableHead, TablePagination, TableRow, Tooltip, Typography,
 } from '@mui/material';
 import {
-  ArrowBack,
-  Edit,
-  Timeline,
-  People,
-  Add,
-  Delete,
-  Pause,
-  PlayArrow,
-  PersonRemove,
-  ExpandMore,
-  ExpandLess,
-  Error,
+  Add, Close, DeleteOutlined, EditOutlined, ExpandLess, ExpandMore, MailOutlined, MoreVert, Pause, PeopleOutlined, PersonRemoveOutlined, PlayArrow,
 } from '@mui/icons-material';
-import { useParams, useNavigate } from 'react-router-dom';
-import { EmailSequence, SequenceStep, SequenceEnrollment, SequenceStepExecution } from '../types';
+import { useNavigate, useParams } from 'react-router-dom';
+import { EmailSequence, SequenceEnrollment, SequenceStep, SequenceStepExecution } from '../types';
 import ApiService from '../services/api';
+import EnrollContactDialog from '../components/EnrollContactDialog';
 import SequenceForm from '../components/SequenceForm';
 import SequenceStepForm from '../components/SequenceStepForm';
-import EnrollContactDialog from '../components/EnrollContactDialog';
-import { logApiError } from '../utils/logApiError';
+import { ConfirmDialog, DetailField, EmptyState, FilterSelect, PageHeader, SectionCard } from '../components/ui';
+import { ROWS_PER_PAGE_OPTIONS } from '../hooks/useListState';
+import { formatDate, formatDateTime, humanize, visuallyHidden } from '../theme';
+import { automationTone, automationTypeLabel, ENROLLMENT_STATUSES } from '../utils/emailAutomations';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
+const ENROLLMENT_FILTERS = [{ value: '', label: 'All' }, ...ENROLLMENT_STATUSES];
+const byPosition = (a: SequenceStep, b: SequenceStep) => a.step_number - b.step_number;
+
+type Ask =
+  | { kind: 'archive' | 'activate' | 'delete' }
+  | { kind: 'deleteStep'; step: SequenceStep }
+  | { kind: 'resume' | 'remove'; enrollment: SequenceEnrollment };
+
+/** The emails one contact got or will get. */
+const EmailHistory: React.FC<{ enrollmentId: string }> = ({ enrollmentId }) => {
+  const [rows, setRows] = useState<SequenceStepExecution[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    ApiService.getSequenceStepExecutions({ enrollment: enrollmentId, ordering: 'scheduled_for', page_size: 1000 })
+      .then((response) => { if (current) setRows(response.results || []); })
+      .catch((err) => {
+        logApiError('Failed to fetch executions:', err);
+        if (current) setError('The emails could not be loaded.');
+      });
+    return () => { current = false; };
+  }, [enrollmentId]);
+  if (error) return <Alert severity="error">{error}</Alert>;
+  if (!rows) return <Skeleton width="60%" />;
+  if (rows.length === 0) return <Typography variant="body2" color="text.secondary">No emails planned yet.</Typography>;
+  return (
+    <Stack spacing={1}>
+      {rows.map((row) => (
+        <Box key={row.id} sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 1.5, rowGap: 0.5, alignItems: 'center' }}>
+          <Typography variant="body2" sx={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{row.step_name}</Typography>
+          <Chip size="small" label={humanize(row.status)} color={automationTone(row.status)} />
+          <Typography variant="body2" color="text.secondary">
+            {row.sent_at ? `Sent ${formatDateTime(row.sent_at)}` : `Planned for ${formatDateTime(row.scheduled_for)}`}
+            {row.attempt_count > 1 && `, ${row.attempt_count} attempts`}
+          </Typography>
+          {row.error_message && <Typography variant="body2" color="error" sx={{ width: '100%', overflowWrap: 'anywhere' }}>{row.error_message}</Typography>}
+        </Box>
+      ))}
+    </Stack>
+  );
+};
 
 const SequenceDetail: React.FC = () => {
-  const { id } = useParams<{ id: string }>();
+  const { id = '' } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [sequence, setSequence] = useState<EmailSequence | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [formOpen, setFormOpen] = useState(false);
-
-  // Steps state
   const [steps, setSteps] = useState<SequenceStep[]>([]);
-  const [stepFormOpen, setStepFormOpen] = useState(false);
-  const [editingStep, setEditingStep] = useState<SequenceStep | undefined>(undefined);
-  const [deleteStepDialogOpen, setDeleteStepDialogOpen] = useState(false);
-  const [stepToDelete, setStepToDelete] = useState<string | null>(null);
-  const [loadingSteps, setLoadingSteps] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [failure, setFailure] = useState('');
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [stepForm, setStepForm] = useState<{ open: boolean; step?: SequenceStep }>({ open: false });
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const [asking, setAsking] = useState<Ask | null>(null);
+  const [askOpen, setAskOpen] = useState(false);
+  const ask = (next: Ask) => { setMenuAnchor(null); setAsking(next); setAskOpen(true); };
 
-  // Enrollments state
-  const [enrollments, setEnrollments] = useState<SequenceEnrollment[]>([]);
-  const [enrollDialogOpen, setEnrollDialogOpen] = useState(false);
-  const [loadingEnrollments, setLoadingEnrollments] = useState(false);
-  const [enrollmentStatusFilter, setEnrollmentStatusFilter] = useState<string>('all');
-  const [deleteEnrollmentDialogOpen, setDeleteEnrollmentDialogOpen] = useState(false);
-  const [enrollmentToDelete, setEnrollmentToDelete] = useState<string | null>(null);
+  const [enrollments, setEnrollments] = useState<SequenceEnrollment[] | null>(null);
+  const [enrollmentCount, setEnrollmentCount] = useState(0);
+  const [enrollmentStatus, setEnrollmentStatus] = useState('');
+  const [page, setPage] = useState(0);
+  const [size, setSize] = useState(25);
+  const [expanded, setExpanded] = useState('');
 
-  // Execution tracking state
-  const [expandedEnrollment, setExpandedEnrollment] = useState<string | null>(null);
-  const [executionsByEnrollment, setExecutionsByEnrollment] = useState<Record<string, SequenceStepExecution[]>>({});
-  const [loadingExecutions, setLoadingExecutions] = useState<Record<string, boolean>>({});
-
-  // Snackbar state
-  const [snackbar, setSnackbar] = useState<{
-    open: boolean;
-    message: string;
-    severity: 'success' | 'error' | 'info' | 'warning';
-  }>({
-    open: false,
-    message: '',
-    severity: 'success',
-  });
-
-  const loadSequence = async () => {
-    if (!id) return;
-
+  const load = useCallback(async () => {
     try {
-      setLoading(true);
-      setError('');
-      const data = await ApiService.getEmailSequence(id);
+      const [data, emails] = await Promise.all([
+        ApiService.getEmailSequence(id), ApiService.getSequenceSteps({ sequence: id, ordering: 'step_number', page_size: 1000 }),
+      ]);
       setSequence(data);
+      setSteps([...(emails.results || [])].sort(byPosition));
+      setError('');
     } catch (err: any) {
-      logApiError('Load sequence error:', err);
-      setError(`Failed to load sequence: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-    } finally {
-      setLoading(false);
+      logApiError('Load automation error:', err);
+      setError(err.response?.status === 404 ? 'This automation does not exist, or it was deleted.' : 'The automation could not be loaded.');
     }
-  };
-
-  const fetchSteps = async () => {
-    if (!id) return;
-
-    try {
-      setLoadingSteps(true);
-      const response = await ApiService.getSequenceSteps({ sequence: id, ordering: 'step_number' });
-      setSteps(response.results || []);
-    } catch (error) {
-      logApiError('Failed to fetch steps:', error);
-      setSnackbar({ open: true, message: 'Failed to load steps', severity: 'error' });
-    } finally {
-      setLoadingSteps(false);
-    }
-  };
-
-  const fetchEnrollments = async () => {
-    if (!id) return;
-
-    try {
-      setLoadingEnrollments(true);
-      const params: any = { sequence: id, ordering: '-enrolled_at' };
-
-      if (enrollmentStatusFilter && enrollmentStatusFilter !== 'all') {
-        params.status = enrollmentStatusFilter;
-      }
-
-      const response = await ApiService.getSequenceEnrollments(params);
-      setEnrollments(response.results || []);
-    } catch (error) {
-      logApiError('Failed to fetch enrollments:', error);
-      setSnackbar({ open: true, message: 'Failed to load enrollments', severity: 'error' });
-    } finally {
-      setLoadingEnrollments(false);
-    }
-  };
-
-  const fetchExecutionsForEnrollment = async (enrollmentId: string) => {
-    if (executionsByEnrollment[enrollmentId]) {
-      // Already fetched, just expand/collapse
-      setExpandedEnrollment(expandedEnrollment === enrollmentId ? null : enrollmentId);
-      return;
-    }
-
-    try {
-      setLoadingExecutions({ ...loadingExecutions, [enrollmentId]: true });
-      const response = await ApiService.getSequenceStepExecutions({
-        enrollment: enrollmentId,
-        ordering: 'step__step_number'
-      });
-      setExecutionsByEnrollment({
-        ...executionsByEnrollment,
-        [enrollmentId]: response.results
-      });
-      setExpandedEnrollment(enrollmentId);
-    } catch (error) {
-      logApiError('Failed to fetch executions:', error);
-      setSnackbar({
-        open: true,
-        message: 'Failed to load execution history',
-        severity: 'error'
-      });
-    } finally {
-      setLoadingExecutions({ ...loadingExecutions, [enrollmentId]: false });
-    }
-  };
-
-  useEffect(() => {
-    if (id) {
-      loadSequence();
-      fetchSteps();
-      fetchEnrollments();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+  useEffect(() => { load(); }, [load]);
 
-  // Refetch enrollments on filter change
-  useEffect(() => {
-    if (id) {
-      fetchEnrollments();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enrollmentStatusFilter]);
-
-  const handleBack = () => {
-    navigate('/email-automations');
-  };
-
-  const handleEdit = () => {
-    setFormOpen(true);
-  };
-
-  const handleFormClose = () => {
-    setFormOpen(false);
-  };
-
-  const handleFormSave = () => {
-    setFormOpen(false);
-    loadSequence();
-  };
-
-  const handleAddStep = () => {
-    setEditingStep(undefined);
-    setStepFormOpen(true);
-  };
-
-  const handleEditStep = (step: SequenceStep) => {
-    setEditingStep(step);
-    setStepFormOpen(true);
-  };
-
-  const handleDeleteStep = (stepId: string) => {
-    setStepToDelete(stepId);
-    setDeleteStepDialogOpen(true);
-  };
-
-  const confirmDeleteStep = async () => {
-    if (!stepToDelete) return;
-
+  const latest = useRef(0);
+  const loadEnrollments = useCallback(async () => {
+    const request = ++latest.current;
     try {
-      await ApiService.deleteSequenceStep(stepToDelete);
-      setSnackbar({ open: true, message: 'Step deleted successfully', severity: 'success' });
-      fetchSteps();
-      loadSequence(); // Refresh sequence to update total_steps count
-    } catch (error) {
-      logApiError('Failed to delete step:', error);
-      setSnackbar({ open: true, message: 'Failed to delete step', severity: 'error' });
-    } finally {
-      setDeleteStepDialogOpen(false);
-      setStepToDelete(null);
+      const response = await ApiService.getSequenceEnrollments({
+        sequence: id, ordering: '-enrolled_at', page: page + 1, page_size: size, ...(enrollmentStatus && { status: enrollmentStatus }),
+      });
+      if (request !== latest.current) return;
+      setEnrollments(response.results || []);
+      setEnrollmentCount(response.count || 0);
+    } catch (err: any) {
+      if (request !== latest.current) return;
+      if (err.response?.status === 404 && page > 0) { setPage(0); return; }
+      logApiError('Failed to fetch enrollments:', err);
+      setEnrollments([]);
+      setFailure('The contacts could not be loaded.');
     }
+  }, [id, page, size, enrollmentStatus]);
+  useEffect(() => { loadEnrollments(); }, [loadEnrollments]);
+
+  const refresh = () => Promise.all([load(), loadEnrollments()]);
+
+  const setStatus = (status: EmailSequence['status'], done: string) => async () => {
+    await ApiService.updateEmailSequence(id, { status });
+    setMessage(done);
+    load();
   };
 
-  const handleStepFormSuccess = () => {
-    setStepFormOpen(false);
-    setEditingStep(undefined);
-    fetchSteps();
-    loadSequence(); // Refresh sequence to update total_steps count
-    setSnackbar({ open: true, message: 'Step saved successfully', severity: 'success' });
-  };
-
-  const handleEnrollContact = () => {
-    setEnrollDialogOpen(true);
-  };
-
-  const handleEnrollSuccess = () => {
-    setEnrollDialogOpen(false);
-    fetchEnrollments();
-    loadSequence(); // Refresh to update active_enrollments count
-  };
-
-  const handlePauseEnrollment = async (enrollmentId: string) => {
+  const act = async (action: () => Promise<unknown>, done: string, failed: string) => {
+    setMenuAnchor(null);
     try {
-      await ApiService.pauseSequenceEnrollment(enrollmentId);
-      setSnackbar({ open: true, message: 'Enrollment paused', severity: 'success' });
-      fetchEnrollments();
-      loadSequence();
-    } catch (error) {
-      logApiError('Failed to pause enrollment:', error);
-      setSnackbar({ open: true, message: 'Failed to pause enrollment', severity: 'error' });
+      await action();
+      setMessage(done);
+      refresh();
+    } catch (err) {
+      logApiError(failed, err);
+      setFailure(apiErrorMessage(err, failed));
     }
   };
 
-  const handleResumeEnrollment = async (enrollmentId: string) => {
+  const duplicate = async () => {
+    setMenuAnchor(null);
     try {
-      const { resume_note: note } = await ApiService.resumeSequenceEnrollment(enrollmentId);
-      setSnackbar({ open: true, message: note ? `Enrollment resumed. ${note}` : 'Enrollment resumed', severity: note ? 'warning' : 'success' });
-      fetchEnrollments();
-      loadSequence();
-    } catch (error) {
-      logApiError('Failed to resume enrollment:', error);
-      setSnackbar({ open: true, message: 'Failed to resume enrollment', severity: 'error' });
+      const copy = await ApiService.duplicateEmailSequence(id);
+      setMessage('Copy made. It is paused and has no contacts.');
+      navigate(`/email-automations/${copy.id}`);
+    } catch (err) {
+      logApiError('Duplicate automation error:', err);
+      setFailure(apiErrorMessage(err, 'The copy could not be finished. Check the list before trying again.'));
     }
   };
 
-  const handleUnenroll = (enrollmentId: string) => {
-    setEnrollmentToDelete(enrollmentId);
-    setDeleteEnrollmentDialogOpen(true);
-  };
-
-  const confirmUnenroll = async () => {
-    if (!enrollmentToDelete) return;
-
-    try {
-      await ApiService.deleteSequenceEnrollment(enrollmentToDelete);
-      setSnackbar({ open: true, message: 'Contact unenrolled', severity: 'success' });
-      fetchEnrollments();
-      loadSequence();
-    } catch (error) {
-      logApiError('Failed to unenroll:', error);
-      setSnackbar({ open: true, message: 'Failed to unenroll contact', severity: 'error' });
-    } finally {
-      setDeleteEnrollmentDialogOpen(false);
-      setEnrollmentToDelete(null);
-    }
-  };
-
-  const handleCloseSnackbar = () => {
-    setSnackbar({ ...snackbar, open: false });
-  };
-
-  const getStatusColor = (status: string): 'success' | 'warning' | 'default' => {
-    switch (status) {
-      case 'active':
-        return 'success';
-      case 'paused':
-        return 'warning';
-      case 'archived':
-        return 'default';
-      default:
-        return 'default';
-    }
-  };
-
-  const formatDate = (dateString: string): string => {
-    const date = new Date(dateString);
-    return date.toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
-
-  if (loading) {
-    return (
-      <Box>
-        <Button startIcon={<ArrowBack />} onClick={handleBack} sx={{ mb: 2 }}>
-          Back to Sequences
-        </Button>
-        <Card sx={{ mb: 3 }}>
-          <CardContent>
-            <Skeleton variant="text" width="60%" height={40} />
-            <Skeleton variant="text" width="80%" />
-            <Skeleton variant="rectangular" height={100} sx={{ mt: 2 }} />
-          </CardContent>
-        </Card>
-        <Box display="flex" justifyContent="center" alignItems="center" minHeight="200px">
-          <CircularProgress />
-        </Box>
-      </Box>
-    );
-  }
-
+  const crumbs = [{ label: 'Email automations', to: '/email-automations' }];
   if (error) {
     return (
       <Box>
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
-        </Alert>
-        <Button startIcon={<ArrowBack />} onClick={handleBack}>
-          Back to Sequences
-        </Button>
+        <PageHeader title="Email automation" breadcrumbs={crumbs} />
+        <Alert severity="error" action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>
       </Box>
     );
   }
+  if (!sequence) return <Box aria-busy="true"><Skeleton width="40%" height={48} /><Skeleton variant="rounded" height={160} sx={{ mt: 3 }} /></Box>;
 
-  if (!sequence) {
-    return (
-      <Box>
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          Sequence not found
-        </Alert>
-        <Button startIcon={<ArrowBack />} onClick={handleBack}>
-          Back to Sequences
-        </Button>
-      </Box>
-    );
-  }
+  const contactName = (e: SequenceEnrollment) => e.contact_name || e.contact_email;
+  const dialog = (() => {
+    switch (asking?.kind) {
+      case 'activate': return {
+        title: 'Make this automation active?', label: 'Make Active', run: setStatus('active', 'Automation is active'),
+        text: sequence.active_enrollments > 0
+          ? `Its emails can then go to the ${sequence.active_enrollments} active contact${sequence.active_enrollments === 1 ? '' : 's'}.`
+          : 'Its emails can then go to the contacts you add.',
+      };
+      case 'archive': return {
+        title: 'Archive this automation?', label: 'Archive', run: setStatus('archived', 'Automation archived'),
+        text: `It is no longer used, and its history stays.${sequence.active_enrollments > 0 ? ` ${sequence.active_enrollments} contact${sequence.active_enrollments === 1 ? ' is' : 's are'} still active in it.` : ''}`,
+      };
+      case 'delete': return {
+        title: `Delete ${sequence.name}?`, label: 'Delete', destructive: true, text: 'The automation and its emails are deleted. This cannot be undone.',
+        run: async () => { await ApiService.deleteEmailSequence(id); navigate('/email-automations'); },
+      };
+      case 'deleteStep': return {
+        title: `Delete ${asking.step.name}?`, label: 'Delete', destructive: true, text: 'This email is taken out of the automation. This cannot be undone.',
+        run: async () => { await ApiService.deleteSequenceStep(asking.step.id); setMessage('Email deleted'); refresh(); },
+      };
+      case 'resume': return {
+        title: `Resume emails to ${contactName(asking.enrollment)}?`, label: 'Resume', text: 'Emails that are due can go out soon after.',
+        run: async () => {
+          // The note says what a person has to do before the next email goes out.
+          const { resume_note: note } = await ApiService.resumeSequenceEnrollment(asking.enrollment.id);
+          setMessage(note ? `Contact resumed. ${note}` : 'Contact resumed');
+          refresh();
+        },
+      };
+      case 'remove': return {
+        title: `Remove ${contactName(asking.enrollment)}?`, label: 'Remove', destructive: true,
+        text: 'The contact gets no more emails from this automation, and its history here is deleted.',
+        run: async () => { await ApiService.deleteSequenceEnrollment(asking.enrollment.id); setMessage('Contact removed'); refresh(); },
+      };
+      default: return null;
+    }
+  })();
 
   return (
     <Box>
-      {/* Header */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 3 }}>
-        <Box>
-          <Button
-            startIcon={<ArrowBack />}
-            onClick={handleBack}
-            sx={{ mb: 2 }}
-          >
-            Back to Sequences
-          </Button>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-            <Typography variant="h4" component="h1">
-              {sequence.name}
-            </Typography>
-            <Chip
-              label={sequence.status.charAt(0).toUpperCase() + sequence.status.slice(1)}
-              size="medium"
-              color={getStatusColor(sequence.status)}
-            />
+      <PageHeader
+        title={sequence.name} subtitle={sequence.description || undefined} breadcrumbs={crumbs}
+        meta={<Chip size="small" label={humanize(sequence.status)} color={automationTone(sequence.status)} />}
+        actions={<>
+          <Button variant="outlined" startIcon={<EditOutlined />} onClick={() => setFormOpen(true)}>Edit</Button>
+          <Button variant="contained" startIcon={<Add />} onClick={() => setEnrollOpen(true)}>Add Contact</Button>
+          <IconButton aria-label="More actions" onClick={(e) => setMenuAnchor(e.currentTarget)}><MoreVert /></IconButton>
+        </>}
+      />
+      <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
+        {sequence.status !== 'active' && <MenuItem onClick={() => ask({ kind: 'activate' })}>Make active</MenuItem>}
+        {sequence.status === 'active' && (
+          <MenuItem onClick={() => act(() => ApiService.updateEmailSequence(id, { status: 'paused' }), 'Automation paused', 'The automation could not be paused.')}>Pause</MenuItem>
+        )}
+        <MenuItem onClick={duplicate}>Duplicate</MenuItem>
+        {sequence.status !== 'archived' && <MenuItem onClick={() => ask({ kind: 'archive' })}>Archive</MenuItem>}
+        <MenuItem onClick={() => ask({ kind: 'delete' })} sx={{ color: 'error.main' }}>Delete</MenuItem>
+      </Menu>
+
+      <Stack spacing={3}>
+        <SectionCard title="Details">
+          <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' } }}>
+            <DetailField label="Type">{automationTypeLabel(sequence.sequence_type)}</DetailField>
+            <DetailField label="Active contacts">{sequence.active_enrollments}</DetailField>
+            <DetailField label="Created by">{sequence.created_by_name}</DetailField>
+            <DetailField label="Created">{formatDate(sequence.created_at)}</DetailField>
           </Box>
-        </Box>
-        <Button
-          variant="contained"
-          startIcon={<Edit />}
-          onClick={handleEdit}
-          sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-        >
-          Edit Sequence
-        </Button>
-      </Box>
+        </SectionCard>
 
-      {/* Info Card */}
-      <Card sx={{ mb: 3 }}>
-        <CardContent>
-          <Typography variant="h6" gutterBottom>
-            Sequence Information
-          </Typography>
-          <Divider sx={{ mb: 2 }} />
-          <Grid container spacing={3}>
-            <Grid item xs={12}>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Description
-              </Typography>
-              <Typography variant="body1">
-                {sequence.description || 'No description provided'}
-              </Typography>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Total Steps
-              </Typography>
-              <Typography variant="h6">
-                {sequence.total_steps}
-              </Typography>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Active Enrollments
-              </Typography>
-              <Typography variant="h6">
-                {sequence.active_enrollments}
-              </Typography>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Created By
-              </Typography>
-              <Typography variant="body1">
-                {sequence.created_by_name}
-              </Typography>
-            </Grid>
-            <Grid item xs={12} sm={6} md={3}>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Created
-              </Typography>
-              <Typography variant="body2">
-                {formatDate(sequence.created_at)}
-              </Typography>
-            </Grid>
-          </Grid>
-        </CardContent>
-      </Card>
-
-      {/* Sequence Steps Section */}
-      <Card sx={{ mb: 3 }}>
-        <CardContent>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <Timeline sx={{ color: '#FFA500' }} />
-              <Typography variant="h6">
-                Sequence Steps ({steps.length})
-              </Typography>
-            </Box>
-            <Button
-              variant="contained"
-              startIcon={<Add />}
-              onClick={handleAddStep}
-              sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-            >
-              Add Step
-            </Button>
-          </Box>
-
-          {loadingSteps ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}>
-              <CircularProgress />
-            </Box>
-          ) : steps.length === 0 ? (
-            <Box
-              sx={{
-                p: 4,
-                textAlign: 'center',
-                border: '2px dashed #ccc',
-                borderRadius: 2,
-                backgroundColor: '#f5f5f5',
-              }}
-            >
-              <Timeline sx={{ fontSize: 48, color: '#ccc', mb: 1 }} />
-              <Typography variant="body1" color="text.secondary">
-                No steps added yet. Click "Add Step" to create your first email step.
-              </Typography>
-            </Box>
+        <SectionCard title={`Emails (${steps.length})`} disablePadding action={<Button size="small" startIcon={<Add />} onClick={() => setStepForm({ open: true })}>Add Email</Button>}>
+          {steps.length === 0 ? (
+            <EmptyState icon={<MailOutlined />} title="No emails yet" description="Add the first one with Add Email. You choose a template and the days to wait." compact />
           ) : (
             <TableContainer>
-              <Table>
+              <Table aria-label="Emails">
                 <TableHead>
                   <TableRow>
-                    <TableCell>Step #</TableCell>
-                    <TableCell>Name</TableCell>
-                    <TableCell>Email Template</TableCell>
-                    <TableCell>Delay (Days)</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell align="right">Actions</TableCell>
+                    <TableCell>Email</TableCell>
+                    <TableCell align="right">Days to wait</TableCell>
+                    <TableCell sx={hideBelowSm}>Status</TableCell>
+                    <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
                   </TableRow>
                 </TableHead>
                 <TableBody>
                   {steps.map((step) => (
                     <TableRow key={step.id}>
-                      <TableCell>{step.step_number}</TableCell>
-                      <TableCell>{step.name}</TableCell>
-                      <TableCell>{step.email_template_name}</TableCell>
-                      <TableCell>{step.delay_days}</TableCell>
                       <TableCell>
-                        <Chip
-                          label={step.is_active ? 'Active' : 'Inactive'}
-                          color={step.is_active ? 'success' : 'default'}
-                          size="small"
-                        />
+                        <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{step.step_number}. {step.name}</Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{step.email_template_name}</Typography>
                       </TableCell>
-                      <TableCell align="right">
-                        <IconButton onClick={() => handleEditStep(step)} size="small">
-                          <Edit />
-                        </IconButton>
-                        <IconButton onClick={() => handleDeleteStep(step.id)} size="small">
-                          <Delete />
-                        </IconButton>
+                      <TableCell align="right">{step.delay_days}</TableCell>
+                      <TableCell sx={hideBelowSm}><Chip size="small" label={step.is_active ? 'Active' : 'Inactive'} color={step.is_active ? 'success' : 'default'} /></TableCell>
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                        <Tooltip title="Edit"><IconButton size="small" aria-label={`Edit ${step.name}`} onClick={() => setStepForm({ open: true, step })}><EditOutlined fontSize="small" /></IconButton></Tooltip>
+                        <Tooltip title="Delete"><IconButton size="small" aria-label={`Delete ${step.name}`} onClick={() => ask({ kind: 'deleteStep', step })}><DeleteOutlined fontSize="small" /></IconButton></Tooltip>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -546,338 +266,102 @@ const SequenceDetail: React.FC = () => {
               </Table>
             </TableContainer>
           )}
-        </CardContent>
-      </Card>
+        </SectionCard>
 
-      {/* Enrollments Section */}
-      <Card sx={{ mb: 3 }}>
-        <CardContent>
-          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-              <People sx={{ color: '#FFA500' }} />
-              <Typography variant="h6">
-                Enrolled Contacts ({enrollments.length})
-              </Typography>
-            </Box>
-            <Box sx={{ display: 'flex', gap: 1 }}>
-              <FormControl size="small" sx={{ minWidth: 150 }}>
-                <InputLabel>Status Filter</InputLabel>
-                <Select
-                  value={enrollmentStatusFilter}
-                  onChange={(e) => setEnrollmentStatusFilter(e.target.value)}
-                  label="Status Filter"
-                >
-                  <MenuItem value="all">All Statuses</MenuItem>
-                  <MenuItem value="active">Active</MenuItem>
-                  <MenuItem value="paused">Paused</MenuItem>
-                  <MenuItem value="completed">Completed</MenuItem>
-                  <MenuItem value="unsubscribed">Unsubscribed</MenuItem>
-                </Select>
-              </FormControl>
-              <Button
-                variant="contained"
-                startIcon={<Add />}
-                onClick={handleEnrollContact}
-                sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-              >
-                Enroll Contact
-              </Button>
-            </Box>
-          </Box>
-
-          {loadingEnrollments ? (
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-              <CircularProgress />
-            </Box>
-          ) : enrollments.length === 0 ? (
-            <Box sx={{ textAlign: 'center', py: 4 }}>
-              <People sx={{ fontSize: 64, color: '#ccc', mb: 2 }} />
-              <Typography variant="body1" color="text.secondary">
-                {enrollmentStatusFilter === 'all'
-                  ? 'No contacts enrolled yet. Click "Enroll Contact" to get started.'
-                  : `No ${enrollmentStatusFilter} enrollments found.`}
-              </Typography>
-            </Box>
+        <SectionCard
+          title={`Contacts (${enrollmentCount})`} disablePadding
+          action={<FilterSelect label="Status" value={enrollmentStatus} options={ENROLLMENT_FILTERS} onChange={(value) => { setEnrollmentStatus(value); setPage(0); }} />}
+        >
+          {!enrollments ? <Box sx={{ p: 2 }}><Skeleton width="70%" /><Skeleton width="60%" /></Box> : enrollments.length === 0 ? (
+            <EmptyState
+              icon={<PeopleOutlined />} compact title={enrollmentStatus ? 'No contacts with this status' : 'No contacts yet'}
+              description={enrollmentStatus ? 'Choose another status.' : 'Add one with Add Contact.'}
+            />
           ) : (
-            <TableContainer>
-              <Table>
-                <TableHead>
-                  <TableRow>
-                    <TableCell width={50}></TableCell>
-                    <TableCell>Contact</TableCell>
-                    <TableCell>Company</TableCell>
-                    <TableCell>Progress</TableCell>
-                    <TableCell>Status</TableCell>
-                    <TableCell>Enrolled</TableCell>
-                    <TableCell align="right">Actions</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {enrollments.map((enrollment) => (
-                    <React.Fragment key={enrollment.id}>
-                      {/* Main enrollment row */}
-                      <TableRow
-                        sx={{
-                          cursor: 'pointer',
-                          '&:hover': { backgroundColor: '#f5f5f5' }
-                        }}
-                      >
-                        <TableCell>
-                          <Tooltip title="View execution timeline">
-                            <IconButton
-                              size="small"
-                              onClick={() => fetchExecutionsForEnrollment(enrollment.id)}
-                            >
-                              {expandedEnrollment === enrollment.id ? <ExpandLess /> : <ExpandMore />}
-                            </IconButton>
-                          </Tooltip>
-                        </TableCell>
-                        <TableCell>
-                          <Box>
-                            <Typography variant="body2" fontWeight="500">
-                              {enrollment.contact_name}
-                            </Typography>
-                            <Typography variant="caption" color="text.secondary">
-                              {enrollment.contact_email}
-                            </Typography>
-                          </Box>
-                        </TableCell>
-                        <TableCell>
-                          {enrollment.company_name || '-'}
-                        </TableCell>
-                        <TableCell>
-                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                            <LinearProgress
-                              variant="determinate"
-                              value={parseFloat(enrollment.progress)}
-                              sx={{
-                                width: 100,
-                                height: 6,
-                                borderRadius: 3,
-                                backgroundColor: '#f0f0f0',
-                                '& .MuiLinearProgress-bar': {
-                                  backgroundColor: '#FFA500'
-                                }
-                              }}
-                            />
-                            <Typography variant="caption">
-                              {enrollment.progress}
-                            </Typography>
-                          </Box>
-                          <Typography variant="caption" color="text.secondary">
-                            Step {enrollment.current_step_number} of {sequence?.total_steps || 0}
-                          </Typography>
-                        </TableCell>
-                        <TableCell>
-                          <Chip
-                            label={enrollment.status.charAt(0).toUpperCase() + enrollment.status.slice(1)}
-                            color={
-                              enrollment.status === 'active' ? 'success' :
-                              enrollment.status === 'paused' ? 'warning' :
-                              enrollment.status === 'completed' ? 'success' :
-                              'error'
-                            }
-                            size="small"
-                          />
-                        </TableCell>
-                        <TableCell>
-                          {new Date(enrollment.enrolled_at).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell align="right">
-                          <Tooltip title={enrollment.status === 'paused' ? 'Resume sequence' : 'Pause sequence'}>
-                            <span>
-                              <IconButton
-                                size="small"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  enrollment.status === 'paused'
-                                    ? handleResumeEnrollment(enrollment.id)
-                                    : handlePauseEnrollment(enrollment.id);
-                                }}
-                                disabled={enrollment.status === 'completed' || enrollment.status === 'unsubscribed'}
-                              >
-                                {enrollment.status === 'paused' ? <PlayArrow /> : <Pause />}
-                              </IconButton>
-                            </span>
-                          </Tooltip>
-                          <Tooltip title="Unenroll contact">
-                            <span>
-                              <IconButton
-                                size="small"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleUnenroll(enrollment.id);
-                                }}
-                                disabled={enrollment.status === 'unsubscribed'}
-                              >
-                                <PersonRemove />
-                              </IconButton>
-                            </span>
-                          </Tooltip>
-                        </TableCell>
-                      </TableRow>
-
-                      {/* Expanded row showing execution timeline */}
-                      <TableRow>
-                        <TableCell colSpan={7} sx={{ py: 0, borderBottom: expandedEnrollment === enrollment.id ? undefined : 'none' }}>
-                          <Collapse in={expandedEnrollment === enrollment.id} timeout="auto" unmountOnExit>
-                            <Box sx={{ py: 2, px: 4, backgroundColor: '#fafafa' }}>
-                              <Typography variant="subtitle2" gutterBottom sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                <Timeline sx={{ color: '#FFA500' }} />
-                                Execution Timeline
-                              </Typography>
-
-                              {loadingExecutions[enrollment.id] ? (
-                                <Box sx={{ display: 'flex', justifyContent: 'center', py: 2 }}>
-                                  <CircularProgress size={24} />
-                                </Box>
-                              ) : executionsByEnrollment[enrollment.id]?.length === 0 ? (
-                                <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
-                                  No executions yet. Emails will be scheduled according to step delays.
-                                </Typography>
+            <>
+              <TableContainer>
+                <Table aria-label="Contacts">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Contact</TableCell>
+                      <TableCell sx={hideBelowSm}>Emails sent</TableCell>
+                      <TableCell>Status</TableCell>
+                      <TableCell sx={hideBelowMd}>Added</TableCell>
+                      <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {enrollments.map((enrollment) => {
+                      const name = contactName(enrollment);
+                      const isOpen = expanded === enrollment.id;
+                      const running = enrollment.status === 'active' || enrollment.status === 'paused';
+                      return (
+                        <React.Fragment key={enrollment.id}>
+                          <TableRow sx={{ '& > td': { borderBottom: isOpen ? 'none' : undefined } }}>
+                            <TableCell>
+                              <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{name}</Typography>
+                              <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{enrollment.company_name}</Typography>
+                            </TableCell>
+                            <TableCell sx={hideBelowSm}>{enrollment.progress.split(' ')[0].replace('/', ' of ')}</TableCell>
+                            <TableCell><Chip size="small" label={humanize(enrollment.status)} color={automationTone(enrollment.status)} /></TableCell>
+                            <TableCell sx={{ ...hideBelowMd, whiteSpace: 'nowrap' }}>{formatDate(enrollment.enrolled_at)}</TableCell>
+                            <TableCell align="right" sx={{ whiteSpace: { sm: 'nowrap' } }}>
+                              <Tooltip title={isOpen ? 'Hide emails' : 'Show emails'}>
+                                <IconButton size="small" aria-expanded={isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} emails to ${name}`} onClick={() => setExpanded(isOpen ? '' : enrollment.id)}>
+                                  {isOpen ? <ExpandLess fontSize="small" /> : <ExpandMore fontSize="small" />}
+                                </IconButton>
+                              </Tooltip>
+                              {running && (enrollment.status === 'paused' ? (
+                                <Tooltip title="Resume"><IconButton size="small" aria-label={`Resume ${name}`} onClick={() => ask({ kind: 'resume', enrollment })}><PlayArrow fontSize="small" /></IconButton></Tooltip>
                               ) : (
-                                <Table size="small">
-                                  <TableHead>
-                                    <TableRow>
-                                      <TableCell>Step</TableCell>
-                                      <TableCell>Email Template</TableCell>
-                                      <TableCell>Scheduled For</TableCell>
-                                      <TableCell>Sent At</TableCell>
-                                      <TableCell>Status</TableCell>
-                                      <TableCell>Attempts</TableCell>
-                                    </TableRow>
-                                  </TableHead>
-                                  <TableBody>
-                                    {executionsByEnrollment[enrollment.id]?.map((execution) => (
-                                      <TableRow key={execution.id}>
-                                        <TableCell>{execution.step_name}</TableCell>
-                                        <TableCell>
-                                          <Typography variant="caption">
-                                            {execution.step_name}
-                                          </Typography>
-                                        </TableCell>
-                                        <TableCell>
-                                          <Typography variant="caption">
-                                            {new Date(execution.scheduled_for).toLocaleString()}
-                                          </Typography>
-                                        </TableCell>
-                                        <TableCell>
-                                          <Typography variant="caption">
-                                            {execution.sent_at
-                                              ? new Date(execution.sent_at).toLocaleString()
-                                              : '-'}
-                                          </Typography>
-                                        </TableCell>
-                                        <TableCell>
-                                          <Chip
-                                            label={execution.status.charAt(0).toUpperCase() + execution.status.slice(1)}
-                                            color={
-                                              execution.status === 'sent' ? 'success' :
-                                              execution.status === 'pending' || execution.status === 'scheduled' ? 'info' :
-                                              execution.status === 'failed' ? 'error' :
-                                              'default'
-                                            }
-                                            size="small"
-                                          />
-                                        </TableCell>
-                                        <TableCell>
-                                          <Typography variant="caption">
-                                            {execution.attempt_count}
-                                          </Typography>
-                                          {execution.error_message && (
-                                            <Tooltip title={execution.error_message}>
-                                              <Error sx={{ fontSize: 16, color: 'error.main', ml: 0.5 }} />
-                                            </Tooltip>
-                                          )}
-                                        </TableCell>
-                                      </TableRow>
-                                    ))}
-                                  </TableBody>
-                                </Table>
+                                <Tooltip title="Pause">
+                                  <IconButton size="small" aria-label={`Pause ${name}`} onClick={() => act(() => ApiService.pauseSequenceEnrollment(enrollment.id), 'Contact paused', 'The contact could not be paused.')}>
+                                    <Pause fontSize="small" />
+                                  </IconButton>
+                                </Tooltip>
+                              ))}
+                              {enrollment.status !== 'unsubscribed' && (
+                                <Tooltip title="Remove"><IconButton size="small" aria-label={`Remove ${name}`} onClick={() => ask({ kind: 'remove', enrollment })}><PersonRemoveOutlined fontSize="small" /></IconButton></Tooltip>
                               )}
-                            </Box>
-                          </Collapse>
-                        </TableCell>
-                      </TableRow>
-                    </React.Fragment>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
+                            </TableCell>
+                          </TableRow>
+                          {isOpen && (
+                            <TableRow><TableCell colSpan={5} sx={{ pt: 0 }}><Collapse in appear><EmailHistory enrollmentId={enrollment.id} /></Collapse></TableCell></TableRow>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+              <TablePagination
+                component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={enrollmentCount} rowsPerPage={size}
+                page={Math.min(page, Math.max(0, Math.ceil(enrollmentCount / size) - 1))} onPageChange={(_, next) => setPage(next)}
+                onRowsPerPageChange={(e) => { setSize(Number(e.target.value)); setPage(0); }}
+              />
+            </>
           )}
-        </CardContent>
-      </Card>
+        </SectionCard>
+      </Stack>
 
-      {/* Form Modals */}
-      <SequenceForm
-        open={formOpen}
-        onClose={handleFormClose}
-        sequence={sequence}
-        onSuccess={handleFormSave}
-      />
-
+      <SequenceForm open={formOpen} onClose={() => setFormOpen(false)} sequence={sequence} onSuccess={() => { setFormOpen(false); setMessage('Automation saved'); load(); }} />
       <SequenceStepForm
-        open={stepFormOpen}
-        onClose={() => {
-          setStepFormOpen(false);
-          setEditingStep(undefined);
-        }}
-        sequenceId={id!}
-        step={editingStep}
-        existingSteps={steps}
-        onSuccess={handleStepFormSuccess}
+        open={stepForm.open} step={stepForm.step} sequenceId={id} sequenceType={sequence.sequence_type} existingSteps={steps}
+        onClose={() => setStepForm({ open: false })} onSuccess={() => { setStepForm({ open: false }); setMessage('Email saved'); refresh(); }}
       />
-
-      {/* Delete Step Confirmation Dialog */}
-      <Dialog open={deleteStepDialogOpen} onClose={() => setDeleteStepDialogOpen(false)}>
-        <DialogTitle>Delete Step</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete this step? This action cannot be undone.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeleteStepDialogOpen(false)}>Cancel</Button>
-          <Button onClick={confirmDeleteStep} color="error" variant="contained">
-            Delete
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Enroll Contact Dialog */}
-      <EnrollContactDialog
-        open={enrollDialogOpen}
-        onClose={() => setEnrollDialogOpen(false)}
-        sequenceId={id!}
-        onSuccess={handleEnrollSuccess}
-      />
-
-      {/* Unenroll Confirmation Dialog */}
-      <Dialog open={deleteEnrollmentDialogOpen} onClose={() => setDeleteEnrollmentDialogOpen(false)}>
-        <DialogTitle>Unenroll Contact</DialogTitle>
-        <DialogContent>
-          <DialogContentText>
-            Are you sure you want to unenroll this contact? This will stop all scheduled emails in the sequence.
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeleteEnrollmentDialogOpen(false)}>Cancel</Button>
-          <Button onClick={confirmUnenroll} color="error" variant="contained">
-            Unenroll
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Snackbar for notifications */}
-      <Snackbar
-        open={snackbar.open}
-        autoHideDuration={6000}
-        onClose={handleCloseSnackbar}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      <EnrollContactDialog open={enrollOpen} onClose={() => setEnrollOpen(false)} sequenceId={id} onSuccess={() => { setEnrollOpen(false); setMessage('Contact added'); refresh(); }} />
+      <ConfirmDialog
+        open={askOpen} title={dialog?.title} confirmLabel={dialog?.label || ''} destructive={Boolean(dialog && 'destructive' in dialog)}
+        onConfirm={() => dialog?.run()} onClose={() => setAskOpen(false)}
       >
-        <Alert onClose={handleCloseSnackbar} severity={snackbar.severity} sx={{ width: '100%' }}>
-          {snackbar.message}
-        </Alert>
+        {dialog?.text}
+      </ConfirmDialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={message.length > 40 ? null : 4000} message={message}
+        // A resume note stays until it is closed: a click elsewhere on the page must not take it away.
+        onClose={(_, reason) => { if (reason !== 'clickaway' || message.length <= 40) setMessage(''); }}
+        action={message.length > 40 && <IconButton size="small" color="inherit" aria-label="Close message" onClick={() => setMessage('')}><Close fontSize="small" /></IconButton>} />
+      <Snackbar open={Boolean(failure)} onClose={(_, reason) => { if (reason !== 'clickaway') setFailure(''); }}>
+        <Alert severity="error" variant="filled" onClose={() => setFailure('')}>{failure}</Alert>
       </Snackbar>
     </Box>
   );

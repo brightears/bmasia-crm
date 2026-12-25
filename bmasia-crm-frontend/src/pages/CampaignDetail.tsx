@@ -1,584 +1,282 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  Paper,
-  Chip,
-  Alert,
-  CircularProgress,
-  Breadcrumbs,
-  Link,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  Divider,
-  Card,
-  CardContent,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  TextField,
-  Snackbar,
-  Menu,
-  MenuItem,
-  IconButton,
+  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Menu, MenuItem, Skeleton, Snackbar, Table, TableBody,
+  TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  ArrowBack,
-  Send,
-  Schedule,
-  Pause,
-  PlayArrow,
-  Edit,
-  MoreVert,
-} from '@mui/icons-material';
-import { useParams, useNavigate } from 'react-router-dom';
-import { EmailCampaignDetail, CampaignRecipient } from '../types';
+import { MoreVert, PeopleOutlined } from '@mui/icons-material';
+import { useNavigate, useParams } from 'react-router-dom';
+import { EmailCampaignDetail } from '../types';
 import ApiService from '../services/api';
-import CampaignAnalytics from '../components/CampaignAnalytics';
-import { logApiError } from '../utils/logApiError';
+import { ConfirmDialog, DetailField, EmptyState, PageHeader, SectionCard } from '../components/ui';
+import { ROWS_PER_PAGE_OPTIONS } from '../hooks/useListState';
+import { formatDateTime, statusTone } from '../theme';
+import { campaignTone } from '../utils/campaigns';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
-const getStatusColor = (
-  status: string
-): 'default' | 'primary' | 'secondary' | 'error' | 'info' | 'success' | 'warning' => {
-  switch (status) {
-    case 'draft':
-      return 'default';
-    case 'scheduled':
-      return 'info';
-    case 'sending':
-      return 'warning';
-    case 'sent':
-      return 'success';
-    case 'paused':
-      return 'warning';
-    case 'cancelled':
-      return 'error';
-    default:
-      return 'default';
-  }
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const people = (count: number) => `${count} ${count === 1 ? 'contact' : 'contacts'}`;
+
+/** A date for <input type="datetime-local">, in the user's own time zone. */
+const forInput = (value: string | null) => {
+  if (!value) return '';
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 
-const getRecipientStatusColor = (
-  status: string
-): 'default' | 'primary' | 'secondary' | 'error' | 'info' | 'success' | 'warning' => {
-  switch (status) {
-    case 'pending':
-      return 'default';
-    case 'sent':
-      return 'info';
-    case 'delivered':
-      return 'success';
-    case 'opened':
-      return 'primary';
-    case 'clicked':
-      return 'secondary';
-    case 'bounced':
-      return 'error';
-    case 'failed':
-      return 'error';
-    case 'unsubscribed':
-      return 'warning';
-    default:
-      return 'default';
-  }
-};
+type Asking = '' | 'edit' | 'schedule' | 'test' | 'send' | 'resume' | 'cancel';
 
 const CampaignDetail: React.FC = () => {
-  const { id } = useParams<{ id: string }>();
+  const { id = '' } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [campaign, setCampaign] = useState<EmailCampaignDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [actionLoading, setActionLoading] = useState(false);
-  const [successMessage, setSuccessMessage] = useState('');
-
-  // Recipients pagination
-  const [recipientsPage, setRecipientsPage] = useState(0);
-  const [recipientsRowsPerPage, setRecipientsRowsPerPage] = useState(25);
-
-  // Test email dialog
-  const [testDialogOpen, setTestDialogOpen] = useState(false);
+  const [message, setMessage] = useState('');
+  const [asking, setAsking] = useState<Asking>('');
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const [page, setPage] = useState(0);
+  const [size, setSize] = useState(25);
+  const [text, setText] = useState({ name: '', subject: '', body: '' });
   const [testEmails, setTestEmails] = useState('');
+  const [sendDate, setSendDate] = useState('');
+  const [formError, setFormError] = useState('');
+  const [working, setWorking] = useState(false);
 
-  // Schedule dialog
-  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
-  const [scheduledDate, setScheduledDate] = useState<string>('');
-
-  // More actions menu
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-
-  useEffect(() => {
-    if (id) {
-      loadCampaignData();
-    }
-  }, [id]);
-
-  const loadCampaignData = async () => {
-    if (!id) return;
-
+  const load = useCallback(async () => {
     try {
-      setLoading(true);
+      setCampaign(await ApiService.getCampaign(id));
       setError('');
-      const campaignData = await ApiService.getCampaign(id);
-      setCampaign(campaignData);
     } catch (err: any) {
       logApiError('Campaign detail error:', err);
-      setError('Failed to load campaign details');
+      setError(err.response?.status === 404 ? 'This campaign does not exist, or it was deleted.' : 'The campaign could not be loaded.');
     } finally {
       setLoading(false);
     }
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+
+  const crumbs = [{ label: 'Campaigns', to: '/campaigns' }];
+  if (loading) return <Box><PageHeader title="Campaign" breadcrumbs={crumbs} /><Skeleton variant="rounded" height={320} /></Box>;
+  if (!campaign) return <Box><PageHeader title="Campaign" breadcrumbs={crumbs} /><Alert severity="error" action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert></Box>;
+
+  const { status, recipients } = campaign;
+  const body = campaign.target_audience?.custom_body || '';
+  const ask = (what: Asking) => {
+    setMenuAnchor(null);
+    setFormError('');
+    setText({ name: campaign.name, subject: campaign.subject, body });
+    setSendDate(forInput(campaign.scheduled_send_date));
+    setAsking(what);
   };
 
-  const handleSendNow = async () => {
-    if (!id || !campaign) return;
-
+  /** Runs what a form dialog asks for; the dialog stays open with the reason when it is refused. */
+  const submit = async (action: () => Promise<unknown>, done: string) => {
+    setWorking(true);
+    setFormError('');
     try {
-      setActionLoading(true);
-      await ApiService.sendCampaign(id);
-      setSuccessMessage('Campaign is being sent!');
-      loadCampaignData();
-    } catch (err: any) {
-      setError(`Failed to send campaign: ${err.message}`);
+      await action();
+      setAsking('');
+      setMessage(done);
+      await load();
+    } catch (err) {
+      logApiError('Campaign action failed:', err);
+      setFormError(apiErrorMessage(err, 'That did not work. Please try again.'));
     } finally {
-      setActionLoading(false);
+      setWorking(false);
     }
   };
 
-  const handlePause = async () => {
-    if (!id) return;
+  const saveText = () => submit(() => ApiService.updateCampaign(id, {
+    name: text.name.trim(), subject: text.subject.trim(), target_audience: { ...(campaign.target_audience || {}), custom_body: text.body },
+  }), 'Campaign saved');
+  const schedule = () => {
+    const date = new Date(sendDate);
+    if (Number.isNaN(date.getTime()) || date <= new Date()) {
+      setFormError('Choose a date and time in the future.');
+      return;
+    }
+    submit(() => ApiService.scheduleCampaign(id, date.toISOString()), 'Campaign scheduled');
+  };
+  const sendTest = () => submit(() => ApiService.testCampaign(id, testEmails.split(/[,;\s]+/).filter(Boolean)), 'Test email sent');
 
+  const pause = async () => {
     try {
-      setActionLoading(true);
       await ApiService.pauseCampaign(id);
-      setSuccessMessage('Campaign paused successfully');
-      loadCampaignData();
-    } catch (err: any) {
-      setError(`Failed to pause campaign: ${err.message}`);
-    } finally {
-      setActionLoading(false);
+      setMessage('Campaign paused');
+      await load();
+    } catch (err) {
+      logApiError('Pause failed:', err);
+      setError(apiErrorMessage(err, 'The campaign could not be paused.'));
     }
   };
-
-  const handleResume = async () => {
-    if (!id) return;
-
+  const duplicate = async () => {
+    setMenuAnchor(null);
     try {
-      setActionLoading(true);
-      await ApiService.resumeCampaign(id);
-      setSuccessMessage('Campaign resumed successfully');
-      loadCampaignData();
-    } catch (err: any) {
-      setError(`Failed to resume campaign: ${err.message}`);
-    } finally {
-      setActionLoading(false);
+      const copy = await ApiService.createCampaign({
+        name: `${campaign.name} (copy)`, campaign_type: campaign.campaign_type, subject: campaign.subject, target_audience: { custom_body: body },
+        template: campaign.template, send_immediately: false, scheduled_send_date: null, contact_ids: recipients.map((r) => r.contact),
+      });
+      setMessage('Copy saved as a draft');
+      navigate(`/campaigns/${copy.id}`);
+    } catch (err) {
+      logApiError('Duplicate failed:', err);
+      setError(apiErrorMessage(err, 'The copy could not be made.'));
     }
   };
 
-  const handleSchedule = async () => {
-    if (!id || !scheduledDate) return;
-
-    try {
-      setActionLoading(true);
-      await ApiService.scheduleCampaign(id, scheduledDate);
-      setSuccessMessage('Campaign scheduled successfully');
-      setScheduleDialogOpen(false);
-      loadCampaignData();
-    } catch (err: any) {
-      setError(`Failed to schedule campaign: ${err.message}`);
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleSendTest = async () => {
-    if (!id || !testEmails) return;
-
-    try {
-      setActionLoading(true);
-      const emailList = testEmails.split(',').map((e) => e.trim());
-      await ApiService.testCampaign(id, emailList);
-      setSuccessMessage('Test email sent successfully');
-      setTestDialogOpen(false);
-      setTestEmails('');
-    } catch (err: any) {
-      setError(`Failed to send test email: ${err.message}`);
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-  const handleRecipientsPageChange = (event: unknown, newPage: number) => {
-    setRecipientsPage(newPage);
-  };
-
-  const handleRecipientsRowsPerPageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRecipientsRowsPerPage(parseInt(event.target.value, 10));
-    setRecipientsPage(0);
-  };
-
-  if (loading) {
-    return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', p: 3 }}>
-        <CircularProgress />
-      </Box>
-    );
-  }
-
-  if (!campaign) {
-    return (
-      <Alert severity="error">
-        Campaign not found
-      </Alert>
-    );
-  }
-
-  const paginatedRecipients = campaign.recipients.slice(
-    recipientsPage * recipientsRowsPerPage,
-    recipientsPage * recipientsRowsPerPage + recipientsRowsPerPage
-  );
+  const canEdit = status === 'draft' || status === 'paused';
+  const failed = recipients.filter((r) => r.status === 'failed').length;
+  const numbers: [string, React.ReactNode][] = [
+    ['Recipients', campaign.recipients_count],
+    ['Sent', campaign.total_sent],
+    ['Failed', failed],
+    ['Opened', `${campaign.total_opened} (${campaign.open_rate.toFixed(0)}%)`],
+    ['Clicked', `${campaign.total_clicked} (${campaign.click_rate.toFixed(0)}%)`],
+    ['Bounced', campaign.total_bounced],
+    ['Unsubscribed', campaign.total_unsubscribed],
+  ];
 
   return (
     <Box>
-      <Breadcrumbs sx={{ mb: 2 }}>
-        <Link
-          color="inherit"
-          href="#"
-          onClick={(e) => {
-            e.preventDefault();
-            navigate('/campaigns');
-          }}
-        >
-          Campaigns
-        </Link>
-        <Typography color="text.primary">{campaign.name}</Typography>
-      </Breadcrumbs>
-
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
-          {error}
+      <PageHeader
+        title={campaign.name} breadcrumbs={[...crumbs, { label: campaign.name }]}
+        meta={<><Chip size="small" label={campaign.status_display} color={campaignTone(status)} /><Chip size="small" variant="outlined" label={campaign.campaign_type_display} /></>}
+        actions={(
+          <>
+            <IconButton aria-label="More actions" onClick={(e) => setMenuAnchor(e.currentTarget)}><MoreVert /></IconButton>
+            {status === 'draft' && <Button variant="outlined" onClick={() => ask('test')}>Send Test</Button>}
+            {(status === 'draft' || status === 'scheduled') && <Button variant="outlined" onClick={() => ask('schedule')}>{status === 'draft' ? 'Schedule' : 'Change Date'}</Button>}
+            {status === 'scheduled' && <Button variant="contained" onClick={pause}>Pause</Button>}
+            {status === 'paused' && <Button variant="contained" onClick={() => ask('resume')}>Resume</Button>}
+            {status === 'draft' && <Button variant="contained" onClick={() => ask('send')} disabled={recipients.length === 0}>Send Now</Button>}
+          </>
+        )}
+      />
+      <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
+        {canEdit && <MenuItem onClick={() => ask('edit')}>Edit</MenuItem>}
+        <MenuItem onClick={duplicate}>Duplicate</MenuItem>
+        {(canEdit || status === 'scheduled') && <MenuItem onClick={() => ask('cancel')} sx={{ color: 'error.main' }}>Cancel Campaign</MenuItem>}
+      </Menu>
+      {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
+      {status === 'sent' && failed > 0 && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {failed === recipients.length ? 'This campaign reached nobody: every email failed.' : `${people(failed)} did not get this email.`} The reason is in the list below.
         </Alert>
       )}
 
-      {/* Header */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <Button
-            startIcon={<ArrowBack />}
-            onClick={() => navigate('/campaigns')}
-          >
-            Back
-          </Button>
-          <Box>
-            <Typography variant="h4" component="h1">
-              {campaign.name}
-            </Typography>
-            <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
-              <Chip
-                label={campaign.status_display}
-                size="small"
-                color={getStatusColor(campaign.status)}
-              />
-              <Chip
-                label={campaign.campaign_type_display}
-                size="small"
-                variant="outlined"
-              />
+      <Box sx={{ display: 'grid', gap: 3 }}>
+        {(status === 'sent' || status === 'sending') && (
+          <SectionCard title="Result">
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(4, 1fr)', lg: 'repeat(7, 1fr)' }, gap: 2 }}>
+              {numbers.map(([label, value]) => <DetailField key={label} label={label}>{value}</DetailField>)}
             </Box>
+          </SectionCard>
+        )}
+        <SectionCard title="Email">
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' }, gap: 2, mb: 2 }}>
+            <DetailField label="Subject">{campaign.subject}</DetailField>
+            <DetailField label="Template">{campaign.template_name}</DetailField>
+            <DetailField label="Created">{formatDateTime(campaign.created_at)}</DetailField>
+            {campaign.actual_send_date
+              ? <DetailField label="Sent">{formatDateTime(campaign.actual_send_date)}</DetailField>
+              : <DetailField label="Send date" empty="Not planned">{campaign.scheduled_send_date && formatDateTime(campaign.scheduled_send_date)}</DetailField>}
           </Box>
-        </Box>
+          <DetailField label="Text" empty="No text of its own">{body && <Box sx={{ whiteSpace: 'pre-wrap' }}>{body}</Box>}</DetailField>
+        </SectionCard>
 
-        <Box sx={{ display: 'flex', gap: 1 }}>
-          {campaign.status === 'draft' && (
-            <>
-              <Button
-                variant="outlined"
-                startIcon={<Send />}
-                onClick={() => setTestDialogOpen(true)}
-              >
-                Send Test
-              </Button>
-              <Button
-                variant="outlined"
-                startIcon={<Schedule />}
-                onClick={() => setScheduleDialogOpen(true)}
-              >
-                Schedule
-              </Button>
-              <Button
-                variant="contained"
-                startIcon={<Send />}
-                onClick={handleSendNow}
-                disabled={actionLoading}
-                sx={{
-                  backgroundColor: '#FFA500',
-                  '&:hover': { backgroundColor: '#FF8C00' },
-                }}
-              >
-                Send Now
-              </Button>
-            </>
-          )}
-
-          {campaign.status === 'scheduled' && (
-            <>
-              <Button
-                variant="outlined"
-                startIcon={<Pause />}
-                onClick={handlePause}
-                disabled={actionLoading}
-              >
-                Pause
-              </Button>
-              <Button
-                variant="outlined"
-                startIcon={<Edit />}
-                onClick={() => setScheduleDialogOpen(true)}
-              >
-                Edit Schedule
-              </Button>
-            </>
-          )}
-
-          {campaign.status === 'paused' && (
-            <Button
-              variant="contained"
-              startIcon={<PlayArrow />}
-              onClick={handleResume}
-              disabled={actionLoading}
-              sx={{
-                backgroundColor: '#FFA500',
-                '&:hover': { backgroundColor: '#FF8C00' },
-              }}
-            >
-              Resume
-            </Button>
-          )}
-
-          <IconButton onClick={(e) => setAnchorEl(e.currentTarget)}>
-            <MoreVert />
-          </IconButton>
-          <Menu
-            anchorEl={anchorEl}
-            open={Boolean(anchorEl)}
-            onClose={() => setAnchorEl(null)}
-          >
-            <MenuItem onClick={() => { /* TODO: Implement edit */ }}>Edit Campaign</MenuItem>
-            <MenuItem onClick={() => { /* TODO: Implement clone */ }}>Clone Campaign</MenuItem>
-            <MenuItem onClick={() => { /* TODO: Implement delete */ }}>Delete Campaign</MenuItem>
-          </Menu>
-        </Box>
+        <SectionCard title={`Recipients (${recipients.length})`} disablePadding>
+          <TableContainer sx={{ borderRadius: 0 }}>
+            <Table aria-label="Recipients">
+              <TableHead>
+                <TableRow>
+                  <TableCell>Contact</TableCell>
+                  <TableCell sx={hideBelowMd}>Company</TableCell>
+                  <TableCell>Status</TableCell>
+                  <TableCell sx={hideBelowMd}>Sent</TableCell>
+                  <TableCell sx={hideBelowMd}>Opened</TableCell>
+                  <TableCell sx={hideBelowMd}>Clicked</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {recipients.length === 0 && <TableRow><TableCell colSpan={6}><EmptyState compact icon={<PeopleOutlined />} title="No recipients" description="Start a new campaign to choose contacts." /></TableCell></TableRow>}
+                {recipients.slice(page * size, (page + 1) * size).map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell>
+                      <Typography sx={{ fontWeight: 600, fontSize: '0.875rem' }}>{r.contact_name}</Typography>
+                      <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{r.contact_email}</Typography>
+                    </TableCell>
+                    <TableCell sx={hideBelowMd}>{r.contact_company}</TableCell>
+                    <TableCell>
+                      <Chip size="small" label={r.status_display} color={r.status === 'pending' ? 'default' : statusTone(r.status)} />
+                      {r.error_message && <Typography variant="body2" color="error" sx={{ mt: 0.5, overflowWrap: 'anywhere' }}>{r.error_message}</Typography>}
+                    </TableCell>
+                    <TableCell sx={hideBelowMd}>{formatDateTime(r.sent_at) || '—'}</TableCell>
+                    <TableCell sx={hideBelowMd}>{formatDateTime(r.opened_at) || '—'}</TableCell>
+                    <TableCell sx={hideBelowMd}>{formatDateTime(r.clicked_at) || '—'}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          <TablePagination
+            component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={recipients.length} rowsPerPage={size} page={page}
+            onPageChange={(_, next) => setPage(next)} onRowsPerPageChange={(e) => { setSize(Number(e.target.value)); setPage(0); }}
+          />
+        </SectionCard>
       </Box>
 
-      {/* Analytics */}
-      {campaign.status === 'sent' && (
-        <Box sx={{ mb: 3 }}>
-          <CampaignAnalytics campaign={campaign} />
-        </Box>
-      )}
-
-      {/* Campaign Details */}
-      <Paper sx={{ p: 3, mb: 3 }}>
-        <Typography variant="h6" gutterBottom>
-          Campaign Details
-        </Typography>
-        <Divider sx={{ mb: 2 }} />
-
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
-          <Box>
-            <Typography variant="subtitle2" color="text.secondary">
-              Subject
-            </Typography>
-            <Typography variant="body1" sx={{ mb: 2 }}>
-              {campaign.subject}
-            </Typography>
-
-            <Typography variant="subtitle2" color="text.secondary">
-              Sender Email
-            </Typography>
-            <Typography variant="body1" sx={{ mb: 2 }}>
-              {campaign.sender_email}
-            </Typography>
-
-            <Typography variant="subtitle2" color="text.secondary">
-              Recipients Count
-            </Typography>
-            <Typography variant="body1" sx={{ mb: 2 }}>
-              {campaign.recipients_count}
-            </Typography>
-          </Box>
-
-          <Box>
-            <Typography variant="subtitle2" color="text.secondary">
-              Created
-            </Typography>
-            <Typography variant="body1" sx={{ mb: 2 }}>
-              {new Date(campaign.created_at).toLocaleString()}
-            </Typography>
-
-            {campaign.scheduled_send_date && (
-              <>
-                <Typography variant="subtitle2" color="text.secondary">
-                  Scheduled Send Date
-                </Typography>
-                <Typography variant="body1" sx={{ mb: 2 }}>
-                  {new Date(campaign.scheduled_send_date).toLocaleString()}
-                </Typography>
-              </>
-            )}
-
-            {campaign.actual_send_date && (
-              <>
-                <Typography variant="subtitle2" color="text.secondary">
-                  Actual Send Date
-                </Typography>
-                <Typography variant="body1" sx={{ mb: 2 }}>
-                  {new Date(campaign.actual_send_date).toLocaleString()}
-                </Typography>
-              </>
-            )}
-          </Box>
-        </Box>
-
-        <Typography variant="subtitle2" color="text.secondary" sx={{ mt: 2 }}>
-          Email Body
-        </Typography>
-        <Paper variant="outlined" sx={{ p: 2, mt: 1, whiteSpace: 'pre-wrap', backgroundColor: '#f5f5f5' }}>
-          {campaign.target_audience?.custom_body || 'No email body available'}
-        </Paper>
-      </Paper>
-
-      {/* Recipients Table */}
-      <Paper sx={{ p: 3 }}>
-        <Typography variant="h6" gutterBottom>
-          Recipients ({campaign.recipients.length})
-        </Typography>
-        <Divider sx={{ mb: 2 }} />
-
-        <TableContainer>
-          <Table>
-            <TableHead>
-              <TableRow>
-                <TableCell>Contact</TableCell>
-                <TableCell>Email</TableCell>
-                <TableCell>Company</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell>Sent</TableCell>
-                <TableCell>Opened</TableCell>
-                <TableCell>Clicked</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {paginatedRecipients.map((recipient) => (
-                <TableRow key={recipient.id}>
-                  <TableCell>{recipient.contact_name}</TableCell>
-                  <TableCell>{recipient.contact_email}</TableCell>
-                  <TableCell>{recipient.contact_company}</TableCell>
-                  <TableCell>
-                    <Chip
-                      label={recipient.status_display}
-                      size="small"
-                      color={getRecipientStatusColor(recipient.status)}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {recipient.sent_at ? new Date(recipient.sent_at).toLocaleString() : '-'}
-                  </TableCell>
-                  <TableCell>
-                    {recipient.opened_at ? new Date(recipient.opened_at).toLocaleString() : '-'}
-                  </TableCell>
-                  <TableCell>
-                    {recipient.clicked_at ? new Date(recipient.clicked_at).toLocaleString() : '-'}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          <TablePagination
-            rowsPerPageOptions={[10, 25, 50, 100]}
-            component="div"
-            count={campaign.recipients.length}
-            rowsPerPage={recipientsRowsPerPage}
-            page={recipientsPage}
-            onPageChange={handleRecipientsPageChange}
-            onRowsPerPageChange={handleRecipientsRowsPerPageChange}
-          />
-        </TableContainer>
-      </Paper>
-
-      {/* Test Email Dialog */}
-      <Dialog open={testDialogOpen} onClose={() => setTestDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Send Test Email</DialogTitle>
+      <Dialog open={['edit', 'schedule', 'test'].includes(asking)} onClose={(_, reason) => { if (reason !== 'backdropClick') setAsking(''); }} maxWidth="sm" fullWidth aria-labelledby="campaign-dialog">
+        <DialogTitle id="campaign-dialog">{asking === 'edit' ? 'Edit campaign' : asking === 'schedule' ? 'Schedule campaign' : 'Send a test email'}</DialogTitle>
         <DialogContent>
-          <TextField
-            fullWidth
-            label="Test Email Addresses"
-            value={testEmails}
-            onChange={(e) => setTestEmails(e.target.value)}
-            placeholder="email1@example.com, email2@example.com"
-            helperText="Separate multiple emails with commas"
-            sx={{ mt: 2 }}
-          />
+          <Box sx={{ display: 'grid', gap: 2, mt: 1 }}>
+            {asking === 'edit' && (
+              <>
+                <TextField fullWidth required label="Campaign Name" value={text.name} onChange={(e) => setText({ ...text, name: e.target.value })} />
+                <TextField fullWidth required label="Subject" value={text.subject} onChange={(e) => setText({ ...text, subject: e.target.value })} />
+                <TextField fullWidth multiline minRows={8} label="Text" value={text.body} onChange={(e) => setText({ ...text, body: e.target.value })} />
+              </>
+            )}
+            {asking === 'schedule' && (
+              <TextField
+                fullWidth type="datetime-local" label="Send Date" value={sendDate} onChange={(e) => setSendDate(e.target.value)} InputLabelProps={{ shrink: true }}
+                helperText={`In your own time zone, to ${people(recipients.length)}`}
+              />
+            )}
+            {asking === 'test' && <TextField fullWidth label="Send To" value={testEmails} onChange={(e) => setTestEmails(e.target.value)} helperText="Several addresses are separated by commas" />}
+          </Box>
+          {formError && <Alert severity="error" sx={{ mt: 2 }}>{formError}</Alert>}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setTestDialogOpen(false)}>Cancel</Button>
-          <Button
-            onClick={handleSendTest}
-            variant="contained"
-            disabled={actionLoading || !testEmails}
-            sx={{
-              backgroundColor: '#FFA500',
-              '&:hover': { backgroundColor: '#FF8C00' },
-            }}
-          >
-            Send Test
-          </Button>
+          <Button onClick={() => setAsking('')}>Cancel</Button>
+          {asking === 'edit' && <Button variant="contained" onClick={saveText} disabled={working || !text.name.trim() || !text.subject.trim()}>Save</Button>}
+          {asking === 'schedule' && <Button variant="contained" onClick={schedule} disabled={working || !sendDate}>Schedule</Button>}
+          {asking === 'test' && <Button variant="contained" onClick={sendTest} disabled={working || !testEmails.trim()}>{working ? 'Sending…' : 'Send Test'}</Button>}
         </DialogActions>
       </Dialog>
 
-      {/* Schedule Dialog */}
-      <Dialog open={scheduleDialogOpen} onClose={() => setScheduleDialogOpen(false)} maxWidth="sm" fullWidth>
-        <DialogTitle>Schedule Campaign</DialogTitle>
-        <DialogContent>
-          <TextField
-            fullWidth
-            type="datetime-local"
-            label="Scheduled Send Date"
-            value={scheduledDate}
-            onChange={(e) => setScheduledDate(e.target.value)}
-            InputLabelProps={{ shrink: true }}
-            sx={{ mt: 2 }}
-          />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setScheduleDialogOpen(false)}>Cancel</Button>
-          <Button
-            onClick={handleSchedule}
-            variant="contained"
-            disabled={actionLoading || !scheduledDate}
-            sx={{
-              backgroundColor: '#FFA500',
-              '&:hover': { backgroundColor: '#FF8C00' },
-            }}
-          >
-            Schedule
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Success Snackbar */}
-      <Snackbar
-        open={!!successMessage}
-        autoHideDuration={3000}
-        onClose={() => setSuccessMessage('')}
-        message={successMessage}
-      />
+      <ConfirmDialog
+        open={asking === 'send'} title={`Send this email to ${people(recipients.length)}?`} confirmLabel="Send Now" onClose={() => setAsking('')}
+        onConfirm={async () => {
+          const result = await ApiService.sendCampaign(id);
+          setMessage(result.failed_count ? `${result.sent_count} sent, ${result.failed_count} failed` : `Sent to ${people(result.sent_count)}`);
+          await load();
+        }}
+      >
+        “{campaign.subject}” goes out at once. It cannot be called back.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={asking === 'resume'} title="Resume this campaign?" confirmLabel="Resume" onClose={() => setAsking('')}
+        onConfirm={async () => { await ApiService.resumeCampaign(id); setMessage('Campaign resumed'); await load(); }}
+      >
+        It is planned again for {formatDateTime(campaign.scheduled_send_date) || 'its send date'}, to {people(recipients.length)}.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={asking === 'cancel'} title="Cancel this campaign?" confirmLabel="Cancel Campaign" destructive onClose={() => setAsking('')}
+        onConfirm={async () => { await ApiService.updateCampaign(id, { status: 'cancelled' }); setMessage('Campaign cancelled'); await load(); }}
+      >
+        It will not be sent. It stays in the list as cancelled.
+      </ConfirmDialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={6000} onClose={() => setMessage('')} message={message} />
     </Box>
   );
 };

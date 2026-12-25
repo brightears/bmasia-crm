@@ -3,7 +3,7 @@ import {
   User, UserCreateData, UserUpdateData, PasswordChangeData, SmtpSettingsData,
   Company, CompanyOption, Contact, Note, Task, Opportunity, OpportunityActivity,
   Contract, Invoice, Quote, DashboardStats, ApiResponse,
-  CustomerSegment, SegmentMemberResponse, SegmentValidationResponse,
+  CustomerSegment, EmailTemplate, TemplateVariable, SegmentMemberResponse, SegmentValidationResponse,
   EnrollInSequenceResponse, SegmentFilterCriteria, InterruptedSequenceStep, OverdueSequenceStep, Zone, PreviewZone, ContractZone, Device,
   ClientTechDetail,
   ContractTemplate, ServicePackageItem, CorporatePdfTemplate, ContractDocument,
@@ -17,8 +17,10 @@ import {
   ResearchLead
 } from '../types';
 import { authApi } from './authService';
+import { copyOfQuote } from '../utils/duplicateQuote';
 import { TimelinePage, TimelineQuery, timelineParams } from '../components/timeline/timelineModel';
 import { MockApiService } from './mockData';
+import { SendAnswer } from '../utils/documentEmail';
 
 export interface ContractPdfBlocker {
   code?: string;
@@ -75,13 +77,19 @@ export async function parseContractPdfDownloadError(error: any): Promise<Error> 
   return error instanceof Error ? error : new Error('Failed to download contract PDF');
 }
 
+/** The server counts one view per visit, so it asks for an id of the visit. */
+const viewSession = (): string => {
+  const key = 'kb_view_session';
+  let id = sessionStorage.getItem(key);
+  if (!id) {
+    id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    sessionStorage.setItem(key, id);
+  }
+  return id;
+};
+
 class ApiService {
   private useMockData = process.env.REACT_APP_BYPASS_AUTH === 'true' && process.env.NODE_ENV === 'development';
-
-  constructor() {
-    console.log('ApiService: Initialized using shared authApi axios instance');
-    console.log('ApiService: Mock data mode:', this.useMockData);
-  }
 
   // Note: Authentication methods are in AuthService
   // This service focuses on business data operations using the shared axios instance
@@ -189,7 +197,7 @@ class ApiService {
   }
 
   async updateContact(id: string, data: Partial<Contact>): Promise<Contact> {
-    const response = await authApi.put<Contact>(`/contacts/${id}/`, data);
+    const response = await authApi.patch<Contact>(`/contacts/${id}/`, data);
     return response.data;
   }
 
@@ -209,7 +217,7 @@ class ApiService {
   }
 
   async updateNote(id: string, data: Partial<Note>): Promise<Note> {
-    const response = await authApi.put<Note>(`/notes/${id}/`, data);
+    const response = await authApi.patch<Note>(`/notes/${id}/`, data);
     return response.data;
   }
 
@@ -244,7 +252,7 @@ class ApiService {
   }
 
   async updateTask(id: string, data: Partial<Task>): Promise<Task> {
-    const response = await authApi.put<Task>(`/tasks/${id}/`, data);
+    const response = await authApi.patch<Task>(`/tasks/${id}/`, data);
     return response.data;
   }
 
@@ -466,8 +474,8 @@ class ApiService {
     return response.data;
   }
 
-  async sendReceiptEmail(invoiceId: string, data: EmailSendData): Promise<void> {
-    await authApi.post(`/invoices/${invoiceId}/send-receipt/`, data);
+  async sendReceiptEmail(invoiceId: string, data: EmailSendData): Promise<SendAnswer> {
+    return (await authApi.post(`/invoices/${invoiceId}/send-receipt/`, data)).data;
   }
 
   async getInvoiceStats(): Promise<any> {
@@ -520,8 +528,7 @@ class ApiService {
   }
 
   async duplicateQuote(id: string): Promise<Quote> {
-    const response = await authApi.post<Quote>(`/quotes/${id}/duplicate/`);
-    return response.data;
+    return this.createQuote(copyOfQuote(await this.getQuote(id)));
   }
 
   async sendQuote(id: string, email?: string): Promise<any> {
@@ -666,9 +673,9 @@ class ApiService {
   }
 
   // Email Sending
-  async sendContractEmail(contractId: string, data: EmailSendData): Promise<void> {
+  async sendContractEmail(contractId: string, data: EmailSendData): Promise<SendAnswer> {
     try {
-      await authApi.post(`/contracts/${contractId}/send/`, data);
+      return (await authApi.post(`/contracts/${contractId}/send/`, data)).data;
     } catch (error) {
       // The send endpoint performs the same PDF preflight as download. Preserve
       // its structured no-send blockers so EmailSendDialog can show the exact
@@ -677,12 +684,12 @@ class ApiService {
     }
   }
 
-  async sendQuoteEmail(quoteId: string, data: EmailSendData): Promise<void> {
-    await authApi.post(`/quotes/${quoteId}/send/`, data);
+  async sendQuoteEmail(quoteId: string, data: EmailSendData): Promise<SendAnswer> {
+    return (await authApi.post(`/quotes/${quoteId}/send/`, data)).data;
   }
 
-  async sendInvoiceEmail(invoiceId: string, data: EmailSendData): Promise<void> {
-    await authApi.post(`/invoices/${invoiceId}/send/`, data);
+  async sendInvoiceEmail(invoiceId: string, data: EmailSendData): Promise<SendAnswer> {
+    return (await authApi.post(`/invoices/${invoiceId}/send/`, data)).data;
   }
 
   // Watermarked preview: does not issue or save a contract document.
@@ -720,17 +727,17 @@ class ApiService {
 
   // Corporate Contracts
   async getMasterAgreements(): Promise<Contract[]> {
-    const response = await authApi.get<Contract[]>('/contracts/master-agreements/');
+    const response = await authApi.get<Contract[]>('/contracts/master_agreements/');
     return response.data;
   }
 
   async getParticipationAgreements(masterId: string): Promise<Contract[]> {
-    const response = await authApi.get<Contract[]>(`/contracts/${masterId}/participation-agreements/`);
+    const response = await authApi.get<Contract[]>(`/contracts/${masterId}/participation_agreements/`);
     return response.data;
   }
 
   async downloadStandardTerms(contractId: string): Promise<Blob> {
-    const response = await authApi.get(`/contracts/${contractId}/standard-terms/`, {
+    const response = await authApi.get(`/contracts/${contractId}/standard_terms/`, {
       responseType: 'blob'
     });
     return response.data;
@@ -772,7 +779,7 @@ class ApiService {
   }
 
   async updateCampaign(id: string, data: any): Promise<any> {
-    const response = await authApi.put(`/campaigns/${id}/`, data);
+    const response = await authApi.patch(`/campaigns/${id}/`, data);
     return response.data;
   }
 
@@ -832,7 +839,7 @@ class ApiService {
   }
 
   async updateEmailTemplate(id: string, data: any): Promise<any> {
-    const response = await authApi.put(`/email-templates/${id}/`, data);
+    const response = await authApi.patch(`/email-templates/${id}/`, data);
     return response.data;
   }
 
@@ -845,14 +852,15 @@ class ApiService {
     return response.data;
   }
 
-  async getTemplateVariables(templateType: string): Promise<string[]> {
+  async getTemplateVariables(templateType: string): Promise<TemplateVariable[]> {
     const response = await authApi.get('/email-templates/variables/', { params: { template_type: templateType } });
-    return response.data;
+    return response.data?.variables || [];
   }
 
-  async duplicateEmailTemplate(id: string): Promise<Partial<any>> {
+  /** The text of a template for a new one. Nothing is saved yet: the copy needs its own type. */
+  async duplicateEmailTemplate(id: string): Promise<Partial<EmailTemplate>> {
     const response = await authApi.post(`/email-templates/${id}/duplicate/`);
-    return response.data;
+    return response.data?.template_data || {};
   }
 
   async bulkOperateEmailTemplates(action: string, ids: string[]): Promise<{ message: string; count: number } & BulkDeleteReply> {
@@ -895,7 +903,15 @@ class ApiService {
       description: original.description,
       status: 'paused' as const,
     };
-    return this.createEmailSequence(duplicate);
+    const copy = await this.createEmailSequence(duplicate);
+    // The server starts a new automation empty, so its emails are copied one by one.
+    for (const step of original.steps || []) {
+      await this.createSequenceStep({
+        sequence: copy.id, step_number: step.step_number, name: step.name, email_template: step.email_template,
+        delay_days: step.delay_days, is_active: step.is_active,
+      });
+    }
+    return copy;
   }
 
   // Sequence Steps
@@ -910,7 +926,7 @@ class ApiService {
   }
 
   async updateSequenceStep(id: string, data: Partial<any>): Promise<any> {
-    const response = await authApi.put(`/sequence-steps/${id}/`, data);
+    const response = await authApi.patch(`/sequence-steps/${id}/`, data);
     return response.data;
   }
 
@@ -989,7 +1005,7 @@ class ApiService {
   }
 
   async updateSegment(id: string, data: Partial<CustomerSegment>): Promise<CustomerSegment> {
-    const response = await authApi.put<CustomerSegment>(`/segments/${id}/`, data);
+    const response = await authApi.patch<CustomerSegment>(`/segments/${id}/`, data);
     return response.data;
   }
 
@@ -1073,9 +1089,13 @@ class ApiService {
     return response.data;
   }
 
+  async deleteTicketAttachment(id: string): Promise<void> {
+    await authApi.delete(`/ticket-attachments/${id}/`);
+  }
+
   // Knowledge Base API methods
   async getKBCategories(): Promise<any> {
-    const response = await authApi.get('/kb/categories/');
+    const response = await authApi.get('/kb/categories/', { params: { page_size: 1000 } });
     return response;
   }
 
@@ -1094,7 +1114,7 @@ class ApiService {
   }
 
   async getKBTags(): Promise<any> {
-    const response = await authApi.get('/kb/tags/');
+    const response = await authApi.get('/kb/tags/', { params: { page_size: 1000 } });
     return response;
   }
 
@@ -1153,7 +1173,7 @@ class ApiService {
   }
 
   async recordArticleView(id: string): Promise<any> {
-    const response = await authApi.post(`/kb/articles/${id}/record_view/`);
+    const response = await authApi.post(`/kb/articles/${id}/record_view/`, { session_id: viewSession() });
     return response.data;
   }
 
@@ -1349,7 +1369,7 @@ class ApiService {
   }
 
   async updateContractTemplate(id: string, data: any): Promise<any> {
-    const response = await authApi.put(`/contract-templates/${id}/`, data);
+    const response = await authApi.patch(`/contract-templates/${id}/`, data);
     return response.data;
   }
 
@@ -1390,7 +1410,7 @@ class ApiService {
 
   // Seasonal Trigger Dates (Settings)
   async getSeasonalTriggerDates(params?: { year?: number }): Promise<SeasonalTriggerDate[]> {
-    const response = await authApi.get('/seasonal-trigger-dates/', { params });
+    const response = await authApi.get('/seasonal-trigger-dates/', { params: { page_size: 1000, ...params } });
     // API returns paginated response {count, results}, extract results array
     return response.data.results || response.data;
   }
@@ -1742,7 +1762,7 @@ class ApiService {
 
   // Prospect Sequences
   async getProspectSequences(): Promise<any> {
-    const response = await authApi.get('/prospect-sequences/');
+    const response = await authApi.get('/prospect-sequences/', { params: { page_size: 1000 } });
     return response.data;
   }
 

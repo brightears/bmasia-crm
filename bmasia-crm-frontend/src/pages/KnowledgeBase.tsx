@@ -1,339 +1,178 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Paper,
-  Alert,
-  Drawer,
-  IconButton,
-  useMediaQuery,
-  useTheme,
-  Button,
+  Alert, Box, Button, Chip, InputAdornment, Paper, Skeleton, Table, TableBody, TableCell, TableContainer, TableHead,
+  TablePagination, TableRow, TextField, Typography,
 } from '@mui/material';
-import { GridLegacy as Grid } from '@mui/material';
-import { Menu as MenuIcon, AddCircle, Settings as SettingsIcon } from '@mui/icons-material';
-import { useNavigate } from 'react-router-dom';
-import { KBArticle, KBCategory, KBTag, ApiResponse } from '../types';
+import { Add, MenuBookOutlined, Search } from '@mui/icons-material';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
+import { KBArticle, KBCategory, KBTag } from '../types';
 import ApiService from '../services/api';
-import { useAuth } from '../contexts/AuthContext';
-import KBSearchBar from '../components/KBSearchBar';
-import KBCategoryTree from '../components/KBCategoryTree';
-import KBFeaturedArticles from '../components/KBFeaturedArticles';
-import KBArticleList from '../components/KBArticleList';
-import { useListState } from '../hooks/useListState';
+import { EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { idFromList, ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
+import { formatDate, humanize, statusTone } from '../theme';
 import { logApiError } from '../utils/logApiError';
+
+const STATUSES = [{ value: '', label: 'All' }, { value: 'published', label: 'Published' }, { value: 'draft', label: 'Draft' }, { value: 'archived', label: 'Archived' }];
+const SORTS = [
+  { value: '-created_at', label: 'Newest first' },
+  { value: '-updated_at', label: 'Last changed' },
+  { value: '-view_count', label: 'Most read' },
+  { value: 'title', label: 'Title A–Z' },
+];
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
 
 const KnowledgeBase: React.FC = () => {
   const navigate = useNavigate();
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  const { user } = useAuth();
-
   const [articles, setArticles] = useState<KBArticle[]>([]);
-  const [featuredArticles, setFeaturedArticles] = useState<KBArticle[]>([]);
+  const [featured, setFeatured] = useState<KBArticle[]>([]);
   const [categories, setCategories] = useState<KBCategory[]>([]);
   const [tags, setTags] = useState<KBTag[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [featuredLoading, setFeaturedLoading] = useState(true);
   const [error, setError] = useState('');
 
   // Search, filters, sort and page live in the address, so Back returns to the same view.
   const list = useListState(
-    { q: '', sort: '-created_at', page: 0, size: 12 },
-    {
-      sort: ['-created_at', 'created_at', '-updated_at', '-view_count', '-helpfulness_ratio', 'title', '-title'],
-      size: [6, 12, 24, 48], // KBArticleList's choices
-    }
+    { q: '', category: '', tag: '', status: '', sort: '-created_at', page: 0, size: 25 },
+    { category: idFromList(categories), tag: idFromList(tags), status: STATUSES.map((s) => s.value), sort: SORTS.map((s) => s.value) },
+    categories.length + tags.length,
   );
-  const [searchQuery, setSearchQuery] = list.bind('q');
-  const [selectedCategory, setSelectedCategory] = useState('');
-  const [selectedTags, setSelectedTags] = useState<string[]>([]);
-  const [selectedStatus, setSelectedStatus] = useState('');
-  const [sortBy, setSortBy] = list.bind('sort');
-  const [page, setPage] = list.bind('page');
-  const [rowsPerPage, setRowsPerPage] = list.bind('size');
-  // The box's own text, written to the address shortly after typing stops.
-  const searchBox = useListSearchBox(searchQuery, (text) => {
-    setSearchQuery(text);
-    setPage(0);
-  });
-  const [totalCount, setTotalCount] = useState(0);
+  const { q, category, tag, status, sort, page, size } = list.values;
+  const setFilter = (key: 'q' | 'category' | 'tag' | 'status' | 'sort') => (value: string) => { list.set(key, value); list.set('page', 0); };
+  const searchBox = useListSearchBox(q, setFilter('q'));
+  const filtersActive = Boolean(q || category || tag || status);
 
-  const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
-
-  const loadCategories = useCallback(async () => {
-    try {
-      const response = await ApiService.getKBCategories();
-      setCategories(response.data?.results || response.data || []);
-    } catch (err: any) {
-      logApiError('Failed to load categories:', err);
-    }
+  useEffect(() => {
+    const rows = (response: any) => response.data?.results || response.data || [];
+    ApiService.getKBCategories().then((r) => setCategories(rows(r))).catch((err) => logApiError('Failed to load categories:', err));
+    ApiService.getKBTags().then((r) => setTags(rows(r))).catch((err) => logApiError('Failed to load tags:', err));
+    ApiService.getFeaturedArticles().then((r) => setFeatured(rows(r))).catch((err) => logApiError('Failed to load featured articles:', err));
   }, []);
 
-  const loadTags = useCallback(async () => {
-    try {
-      const response = await ApiService.getKBTags();
-      setTags(response.data?.results || response.data || []);
-    } catch (err: any) {
-      logApiError('Failed to load tags:', err);
-    }
-  }, []);
-
-  const loadFeaturedArticles = useCallback(async () => {
-    try {
-      setFeaturedLoading(true);
-      const response = await ApiService.getFeaturedArticles();
-      setFeaturedArticles(response.data?.results || response.data || []);
-    } catch (err: any) {
-      logApiError('Failed to load featured articles:', err);
-    } finally {
-      setFeaturedLoading(false);
-    }
-  }, []);
-
+  const latest = useRef(0);
   const loadArticles = useCallback(async () => {
+    const request = ++latest.current;
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-
-      const params: any = {
-        page: page + 1,
-        page_size: rowsPerPage,
-        ordering: sortBy,
-      };
-
-      if (selectedStatus) {
-        params.status = selectedStatus;
-      }
-
-      if (searchQuery) {
-        params.search = searchQuery;
-      }
-
-      if (selectedCategory) {
-        params.category = selectedCategory;
-      }
-
-      if (selectedTags.length > 0) {
-        params.tags = selectedTags.join(',');
-      }
-
-      const response: ApiResponse<KBArticle> = await ApiService.getKBArticles(params);
+      const response = await ApiService.getKBArticles({
+        page: page + 1, page_size: size, ordering: sort,
+        ...(q && { search: q }), ...(category && { category }), ...(tag && { tags: tag }), ...(status && { status }),
+      });
+      if (request !== latest.current) return;
       setArticles(response.results || []);
       setTotalCount(response.count || 0);
     } catch (err: any) {
+      if (request !== latest.current) return;
+      if (err.response?.status === 404 && page > 0) {
+        list.set('page', 0);
+        return;
+      }
       logApiError('Failed to load articles:', err);
-      setError(`Failed to load articles: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
+      setError('The articles could not be loaded.');
       setArticles([]);
-      setTotalCount(0);
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
-  }, [page, rowsPerPage, searchQuery, selectedCategory, selectedTags, selectedStatus, sortBy]);
-
-  useEffect(() => {
-    loadCategories();
-    loadTags();
-    loadFeaturedArticles();
-  }, [loadCategories, loadTags, loadFeaturedArticles]);
-
-  useEffect(() => {
-    loadArticles();
-  }, [loadArticles]);
-
-  const handleSearchChange = (query: string) => {
-    searchBox.onChange(query);
-  };
-
-  const handleCategoryChange = (categoryId: string) => {
-    setSelectedCategory(categoryId);
-    setPage(0);
-  };
-
-  const handleTagsChange = (tagIds: string[]) => {
-    setSelectedTags(tagIds);
-    setPage(0);
-  };
-
-  const handleStatusChange = (status: string) => {
-    setSelectedStatus(status);
-    setPage(0);
-  };
-
-  const handleSortChange = (sort: string) => {
-    setSortBy(sort);
-    setPage(0);
-  };
-
-  const handleClearFilters = () => {
-    setSearchQuery('');
-    setSelectedCategory('');
-    setSelectedTags([]);
-    setSelectedStatus('');
-    setSortBy('-created_at');
-    setPage(0);
-  };
-
-  const handlePageChange = (event: unknown, newPage: number) => {
-    setPage(newPage);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleRowsPerPageChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleArticleClick = (article: KBArticle) => {
-    navigate(`/knowledge-base/${article.id}`);
-  };
-
-  const sidebarContent = (
-    <Box sx={{ width: isMobile ? 280 : '100%', pt: isMobile ? 2 : 0 }}>
-      <KBCategoryTree
-        categories={categories}
-        selectedCategoryId={selectedCategory}
-        onCategorySelect={handleCategoryChange}
-      />
-    </Box>
-  );
-
-  // Check if user can create articles (All authenticated users)
-  const canCreateArticles = !!user; // All authenticated users can create articles
+    // list.set keeps its identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, category, tag, status, sort, page, size]);
+  useEffect(() => { loadArticles(); }, [loadArticles]);
 
   return (
     <Box>
-      {/* Header */}
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 3, gap: 2 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          {isMobile && (
-            <IconButton onClick={() => setSidebarOpen(!sidebarOpen)}>
-              <MenuIcon />
-            </IconButton>
-          )}
-          <Box>
-            <Typography variant="h4" component="h1" gutterBottom>
-              Knowledge Base
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              Find answers, tutorials, and helpful guides
-            </Typography>
-          </Box>
-        </Box>
-        <Box sx={{ display: 'flex', gap: 1 }}>
-          {canCreateArticles && (
-            <Button
-              variant="outlined"
-              startIcon={<SettingsIcon />}
-              onClick={() => navigate('/knowledge-base/settings')}
-            >
-              Settings
-            </Button>
-          )}
-          {canCreateArticles && (
-            <Button
-              variant="contained"
-              startIcon={<AddCircle />}
-              onClick={() => navigate('/knowledge-base/new')}
-              sx={{
-                bgcolor: '#FFA500',
-                '&:hover': { bgcolor: '#FF8C00' },
-              }}
-            >
-              New Article
-            </Button>
-          )}
-        </Box>
-      </Box>
-
-      {/* Error Alert */}
-      {error && (
-        <Alert severity="error" sx={{ mb: 3 }} onClose={() => setError('')}>
-          {error}
-        </Alert>
-      )}
-
-      {/* Search Bar */}
-      <KBSearchBar
-        searchQuery={searchBox.value}
-        onSearchChange={handleSearchChange}
-        selectedCategory={selectedCategory}
-        onCategoryChange={handleCategoryChange}
-        selectedTags={selectedTags}
-        onTagsChange={handleTagsChange}
-        selectedStatus={selectedStatus}
-        onStatusChange={handleStatusChange}
-        sortBy={sortBy}
-        onSortChange={handleSortChange}
-        categories={categories}
-        tags={tags}
-        onClearFilters={handleClearFilters}
-      />
-
-      <Grid container spacing={3}>
-        {/* Sidebar - Desktop */}
-        {!isMobile && (
-          <Grid item xs={12} md={3}>
-            <Paper sx={{ position: 'sticky', top: 16 }}>{sidebarContent}</Paper>
-          </Grid>
+      <PageHeader
+        title="Help articles"
+        subtitle="How-tos and answers for the team and for clients."
+        actions={(
+          <>
+            <Button variant="outlined" component={RouterLink} to="/knowledge-base/settings">Categories and Tags</Button>
+            <Button variant="contained" startIcon={<Add />} component={RouterLink} to="/knowledge-base/new">New Article</Button>
+          </>
         )}
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={loadArticles}>Try again</Button>}>{error}</Alert>}
 
-        {/* Main Content */}
-        <Grid item xs={12} md={isMobile ? 12 : 9}>
-          {/* Featured Articles */}
-          <KBFeaturedArticles
-            articles={featuredArticles}
-            loading={featuredLoading}
-            onArticleClick={handleArticleClick}
-          />
-
-          {/* All Articles Section */}
-          <Box sx={{ mb: 3 }}>
-            <Typography variant="h5" gutterBottom sx={{ fontWeight: 600 }}>
-              {selectedCategory
-                ? categories.find(c => c.id === selectedCategory)?.name || 'Articles'
-                : 'All Articles'}
-            </Typography>
-            <Typography variant="body2" color="text.secondary">
-              {totalCount} {totalCount === 1 ? 'article' : 'articles'} found
-            </Typography>
+      {!filtersActive && page === 0 && featured.length > 0 && (
+        <Box component="section" aria-label="Featured articles" sx={{ mb: 3 }}>
+          <Typography variant="subtitle2" component="h2" color="text.secondary" sx={{ mb: 1 }}>Featured</Typography>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: 'repeat(4, 1fr)' }, gap: 2 }}>
+            {featured.slice(0, 4).map((article) => (
+              <Paper
+                key={article.id} component={RouterLink} to={`/knowledge-base/${article.id}`}
+                sx={{ p: 2, minWidth: 0, color: 'text.primary', textDecoration: 'none', '&:hover': { bgcolor: 'action.hover' } }}
+              >
+                <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{article.title}</Typography>
+                <Typography variant="body2" color="text.secondary">{article.category?.name}</Typography>
+              </Paper>
+            ))}
           </Box>
-
-          {/* Article List */}
-          <KBArticleList
-            articles={articles}
-            loading={loading}
-            page={page}
-            rowsPerPage={rowsPerPage}
-            totalCount={totalCount}
-            onPageChange={handlePageChange}
-            onRowsPerPageChange={handleRowsPerPageChange}
-            onArticleClick={handleArticleClick}
-            emptyMessage={
-              searchQuery || selectedCategory || selectedTags.length > 0
-                ? 'No articles match your search criteria'
-                : 'No articles available'
-            }
-          />
-        </Grid>
-      </Grid>
-
-      {/* Mobile Sidebar Drawer */}
-      {isMobile && (
-        <Drawer
-          anchor="left"
-          open={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-          sx={{
-            '& .MuiDrawer-paper': {
-              width: 280,
-            },
-          }}
-        >
-          {sidebarContent}
-        </Drawer>
+        </Box>
       )}
+
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
+          <TextField
+            sx={{ flex: '1 1 240px', maxWidth: { md: 340 } }}
+            inputProps={{ 'aria-label': 'Search articles' }}
+            placeholder="Search articles"
+            value={searchBox.value}
+            onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
+          />
+          <FilterSelect label="Category" value={category} options={[{ value: '', label: 'All' }, ...categories.map((c) => ({ value: c.id, label: c.full_path || c.name }))]} onChange={setFilter('category')} />
+          {tags.length > 0 && <FilterSelect label="Tag" value={tag} options={[{ value: '', label: 'All' }, ...tags.map((t) => ({ value: t.id, label: t.name }))]} onChange={setFilter('tag')} minWidth={110} />}
+          <FilterSelect label="Status" value={status} options={STATUSES} onChange={setFilter('status')} minWidth={110} />
+          <FilterSelect label="Sort by" value={sort} options={SORTS} onChange={setFilter('sort')} />
+        </Box>
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Help articles">
+            <TableHead>
+              <TableRow>
+                <TableCell>Article</TableCell>
+                <TableCell sx={hideBelowSm}>Category</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell sx={hideBelowMd}>For</TableCell>
+                <TableCell sx={hideBelowMd}>Published</TableCell>
+                <TableCell align="right" sx={hideBelowMd}>Views</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {loading && articles.length === 0 ? [0, 1, 2, 3, 4].map((i) => (
+                <TableRow key={i}><TableCell colSpan={6}><Skeleton width={`${80 - i * 8}%`} /></TableCell></TableRow>
+              )) : articles.length === 0 ? (
+                <TableRow><TableCell colSpan={6}>
+                  <EmptyState
+                    icon={<MenuBookOutlined />}
+                    title={filtersActive ? 'No articles match these filters' : 'No articles yet'}
+                    description={filtersActive ? 'Try another word, category or status.' : 'Write down the first answer you give more than once.'}
+                  />
+                </TableCell></TableRow>
+              ) : articles.map((article) => (
+                <TableRow key={article.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/knowledge-base/${article.id}`)}>
+                  <TableCell>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{article.title}</Typography>
+                    <Typography variant="body2" color="text.secondary">{article.excerpt || article.article_number}</Typography>
+                  </TableCell>
+                  <TableCell sx={hideBelowSm}>{article.category?.name}</TableCell>
+                  <TableCell><Chip size="small" label={humanize(article.status)} color={statusTone(article.status === 'published' ? 'Active' : article.status)} /></TableCell>
+                  <TableCell sx={hideBelowMd}>{article.visibility === 'public' ? 'Clients' : 'Team'}</TableCell>
+                  <TableCell sx={hideBelowMd}>{article.published_at ? formatDate(article.published_at) : '—'}</TableCell>
+                  <TableCell align="right" sx={hideBelowMd}>{article.view_count}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+        <TablePagination
+          component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={totalCount} rowsPerPage={size}
+          page={Math.min(page, Math.max(0, Math.ceil(totalCount / size) - 1))}
+          onPageChange={(_, next) => list.set('page', next)}
+          onRowsPerPageChange={(e) => { list.set('size', Number(e.target.value)); list.set('page', 0); }}
+        />
+      </Paper>
     </Box>
   );
 };

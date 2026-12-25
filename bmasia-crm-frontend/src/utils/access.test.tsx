@@ -125,11 +125,6 @@ const UNGUARDED_ALLOWED = [
   '/today', // home page; shows its own notice to an account without a role
   '/profile', // every account's own profile
   '/needs-fixing/:key?', // read-only checks; the server decides what it returns
-  '/my-queue', // placeholder pages
-  '/analytics',
-  '/slas',
-  '/system-status',
-  '/more',
   '*', // the 404 page
 ];
 

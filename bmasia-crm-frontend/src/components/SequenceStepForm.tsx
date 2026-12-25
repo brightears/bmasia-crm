@@ -1,357 +1,128 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-  Button,
-  TextField,
-  GridLegacy as Grid,
-  FormControlLabel,
-  Switch,
-  Typography,
-  Alert,
-  CircularProgress,
-  Autocomplete,
+  Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography,
 } from '@mui/material';
-import {
-  Save,
-  Cancel,
-} from '@mui/icons-material';
-import { SequenceStep, EmailTemplate } from '../types';
+import { EmailTemplate, SequenceStep } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { loadAll } from '../utils/loadAll';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
 interface SequenceStepFormProps {
   open: boolean;
   onClose: () => void;
   onSuccess: () => void;
   sequenceId: string;
+  sequenceType?: string;
   step?: SequenceStep;
   existingSteps: SequenceStep[];
 }
 
-interface FormData {
-  step_number: number;
-  name: string;
-  email_template: string;
-  delay_days: number;
-  is_active: boolean;
-}
+const wholeNumber = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text) : NaN);
 
-const SequenceStepForm: React.FC<SequenceStepFormProps> = ({
-  open,
-  onClose,
-  onSuccess,
-  sequenceId,
-  step,
-  existingSteps,
-}) => {
-  const [formData, setFormData] = useState<FormData>({
-    step_number: 1,
-    name: '',
-    email_template: '',
-    delay_days: 0,
-    is_active: true,
-  });
+/** What the days count from: the server starts the automatic types by the days of their first email. */
+const daysHint = (first: boolean, type?: string) => {
+  if (!first) return 'After the email before it.';
+  if (type === 'auto_renewal') return 'Days before the contract ends.';
+  if (type === 'auto_payment') return 'Days after the invoice was due.';
+  return 'After the contact is added.';
+};
 
-  const [emailTemplates, setEmailTemplates] = useState<EmailTemplate[]>([]);
-  const [selectedTemplate, setSelectedTemplate] = useState<EmailTemplate | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadingTemplates, setLoadingTemplates] = useState(false);
+const SequenceStepForm: React.FC<SequenceStepFormProps> = ({ open, onClose, onSuccess, sequenceId, sequenceType, step, existingSteps }) => {
+  const [form, setForm] = useState({ position: '1', name: '', template: '', delay: '0', active: true });
+  const [templates, setTemplates] = useState<EmailTemplate[]>([]);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [errors, setErrors] = useState<Partial<Record<'position' | 'name' | 'template' | 'delay', string>>>({});
 
-  // Load email templates on mount
   useEffect(() => {
-    if (open) {
-      loadEmailTemplates();
-    }
-  }, [open]);
-
-  // Set form data when step changes
-  useEffect(() => {
-    if (step) {
-      setFormData({
-        step_number: step.step_number || 1,
-        name: step.name || '',
-        email_template: step.email_template || '',
-        delay_days: step.delay_days || 0,
-        is_active: step.is_active ?? true,
-      });
-
-      // Find and set the selected template
-      const template = emailTemplates.find((t) => t.id === step.email_template);
-      setSelectedTemplate(template || null);
-    } else {
-      // Calculate next step number for new steps
-      const maxStepNumber = existingSteps.reduce((max, s) => Math.max(max, s.step_number), 0);
-      setFormData({
-        step_number: maxStepNumber + 1,
-        name: '',
-        email_template: '',
-        delay_days: 0,
-        is_active: true,
-      });
-      setSelectedTemplate(null);
-    }
+    if (!open) return;
+    setForm(step ? {
+      position: String(step.step_number), name: step.name, template: step.email_template || '', delay: String(step.delay_days), active: step.is_active,
+    } : {
+      position: String(Math.max(0, ...existingSteps.map((s) => s.step_number)) + 1), name: '', template: '', delay: '0', active: true,
+    });
     setError('');
     setErrors({});
-  }, [step, existingSteps, open, emailTemplates]);
-
-  const loadEmailTemplates = async () => {
-    try {
-      setLoadingTemplates(true);
-      const response = await ApiService.getEmailTemplates({ is_active: true });
-      setEmailTemplates(response.results || []);
-    } catch (err: any) {
+    loadAll<EmailTemplate>((params) => ApiService.getEmailTemplates({ ...params, ordering: 'name' })).then(setTemplates).catch((err) => {
       logApiError('Failed to load email templates:', err);
-      setError('Failed to load email templates');
-    } finally {
-      setLoadingTemplates(false);
-    }
+      setError('The email templates could not be loaded. Close this window and try again.');
+    });
+    // Only when it opens: templates arriving later must not undo what is typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const change = (key: keyof typeof form) => (value: string | boolean) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setErrors((prev) => ({ ...prev, [key]: undefined }));
   };
 
-  const validateForm = (): boolean => {
-    const newErrors: Record<string, string> = {};
+  // Templates in use, plus the one this email already has, even when that has been switched off.
+  const choices = templates.filter((t) => t.is_active || t.id === step?.email_template);
+  const chosen = templates.find((t) => t.id === form.template);
 
-    if (!formData.name.trim()) {
-      newErrors.name = 'Step name is required';
-    } else if (formData.name.length > 200) {
-      newErrors.name = 'Step name must be 200 characters or less';
-    }
-
-    if (!formData.email_template) {
-      newErrors.email_template = 'Email template is required';
-    }
-
-    if (formData.step_number < 1) {
-      newErrors.step_number = 'Step number must be at least 1';
-    } else if (!step) {
-      // Only validate uniqueness for new steps
-      const isDuplicate = existingSteps.some((s) => s.step_number === formData.step_number);
-      if (isDuplicate) {
-        newErrors.step_number = 'Step number already exists. Please choose a different number.';
-      }
-    }
-
-    if (formData.delay_days < 0) {
-      newErrors.delay_days = 'Delay days must be 0 or greater';
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
-
-  const handleSubmit = async () => {
-    if (!validateForm()) return;
-
-    setLoading(true);
+  const save = async () => {
+    const position = wholeNumber(form.position);
+    const delay = wholeNumber(form.delay);
+    const found: typeof errors = {
+      name: form.name.trim() ? undefined : 'Enter a name.',
+      template: form.template ? undefined : 'Choose a template.',
+      position: !(position >= 1) ? 'Enter 1 or more.'
+        : existingSteps.some((s) => s.id !== step?.id && s.step_number === position) ? 'Another email already has this position.' : undefined,
+      delay: delay >= 0 ? undefined : 'Enter a number of days, 0 or more.',
+    };
+    setErrors(found);
+    if (Object.values(found).some(Boolean)) return;
+    setSaving(true);
     setError('');
-
     try {
-      const submitData = {
-        sequence: sequenceId,
-        step_number: formData.step_number,
-        name: formData.name,
-        email_template: formData.email_template,
-        delay_days: formData.delay_days,
-        is_active: formData.is_active,
-      };
-
-      if (step) {
-        await ApiService.updateSequenceStep(step.id, submitData);
-      } else {
-        await ApiService.createSequenceStep(submitData);
-      }
-
+      const data = { sequence: sequenceId, step_number: position, name: form.name.trim(), email_template: form.template, delay_days: delay, is_active: form.active };
+      if (step) await ApiService.updateSequenceStep(step.id, data);
+      else await ApiService.createSequenceStep(data);
       onSuccess();
-    } catch (err: any) {
-      logApiError('Step save error:', err);
-      if (err.response?.data) {
-        if (typeof err.response.data === 'object') {
-          const fieldErrors: Record<string, string> = {};
-          Object.keys(err.response.data).forEach((field) => {
-            if (Array.isArray(err.response.data[field])) {
-              fieldErrors[field] = err.response.data[field][0];
-            } else {
-              fieldErrors[field] = err.response.data[field];
-            }
-          });
-          setErrors(fieldErrors);
-        } else {
-          setError(err.response.data.message || 'Failed to save step');
-        }
-      } else {
-        setError('Failed to save step. Please try again.');
-      }
+    } catch (err) {
+      logApiError('Automation email save error:', err);
+      setError(apiErrorMessage(err, 'The email could not be saved. Please try again.'));
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleClose = () => {
-    if (!loading) {
-      onClose();
-    }
-  };
-
-  const handleFieldChange = (field: keyof FormData, value: any) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-
-    if (errors[field]) {
-      setErrors((prev) => ({
-        ...prev,
-        [field]: '',
-      }));
-    }
-  };
-
-  const handleTemplateChange = (_event: any, newValue: EmailTemplate | null) => {
-    setSelectedTemplate(newValue);
-    if (newValue) {
-      handleFieldChange('email_template', newValue.id);
-    } else {
-      handleFieldChange('email_template', '');
+      setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
-      <DialogTitle>
-        <Typography variant="h6">
-          {step ? 'Edit Step' : 'Add Step'}
-        </Typography>
-      </DialogTitle>
-
-      <DialogContent dividers>
-        {error && (
-          <Alert severity="error" sx={{ mb: 2 }}>
-            {error}
-          </Alert>
-        )}
-
-        {loadingTemplates && (
-          <Alert severity="info" sx={{ mb: 2 }}>
-            <CircularProgress size={16} sx={{ mr: 1 }} />
-            Loading email templates...
-          </Alert>
-        )}
-
-        <Grid container spacing={3}>
-          <Grid item xs={12}>
+    <Dialog open={open} onClose={(_, reason) => { if (!saving && reason !== 'backdropClick') onClose(); }} maxWidth="sm" fullWidth aria-labelledby="automation-email-title">
+      <DialogTitle id="automation-email-title">{step ? 'Edit email' : 'Add email'}</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2.5} sx={{ pt: 1 }}>
+          {error && <Alert severity="error">{error}</Alert>}
+          <TextField
+            label="Name" required autoFocus fullWidth value={form.name} error={Boolean(errors.name)} inputProps={{ maxLength: 200 }}
+            helperText={errors.name || 'For your own overview; the client does not see it.'} onChange={(e) => change('name')(e.target.value)}
+          />
+          <TextField
+            select label="Email template" required fullWidth value={choices.some((t) => t.id === form.template) ? form.template : ''}
+            error={Boolean(errors.template)} helperText={errors.template || (chosen ? `Subject: ${chosen.subject}` : ' ')} onChange={(e) => change('template')(e.target.value)}
+          >
+            {choices.length === 0 && <MenuItem value="" disabled>No active templates</MenuItem>}
+            {choices.map((t) => <MenuItem key={t.id} value={t.id} sx={{ whiteSpace: 'normal' }}>{t.name}{t.is_active ? '' : ' (inactive)'}</MenuItem>)}
+          </TextField>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2.5}>
             <TextField
-              fullWidth
-              label="Step Number"
-              type="number"
-              value={formData.step_number}
-              onChange={(e) => handleFieldChange('step_number', parseInt(e.target.value) || 1)}
-              error={!!errors.step_number}
-              helperText={errors.step_number || 'Order in sequence (1, 2, 3, ...)'}
-              required
-              size="medium"
-              inputProps={{ min: 1 }}
-              disabled={!!step} // Read-only when editing
+              label="Position" required fullWidth value={form.position} error={Boolean(errors.position)} helperText={errors.position || '1 is sent first.'}
+              inputProps={{ inputMode: 'numeric' }} onChange={(e) => change('position')(e.target.value)}
             />
-          </Grid>
-
-          <Grid item xs={12}>
             <TextField
-              fullWidth
-              label="Step Name"
-              value={formData.name}
-              onChange={(e) => handleFieldChange('name', e.target.value)}
-              error={!!errors.name}
-              helperText={errors.name || "e.g., 'Welcome Email', 'Day 3 Tips'"}
-              required
-              size="medium"
-              inputProps={{ maxLength: 200 }}
+              label="Days to wait" required fullWidth value={form.delay} error={Boolean(errors.delay)} helperText={errors.delay || daysHint(!existingSteps.some((s) => s.id !== step?.id && s.step_number < wholeNumber(form.position)), sequenceType)}
+              inputProps={{ inputMode: 'numeric' }} onChange={(e) => change('delay')(e.target.value)}
             />
-          </Grid>
-
-          <Grid item xs={12}>
-            <Autocomplete
-              options={emailTemplates}
-              value={selectedTemplate}
-              onChange={handleTemplateChange}
-              getOptionLabel={(option) => option.name}
-              renderInput={(params) => (
-                <TextField
-                  {...params}
-                  label="Email Template"
-                  error={!!errors.email_template}
-                  helperText={errors.email_template || 'Select the email template to send for this step'}
-                  required
-                  size="medium"
-                />
-              )}
-              loading={loadingTemplates}
-              disabled={loadingTemplates}
-            />
-          </Grid>
-
-          <Grid item xs={12}>
-            <TextField
-              fullWidth
-              label="Delay (days)"
-              type="number"
-              value={formData.delay_days}
-              onChange={(e) => handleFieldChange('delay_days', parseInt(e.target.value) || 0)}
-              error={!!errors.delay_days}
-              helperText={errors.delay_days || 'Days to wait after previous step (0 for immediate)'}
-              required
-              size="medium"
-              inputProps={{ min: 0 }}
-            />
-          </Grid>
-
-          <Grid item xs={12}>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={formData.is_active}
-                  onChange={(e) => handleFieldChange('is_active', e.target.checked)}
-                  color="primary"
-                />
-              }
-              label="Active"
-            />
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', ml: 4 }}>
-              Inactive steps are skipped during execution
-            </Typography>
-          </Grid>
-
-          {formData.step_number === 1 && (
-            <Grid item xs={12}>
-              <Alert severity="info">
-                Step 1 will be sent {formData.delay_days === 0 ? 'immediately' : `${formData.delay_days} day${formData.delay_days !== 1 ? 's' : ''} after`} enrollment.
-              </Alert>
-            </Grid>
-          )}
-
-          {formData.step_number > 1 && (
-            <Grid item xs={12}>
-              <Alert severity="info">
-                This step will be sent {formData.delay_days === 0 ? 'immediately' : `${formData.delay_days} day${formData.delay_days !== 1 ? 's' : ''}`} after the previous step.
-              </Alert>
-            </Grid>
-          )}
-        </Grid>
+          </Stack>
+          <div>
+            <FormControlLabel control={<Switch checked={form.active} onChange={(e) => change('active')(e.target.checked)} />} label="Active" />
+            <Typography variant="body2" color="text.secondary">An inactive email is left out.</Typography>
+          </div>
+        </Stack>
       </DialogContent>
-
-      <DialogActions sx={{ p: 2, gap: 1 }}>
-        <Button onClick={handleClose} disabled={loading} startIcon={<Cancel />}>
-          Cancel
-        </Button>
-        <Button
-          onClick={handleSubmit}
-          variant="contained"
-          disabled={loading || loadingTemplates}
-          startIcon={loading ? <CircularProgress size={20} /> : <Save />}
-          sx={{ backgroundColor: '#FFA500', '&:hover': { backgroundColor: '#FF8C00' } }}
-        >
-          {loading ? 'Saving...' : step ? 'Update Step' : 'Add Step'}
-        </Button>
+      <DialogActions>
+        <Button onClick={onClose} disabled={saving}>Cancel</Button>
+        <Button variant="contained" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button>
       </DialogActions>
     </Dialog>
   );

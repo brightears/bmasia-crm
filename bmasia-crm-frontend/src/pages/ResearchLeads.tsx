@@ -25,7 +25,7 @@ import { CheckCircle, Cancel, TravelExploreOutlined } from '@mui/icons-material'
 import { Link as RouterLink } from 'react-router-dom';
 import { ResearchLead } from '../types';
 import ApiService from '../services/api';
-import { logApiError } from '../utils/logApiError';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
 
 type LeadStatus = ResearchLead['status'] | '';
 
@@ -146,7 +146,7 @@ const ResearchLeads: React.FC = () => {
       await load();
     } catch (err) {
       logApiError('Approve research lead failed', err);
-      setToast('Could not approve this lead.');
+      setToast(apiErrorMessage(err, 'Could not approve this lead.'));
     } finally {
       setBusyId(null);
     }
@@ -162,7 +162,7 @@ const ResearchLeads: React.FC = () => {
       await load();
     } catch (err) {
       logApiError('Reject research lead failed', err);
-      setToast('Could not reject this lead.');
+      setToast(apiErrorMessage(err, 'Could not reject this lead.'));
     } finally {
       setBusyId(null);
     }
@@ -177,7 +177,8 @@ const ResearchLeads: React.FC = () => {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 820 }}>
         Each week Claude searches the news for hotel openings, retail launches and QSR expansions in our markets.
         Approving a lead creates the company and an opportunity. If a public business email was found, the lead
-        enters your prospect sequences, and every email still waits in AI email drafts for your approval.
+        enters your prospect sequences. Emails the AI writes there wait in AI email drafts for your approval; a step
+        that sends a fixed email goes out without a review.
       </Typography>
 
       <Tabs value={status} onChange={(_, v) => setStatus(v)} sx={{ mb: 2 }}>
@@ -267,7 +268,7 @@ const ResearchLeads: React.FC = () => {
                 {lead.status === 'approved' && lead.opportunity && (
                   <Typography variant="body2" sx={{ mt: 1 }}>
                     Opportunity:{' '}
-                    <Link component={RouterLink} to={`/opportunities?highlight=${lead.opportunity}`}>
+                    <Link component={RouterLink} to={`/opportunities/${lead.opportunity}`}>
                       {lead.opportunity_name}
                     </Link>
                     {lead.reviewed_by_name ? ` · approved by ${lead.reviewed_by_name}` : ''}

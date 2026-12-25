@@ -177,8 +177,8 @@ const UserForm: React.FC<UserFormProps> = ({
           first_name: formData.first_name,
           last_name: formData.last_name,
           role: formData.role,
-          phone: formData.phone || undefined,
-          department: formData.department || undefined,
+          phone: formData.phone,
+          department: formData.department,
           is_active: formData.is_active,
         };
 
@@ -231,10 +231,9 @@ const UserForm: React.FC<UserFormProps> = ({
     }
   };
 
-  const handleClose = () => {
-    if (!loading) {
-      onClose();
-    }
+  const handleClose = (_?: unknown, reason?: string) => {
+    // A click beside the form must not throw away what was typed.
+    if (!loading && reason !== 'backdropClick') onClose();
   };
 
   const handleFieldChange = (field: keyof UserFormData, value: any) => {
@@ -258,15 +257,8 @@ const UserForm: React.FC<UserFormProps> = ({
       onClose={handleClose}
       maxWidth="md"
       fullWidth
-      PaperProps={{
-        sx: { minHeight: '80vh' }
-      }}
     >
-      <DialogTitle>
-        <Typography variant="h6">
-          {user ? 'Edit User' : 'New User'}
-        </Typography>
-      </DialogTitle>
+      <DialogTitle>{user ? 'Edit user' : 'New user'}</DialogTitle>
 
       <DialogContent dividers>
         {error && (
@@ -290,7 +282,7 @@ const UserForm: React.FC<UserFormProps> = ({
               value={formData.username}
               onChange={(e) => handleFieldChange('username', e.target.value)}
               error={!!errors.username}
-              helperText={errors.username || (user ? 'Username cannot be changed' : 'Unique identifier for login')}
+              helperText={errors.username || (user ? 'Username cannot be changed' : 'Used to sign in. Letters, numbers and _')}
               required={!user}
               disabled={!!user}
               size="medium"
@@ -364,6 +356,7 @@ const UserForm: React.FC<UserFormProps> = ({
                 endAdornment: (
                   <InputAdornment position="end">
                     <IconButton
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                       onClick={() => setShowPassword(!showPassword)}
                       edge="end"
                     >
@@ -390,6 +383,7 @@ const UserForm: React.FC<UserFormProps> = ({
                 endAdornment: (
                   <InputAdornment position="end">
                     <IconButton
+                      aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
                       onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                       edge="end"
                     >
@@ -412,8 +406,9 @@ const UserForm: React.FC<UserFormProps> = ({
 
           <Grid item xs={12} sm={6}>
             <FormControl fullWidth error={!!errors.role} size="medium">
-              <InputLabel>Role *</InputLabel>
+              <InputLabel id="user-role">Role *</InputLabel>
               <Select
+                labelId="user-role"
                 value={formData.role}
                 onChange={(e) => handleFieldChange('role', e.target.value)}
                 label="Role *"
@@ -441,7 +436,7 @@ const UserForm: React.FC<UserFormProps> = ({
               onChange={(e) => handleFieldChange('department', e.target.value)}
               error={!!errors.department}
               helperText={errors.department}
-              placeholder="e.g., Sales, IT, Operations"
+              placeholder="For example Operations"
               size="medium"
             />
           </Grid>
@@ -491,7 +486,7 @@ const UserForm: React.FC<UserFormProps> = ({
                   <Box>
                     <Typography variant="body2">Active</Typography>
                     <Typography variant="caption" color="text.secondary">
-                      Inactive users cannot log in to the system
+                      People who are not active cannot sign in
                     </Typography>
                   </Box>
                 }
@@ -503,7 +498,7 @@ const UserForm: React.FC<UserFormProps> = ({
 
       <DialogActions sx={{ p: 2, gap: 1 }}>
         <Button
-          onClick={handleClose}
+          onClick={() => handleClose()}
           disabled={loading}
           startIcon={<Cancel />}
         >
@@ -514,14 +509,8 @@ const UserForm: React.FC<UserFormProps> = ({
           variant="contained"
           disabled={loading}
           startIcon={loading ? <CircularProgress size={20} /> : <Save />}
-          sx={{
-            bgcolor: '#FFA500',
-            '&:hover': {
-              bgcolor: '#FF8C00',
-            },
-          }}
         >
-          {loading ? 'Saving...' : (user ? 'Update User' : 'Create User')}
+          {loading ? 'Saving…' : (user ? 'Save' : 'Create User')}
         </Button>
       </DialogActions>
     </Dialog>

@@ -1,509 +1,160 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import {
-  Box,
-  Typography,
-  Button,
-  Chip,
-  IconButton,
-  Alert,
-  CircularProgress,
-  Paper,
-  Divider,
-  Card,
-  CardContent,
-  CardActionArea,
-  Link as MuiLink,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogActions,
-} from '@mui/material';
-import { GridLegacy as Grid } from '@mui/material';
-import {
-  ArrowBack,
-  Visibility,
-  Person,
-  CalendarToday,
-  Update,
-  GetApp,
-  Article as ArticleIcon,
-  Edit,
-  Delete,
-  PictureAsPdf,
-} from '@mui/icons-material';
-import { useNavigate, useParams } from 'react-router-dom';
-import { formatDistanceToNow, format } from 'date-fns';
-import DOMPurify from 'dompurify';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, Box, Button, Chip, Link, Skeleton, Stack, Typography } from '@mui/material';
+import { AttachFile, ThumbDownOutlined, ThumbUpOutlined } from '@mui/icons-material';
+import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
 import { KBArticle } from '../types';
 import ApiService from '../services/api';
-import { useAuth } from '../contexts/AuthContext';
-import KBVotingButtons from '../components/KBVotingButtons';
-import { logApiError } from '../utils/logApiError';
+import SafeHtml from '../components/SafeHtml';
+import { ConfirmDialog, DetailField, PageHeader, SectionCard } from '../components/ui';
+import { formatDate, humanize, statusTone } from '../theme';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+
+const fileSize = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
 const KnowledgeBaseArticle: React.FC = () => {
   const navigate = useNavigate();
-  const { id } = useParams<{ id: string }>();
-  const { user } = useAuth();
+  const { id = '' } = useParams<{ id: string }>();
   const [article, setArticle] = useState<KBArticle | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [vote, setVote] = useState<boolean | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadArticle = useCallback(async () => {
-    if (!id) return;
-
+    setLoading(true);
+    setError('');
+    setVote(null);
     try {
-      setLoading(true);
-      setError('');
-      const data = await ApiService.getKBArticle(id);
-      setArticle(data);
-
-      // Record view
-      try {
-        await ApiService.recordArticleView(id);
-      } catch (err) {
-        // Silent fail - view tracking is not critical
-        logApiError('Failed to record view:', err);
-      }
+      setArticle(await ApiService.getKBArticle(id));
+      ApiService.recordArticleView(id).catch((err) => logApiError('Failed to record view:', err));
     } catch (err: any) {
       logApiError('Failed to load article:', err);
-      setError(`Failed to load article: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
+      setArticle(null);
+      setError(err.response?.status === 404 ? 'This article does not exist, or it was deleted.' : 'The article could not be loaded.');
     } finally {
       setLoading(false);
     }
   }, [id]);
+  useEffect(() => { loadArticle(); }, [loadArticle]);
 
-  useEffect(() => {
-    loadArticle();
-  }, [loadArticle]);
-
-  const handleVote = async (articleId: string, isHelpful: boolean) => {
-    await ApiService.rateArticle(articleId, isHelpful);
-    // Reload article to get updated counts
-    await loadArticle();
+  const rate = async (helpful: boolean) => {
+    setError('');
+    try {
+      const counts = await ApiService.rateArticle(id, helpful);
+      setVote(helpful);
+      setArticle((a) => a && {
+        ...a, helpful_count: counts.helpful_count, not_helpful_count: counts.not_helpful_count, helpfulness_ratio: counts.helpfulness_ratio,
+      });
+    } catch (err) {
+      logApiError('Failed to submit vote:', err);
+      setError(apiErrorMessage(err, 'Your answer could not be saved.'));
+    }
   };
 
-  const handleDownloadPDF = async () => {
-    if (!article || !id) return;
+  const downloadPdf = async () => {
+    if (!article) return;
     try {
-      const blob = await ApiService.downloadKBArticlePDF(id);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      const safeNumber = (article.article_number || 'KB').replace(/[^a-zA-Z0-9_\-]/g, '_');
-      const safeSlug = (article.slug || 'article').replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 60);
-      link.download = `${safeNumber}_${safeSlug}.pdf`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const url = window.URL.createObjectURL(await ApiService.downloadKBArticlePDF(id));
+      const anchor = document.createElement('a');
+      const safe = (text: string) => text.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+      anchor.href = url;
+      anchor.download = `${safe(article.article_number || 'KB')}_${safe(article.slug || 'article')}.pdf`;
+      anchor.click();
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setError('Failed to download PDF');
+      logApiError('Failed to download PDF:', err);
+      setError('The PDF could not be made. Please try again.');
     }
   };
 
-  const handleRelatedArticleClick = (relatedArticle: KBArticle) => {
-    navigate(`/knowledge-base/${relatedArticle.id}`);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const formatDate = (dateString: string): string => {
-    try {
-      return format(new Date(dateString), 'd MMMM yyyy');
-    } catch {
-      return dateString;
-    }
-  };
-
-  const formatRelativeTime = (dateString: string): string => {
-    try {
-      return formatDistanceToNow(new Date(dateString), { addSuffix: true });
-    } catch {
-      return dateString;
-    }
-  };
-
-  const formatFileSize = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return Math.round((bytes / Math.pow(k, i)) * 100) / 100 + ' ' + sizes[i];
-  };
-
-  if (loading) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress sx={{ color: '#FFA500' }} />
-      </Box>
-    );
+  const crumbs = [{ label: 'Help articles', to: '/knowledge-base' }];
+  if (loading) return <Box><PageHeader title="Article" breadcrumbs={crumbs} /><Skeleton variant="rounded" height={320} /></Box>;
+  if (!article) {
+    return <Box><PageHeader title="Article" breadcrumbs={crumbs} /><Alert severity="error" action={<Button color="inherit" size="small" onClick={loadArticle}>Try again</Button>}>{error}</Alert></Box>;
   }
 
-  if (error || !article) {
-    return (
-      <Box>
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {error || 'Article not found'}
-        </Alert>
-        <Button startIcon={<ArrowBack />} onClick={() => navigate('/knowledge-base')}>
-          Back to Knowledge Base
-        </Button>
-      </Box>
-    );
-  }
-
-  // Sanitize HTML content
-  const sanitizedContent = DOMPurify.sanitize(article.content, {
-    ALLOWED_TAGS: [
-      'p',
-      'br',
-      'strong',
-      'em',
-      'u',
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'ul',
-      'ol',
-      'li',
-      'a',
-      'img',
-      'table',
-      'thead',
-      'tbody',
-      'tr',
-      'th',
-      'td',
-      'code',
-      'pre',
-      'blockquote',
-      'hr',
-    ],
-    ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'id'],
-  });
-
-  // Check if user can edit (All authenticated users)
-  const canEdit = !!user; // All authenticated users can edit any article
-
-  const handleDelete = async () => {
-    if (!id) return;
-    try {
-      setDeleteLoading(true);
-      await ApiService.deleteKBArticle(id);
-      navigate('/knowledge-base');
-    } catch (err) {
-      setError('Failed to delete article');
-      setDeleteDialogOpen(false);
-    } finally {
-      setDeleteLoading(false);
-    }
-  };
-
+  const votes = article.helpful_count + article.not_helpful_count;
   return (
     <Box>
-      {/* Back and Edit Buttons */}
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Button
-          startIcon={<ArrowBack />}
-          onClick={() => navigate('/knowledge-base')}
-        >
-          Back to Knowledge Base
-        </Button>
-        <Box sx={{ display: 'flex', gap: 1 }}>
-          <Button
-            variant="outlined"
-            startIcon={<PictureAsPdf />}
-            onClick={handleDownloadPDF}
-            sx={{
-              borderColor: '#FFA500',
-              color: '#FFA500',
-              '&:hover': { borderColor: '#FF8C00', bgcolor: 'rgba(255, 165, 0, 0.08)' },
-            }}
-          >
-            Download PDF
-          </Button>
-          {canEdit && (
-            <Button
-              variant="contained"
-              startIcon={<Edit />}
-              onClick={() => navigate(`/knowledge-base/${id}/edit`)}
-              sx={{
-                bgcolor: '#FFA500',
-                '&:hover': { bgcolor: '#FF8C00' },
-              }}
-            >
-              Edit Article
-            </Button>
-          )}
-          {canEdit && (
-            <Button
-              variant="outlined"
-              startIcon={<Delete />}
-              onClick={() => setDeleteDialogOpen(true)}
-              color="error"
-            >
-              Delete
-            </Button>
-          )}
-        </Box>
-      </Box>
+      <PageHeader
+        title={article.title}
+        subtitle={article.excerpt || undefined}
+        breadcrumbs={[...crumbs, { label: article.article_number }]}
+        meta={(
+          <>
+            <Chip size="small" label={humanize(article.status)} color={statusTone(article.status === 'published' ? 'Active' : article.status)} />
+            <Chip size="small" variant="outlined" label={article.visibility === 'public' ? 'For clients' : 'Team only'} />
+            {article.tags.map((tag) => <Chip key={tag.id} size="small" variant="outlined" label={tag.name} />)}
+          </>
+        )}
+        actions={(
+          <>
+            <Button color="error" onClick={() => setDeleting(true)}>Delete</Button>
+            <Button variant="outlined" onClick={downloadPdf}>Download PDF</Button>
+            <Button variant="contained" component={RouterLink} to={`/knowledge-base/${id}/edit`}>Edit</Button>
+          </>
+        )}
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
 
-      <Grid container spacing={3}>
-        {/* Main Content */}
-        <Grid item xs={12} md={9}>
-          <Paper sx={{ p: 4 }}>
-            {/* Header */}
-            <Box sx={{ mb: 4 }}>
-              {/* Category Badge */}
-              <Chip
-                label={article.category.name}
-                sx={{
-                  mb: 2,
-                  bgcolor: 'rgba(255, 165, 0, 0.1)',
-                  color: '#FFA500',
-                  fontWeight: 500,
-                }}
-              />
-
-              {/* Title */}
-              <Typography variant="h3" component="h1" gutterBottom sx={{ fontWeight: 600 }}>
-                {article.title}
-              </Typography>
-
-              {/* Metadata */}
-              <Box
-                sx={{
-                  display: 'flex',
-                  gap: 3,
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
-                  color: 'text.secondary',
-                  mb: 2,
-                }}
-              >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  <Person sx={{ fontSize: 18 }} />
-                  <Typography variant="body2">{article.author.full_name || article.author.username}</Typography>
-                </Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  <CalendarToday sx={{ fontSize: 18 }} />
-                  <Typography variant="body2">{formatDate(article.published_at || article.created_at)}</Typography>
-                </Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  <Update sx={{ fontSize: 18 }} />
-                  <Typography variant="body2">Updated {formatRelativeTime(article.updated_at)}</Typography>
-                </Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  <Visibility sx={{ fontSize: 18 }} />
-                  <Typography variant="body2">{article.view_count} views</Typography>
-                </Box>
-              </Box>
-
-              {/* Tags */}
-              {article.tags.length > 0 && (
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mb: 2 }}>
-                  {article.tags.map((tag) => (
-                    <Chip
-                      key={tag.id}
-                      label={tag.name}
-                      size="small"
-                      sx={{
-                        bgcolor: tag.color || '#FFA500',
-                        color: 'white',
-                      }}
-                    />
-                  ))}
-                </Box>
-              )}
-            </Box>
-
-            <Divider sx={{ mb: 4 }} />
-
-            {/* Article Content */}
-            <Box
-              sx={{
-                '& img': { maxWidth: '100%', height: 'auto' },
-                '& table': { width: '100%', borderCollapse: 'collapse' },
-                '& th, & td': { border: '1px solid #ddd', padding: '8px', textAlign: 'left' },
-                '& th': { bgcolor: '#f5f5f5', fontWeight: 600 },
-                '& code': {
-                  bgcolor: '#f5f5f5',
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                  fontFamily: 'monospace',
-                },
-                '& pre': {
-                  bgcolor: '#f5f5f5',
-                  padding: '16px',
-                  borderRadius: '8px',
-                  overflow: 'auto',
-                },
-                '& blockquote': {
-                  borderLeft: '4px solid #FFA500',
-                  pl: 2,
-                  my: 2,
-                  color: 'text.secondary',
-                },
-                '& a': { color: '#FFA500', textDecoration: 'none', '&:hover': { textDecoration: 'underline' } },
-                '& .ql-align-center': { textAlign: 'center' },
-                '& .ql-align-right': { textAlign: 'right' },
-                '& .ql-align-justify': { textAlign: 'justify' },
-              }}
-              dangerouslySetInnerHTML={{ __html: sanitizedContent }}
-            />
-
-            {/* Attachments */}
-            {article.attachments && article.attachments.length > 0 && (
-              <Box sx={{ mt: 4 }}>
-                <Divider sx={{ mb: 3 }} />
-                <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
-                  Attachments
-                </Typography>
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                  {article.attachments.map((attachment: any) => (
-                    <Button
-                      key={attachment.id}
-                      variant="outlined"
-                      startIcon={<GetApp />}
-                      href={attachment.file}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      sx={{
-                        justifyContent: 'flex-start',
-                        borderColor: '#FFA500',
-                        color: '#FFA500',
-                        '&:hover': { borderColor: '#FF8C00', bgcolor: 'rgba(255, 165, 0, 0.08)' },
-                      }}
-                    >
-                      {attachment.name} ({formatFileSize(attachment.size)})
-                    </Button>
-                  ))}
-                </Box>
-              </Box>
-            )}
-
-            <Divider sx={{ my: 4 }} />
-
-            {/* Voting Buttons */}
-            <KBVotingButtons
-              articleId={article.id}
-              helpfulCount={article.helpful_count}
-              notHelpfulCount={article.not_helpful_count}
-              onVote={handleVote}
-            />
-          </Paper>
-        </Grid>
-
-        {/* Sidebar */}
-        <Grid item xs={12} md={3}>
-          {/* Related Articles */}
-          {article.related_articles && article.related_articles.length > 0 && (
-            <Paper sx={{ p: 2 }}>
-              <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
-                Related Articles
-              </Typography>
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {article.related_articles.map((relatedArticle) => (
-                  <Card key={relatedArticle.id} variant="outlined">
-                    <CardActionArea onClick={() => handleRelatedArticleClick(relatedArticle)}>
-                      <CardContent sx={{ p: 2 }}>
-                        <Typography variant="body2" fontWeight={500} gutterBottom>
-                          {relatedArticle.title}
-                        </Typography>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                          <Chip
-                            label={relatedArticle.category.name}
-                            size="small"
-                            sx={{ fontSize: '0.7rem', height: 20 }}
-                          />
-                          <Typography variant="caption" color="text.secondary">
-                            {relatedArticle.view_count} views
-                          </Typography>
-                        </Box>
-                      </CardContent>
-                    </CardActionArea>
-                  </Card>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'minmax(0, 1fr) 280px' }, gap: 3, alignItems: 'start' }}>
+        <Stack spacing={3} sx={{ minWidth: 0 }}>
+          <SectionCard>
+            <SafeHtml html={article.content} />
+            {(article.attachments || []).length > 0 && (
+              <Box sx={{ mt: 3, pt: 2, borderTop: 1, borderColor: 'divider' }}>
+                <Typography variant="subtitle2" component="h2" sx={{ mb: 1 }}>Files</Typography>
+                {article.attachments!.map((file) => (
+                  <Box key={file.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
+                    <AttachFile fontSize="small" color="action" />
+                    <Link href={file.file} target="_blank" rel="noopener noreferrer" color="inherit" sx={{ overflowWrap: 'anywhere' }}>{file.name}</Link>
+                    <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{fileSize(file.size)}</Typography>
+                  </Box>
                 ))}
               </Box>
-            </Paper>
-          )}
-
-          {/* Article Info */}
-          <Paper sx={{ p: 2, mt: 2 }}>
-            <Typography variant="h6" gutterBottom sx={{ fontWeight: 600 }}>
-              Article Info
-            </Typography>
-            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-              <Box>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Article Number
-                </Typography>
-                <Typography variant="body2" fontWeight={500}>
-                  {article.article_number}
-                </Typography>
-              </Box>
-              <Divider />
-              <Box>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Published
-                </Typography>
-                <Typography variant="body2" fontWeight={500}>
-                  {formatDate(article.published_at || article.created_at)}
-                </Typography>
-              </Box>
-              <Divider />
-              <Box>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Last Updated
-                </Typography>
-                <Typography variant="body2" fontWeight={500}>
-                  {formatDate(article.updated_at)}
-                </Typography>
-              </Box>
-              <Divider />
-              <Box>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Views
-                </Typography>
-                <Typography variant="body2" fontWeight={500}>
-                  {article.view_count}
-                </Typography>
-              </Box>
-              <Divider />
-              <Box>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Helpfulness
-                </Typography>
-                <Typography variant="body2" fontWeight={500}>
-                  {Math.round(article.helpfulness_ratio * 100)}%
-                </Typography>
-              </Box>
+            )}
+          </SectionCard>
+          <SectionCard>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+              <Typography sx={{ fontWeight: 600, mr: 'auto' }}>{vote === null ? 'Did this article help?' : 'Thank you for your answer.'}</Typography>
+              <Button variant="outlined" startIcon={<ThumbUpOutlined />} disabled={vote === true} onClick={() => rate(true)}>Yes</Button>
+              <Button variant="outlined" startIcon={<ThumbDownOutlined />} disabled={vote === false} onClick={() => rate(false)}>No</Button>
             </Box>
-          </Paper>
-        </Grid>
-      </Grid>
+          </SectionCard>
+        </Stack>
 
-      {/* Delete confirmation dialog */}
-      <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)} maxWidth="xs" fullWidth>
-        <DialogTitle>Delete Article</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Are you sure you want to delete "<strong>{article?.title}</strong>"? This action cannot be undone.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeleteDialogOpen(false)} disabled={deleteLoading}>
-            Cancel
-          </Button>
-          <Button onClick={handleDelete} color="error" variant="contained" disabled={deleteLoading}>
-            {deleteLoading ? 'Deleting...' : 'Delete'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+        <Stack spacing={3} sx={{ minWidth: 0 }}>
+          <SectionCard title="Details">
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', md: '1fr' }, gap: 2 }}>
+              <DetailField label="Category">{article.category?.name}</DetailField>
+              <DetailField label="Written by">{article.author_detail?.full_name || article.author_detail?.username}</DetailField>
+              <DetailField label="Published">{article.published_at && formatDate(article.published_at)}</DetailField>
+              <DetailField label="Last changed">{formatDate(article.updated_at)}</DetailField>
+              <DetailField label="Views">{article.view_count}</DetailField>
+              <DetailField label="Found helpful">{votes > 0 ? `${article.helpful_count} of ${votes}` : 'No answers yet'}</DetailField>
+            </Box>
+          </SectionCard>
+          {(article.related_articles || []).length > 0 && (
+            <SectionCard title="Related articles">
+              <Stack spacing={1.5}>
+                {article.related_articles!.map((related) => (
+                  <Link key={related.id} component={RouterLink} to={`/knowledge-base/${related.id}`} color="inherit" sx={{ overflowWrap: 'anywhere' }}>{related.title}</Link>
+                ))}
+              </Stack>
+            </SectionCard>
+          )}
+        </Stack>
+      </Box>
+
+      <ConfirmDialog
+        open={deleting} title="Delete this article?" confirmLabel="Delete" destructive onClose={() => setDeleting(false)}
+        onConfirm={async () => {
+          await ApiService.deleteKBArticle(id);
+          navigate('/knowledge-base', { replace: true });
+        }}
+      >
+        “{article.title}” will be removed. This cannot be undone. To keep it out of sight, set its status to Archived instead.
+      </ConfirmDialog>
     </Box>
   );
 };

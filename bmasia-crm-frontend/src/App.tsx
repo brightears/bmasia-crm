@@ -1,6 +1,6 @@
 import React from 'react';
-import { Routes, Route, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { Box, Container, CircularProgress, Typography, Paper } from '@mui/material';
+import { Routes, Route, Navigate, Outlet, useLocation, useParams } from 'react-router-dom';
+import { Box, Container, CircularProgress, Typography } from '@mui/material';
 import { useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -10,8 +10,6 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Companies from './pages/Companies';
 import CompanyDetail from './pages/CompanyDetail';
-import CompanyNew from './pages/CompanyNew';
-import CompanyEdit from './pages/CompanyEdit';
 import Opportunities from './pages/Opportunities';
 import OpportunityDetail from './pages/OpportunityDetail';
 import Tasks from './pages/Tasks';
@@ -65,17 +63,11 @@ import ResearchLeads from './pages/ResearchLeads';
 import NotFoundPage from './pages/NotFound';
 import ReviewQueue from './pages/review/ReviewQueue';
 
-// Temporary placeholder components for new routes
-const PlaceholderPage: React.FC<{ title: string }> = ({ title }) => (
-  <Paper sx={{ p: 3 }}>
-    <Typography variant="h4" gutterBottom>
-      {title}
-    </Typography>
-    <Typography variant="body1" color="text.secondary">
-      This page is coming soon! The navigation structure is ready and this will be implemented next.
-    </Typography>
-  </Paper>
-);
+// Old address of the edit page; the company page opens the form itself.
+const EditCompanyRedirect: React.FC = () => {
+  const { id } = useParams();
+  return <Navigate to={`/companies/${id}?edit=true`} replace />;
+};
 
 // Protected Layout wrapper component
 const ProtectedLayout: React.FC = () => {
@@ -162,7 +154,7 @@ function App() {
           path="/companies/new"
           element={
             <ProtectedRoute requiredModule="companies">
-              <CompanyNew />
+              <Navigate to="/companies?new=true" replace />
             </ProtectedRoute>
           }
         />
@@ -178,7 +170,7 @@ function App() {
           path="/companies/:id/edit"
           element={
             <ProtectedRoute requiredModule="companies">
-              <CompanyEdit />
+              <EditCompanyRedirect />
             </ProtectedRoute>
           }
         />
@@ -379,7 +371,6 @@ function App() {
             </ProtectedRoute>
           }
         />
-        <Route path="/my-queue" element={<PlaceholderPage title="My Task Queue" />} />
 
         {/* Marketing routes */}
         <Route
@@ -439,7 +430,6 @@ function App() {
           path="/email-sequences/:id"
           element={<Navigate to="/email-automations" replace />}
         />
-        <Route path="/analytics" element={<PlaceholderPage title="Marketing Analytics" />} />
         <Route
           path="/segments"
           element={
@@ -575,7 +565,6 @@ function App() {
           path="/zone-status"
           element={<Navigate to="/zones" replace />}
         />
-        <Route path="/slas" element={<PlaceholderPage title="Service Level Agreements" />} />
         <Route
           path="/tech-details"
           element={
@@ -613,10 +602,6 @@ function App() {
             </ProtectedRoute>
           }
         />
-        <Route path="/system-status" element={<PlaceholderPage title="System Status" />} />
-
-        {/* Mobile more page */}
-        <Route path="/more" element={<PlaceholderPage title="More Options" />} />
 
         {/* Any address that does not exist */}
         <Route path="*" element={<NotFoundPage />} />

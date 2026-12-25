@@ -1,477 +1,204 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Box,
-  Typography,
-  Button,
-  TextField,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  Chip,
-  IconButton,
-  InputAdornment,
-  Alert,
-  CircularProgress,
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogContentText,
-  DialogActions,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  Snackbar,
+  Alert, Avatar, Box, Button, Chip, IconButton, InputAdornment, Menu, MenuItem, Paper, Skeleton, Snackbar, Table, TableBody, TableCell,
+  TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
 } from '@mui/material';
-import {
-  Add,
-  Search,
-  Edit,
-  Delete,
-  CheckCircle,
-  Cancel as CancelIcon,
-  Person,
-  Block,
-} from '@mui/icons-material';
-import { User, UserRole, USER_ROLE_LABELS, ApiResponse } from '../types';
+import { Add, MoreVert, PeopleOutlined, Search } from '@mui/icons-material';
+import { User, UserRole, USER_ROLE_LABELS } from '../types';
 import ApiService from '../services/api';
 import UserForm from '../components/UserForm';
-import { formatDate as formatDisplayDate, formatMoney } from '../theme';
-import { logApiError } from '../utils/logApiError';
+import { ConfirmDialog, EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { useAuth } from '../contexts/AuthContext';
+import { ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
+import { useListSearchBox } from '../hooks/useListSearchBox';
+import { formatDate, initialsOf, statusTone, visuallyHidden } from '../theme';
+import { apiErrorMessage, logApiError } from '../utils/logApiError';
+
+const ROLES = [{ value: '', label: 'All' }, ...Object.entries(USER_ROLE_LABELS).map(([value, label]) => ({ value, label }))];
+const STATUSES = [{ value: '', label: 'All' }, { value: 'true', label: 'Active' }, { value: 'false', label: 'Not active' }];
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
+
+const nameOf = (user?: User | null) => (user ? user.full_name || `${user.first_name} ${user.last_name}`.trim() || user.username : '');
 
 const Users: React.FC = () => {
+  const { user: me } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [search, setSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<UserRole | 'All'>('All');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Inactive'>('All');
-  const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(25);
+  const [message, setMessage] = useState('');
   const [totalCount, setTotalCount] = useState(0);
   const [formOpen, setFormOpen] = useState(false);
-  const [editingUser, setEditingUser] = useState<User | null>(null);
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [userToDelete, setUserToDelete] = useState<User | null>(null);
-  const [deleteLoading, setDeleteLoading] = useState(false);
-  const [snackbarOpen, setSnackbarOpen] = useState(false);
-  const [snackbarMessage, setSnackbarMessage] = useState('');
-  const [snackbarSeverity, setSnackbarSeverity] = useState<'success' | 'error'>('success');
+  const [editing, setEditing] = useState<User | null>(null);
+  const [toDelete, setToDelete] = useState<User | null>(null);
+  const [toDeactivate, setToDeactivate] = useState<User | null>(null);
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; user: User } | null>(null);
 
+  const list = useListState({ q: '', role: '', active: '', page: 0, size: 25 });
+  const { q, role, active, page, size } = list.values;
+  const searchBox = useListSearchBox(q, (text) => { list.set('q', text); list.set('page', 0); });
+  const filtersActive = Boolean(q || role || active);
+
+  const latest = useRef(0);
   const loadUsers = useCallback(async () => {
+    const request = ++latest.current;
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError('');
-      const params: any = {
-        page: page + 1,
-        page_size: rowsPerPage,
-        search: search || undefined,
-      };
-
-      // Add role filter
-      if (roleFilter !== 'All') {
-        params.role = roleFilter;
-      }
-
-      // Add status filter
-      if (statusFilter === 'Active') {
-        params.is_active = 'true';
-      } else if (statusFilter === 'Inactive') {
-        params.is_active = 'false';
-      }
-
-      const response: ApiResponse<User> = await ApiService.getUsers(params);
+      const response = await ApiService.getUsers({
+        page: page + 1, page_size: size, ...(q && { search: q }), ...(role && { role }), ...(active && { is_active: active }),
+      });
+      if (request !== latest.current) return;
       setUsers(response.results || []);
       setTotalCount(response.count || 0);
     } catch (err: any) {
-      logApiError('Users error:', err);
-      setError(`Failed to load users: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
-      setUsers([]);
-      setTotalCount(0);
-    } finally {
-      setLoading(false);
-    }
-  }, [page, rowsPerPage, search, roleFilter, statusFilter]);
-
-  useEffect(() => {
-    loadUsers();
-  }, [loadUsers]);
-
-  const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setSearch(event.target.value);
-    setPage(0);
-  };
-
-  const handleRoleFilterChange = (event: any) => {
-    setRoleFilter(event.target.value);
-    setPage(0);
-  };
-
-  const handleStatusFilterChange = (event: any) => {
-    setStatusFilter(event.target.value);
-    setPage(0);
-  };
-
-  const handleChangePage = (event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
-
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleCreateUser = () => {
-    setEditingUser(null);
-    setFormOpen(true);
-  };
-
-  const handleEditUser = (user: User) => {
-    setEditingUser(user);
-    setFormOpen(true);
-  };
-
-  const handleFormClose = () => {
-    setFormOpen(false);
-    setEditingUser(null);
-  };
-
-  const handleFormSuccess = (message: string) => {
-    loadUsers();
-    setFormOpen(false);
-    setEditingUser(null);
-    showSnackbar(message, 'success');
-  };
-
-  const handleDeleteClick = (user: User) => {
-    setUserToDelete(user);
-    setDeleteDialogOpen(true);
-  };
-
-  const handleDeleteCancel = () => {
-    setDeleteDialogOpen(false);
-    setUserToDelete(null);
-  };
-
-  const handleDeleteConfirm = async () => {
-    if (!userToDelete) return;
-
-    try {
-      setDeleteLoading(true);
-      setError('');
-      await ApiService.deleteUser(userToDelete.id);
-      loadUsers();
-      setDeleteDialogOpen(false);
-      setUserToDelete(null);
-      showSnackbar('User deleted successfully', 'success');
-    } catch (err: any) {
-      logApiError('Delete user error:', err);
-      const errorMsg = err.response?.data?.detail || err.message || 'Unknown error';
-      setError(`Failed to delete user: ${errorMsg}`);
-      showSnackbar(`Failed to delete user: ${errorMsg}`, 'error');
-    } finally {
-      setDeleteLoading(false);
-    }
-  };
-
-  const handleToggleActive = async (user: User) => {
-    try {
-      if (user.is_active) {
-        await ApiService.deactivateUser(user.id);
-        showSnackbar(`${user.full_name || user.username} deactivated successfully`, 'success');
-      } else {
-        await ApiService.activateUser(user.id);
-        showSnackbar(`${user.full_name || user.username} activated successfully`, 'success');
+      if (request !== latest.current) return;
+      if (err.response?.status === 404 && page > 0) {
+        list.set('page', 0);
+        return;
       }
+      logApiError('Users error:', err);
+      setError('The users could not be loaded.');
+      setUsers([]);
+    } finally {
+      if (request === latest.current) setLoading(false);
+    }
+    // list.set keeps its identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, role, active, page, size]);
+  useEffect(() => { loadUsers(); }, [loadUsers]);
+
+  const openForm = (user: User | null) => {
+    setEditing(user);
+    setFormOpen(true);
+  };
+
+  const activate = async (user: User) => {
+    try {
+      await ApiService.activateUser(user.id);
+      setMessage(`${nameOf(user)} can sign in again`);
       loadUsers();
-    } catch (err: any) {
-      logApiError('Toggle active error:', err);
-      const errorMsg = err.response?.data?.detail || err.message || 'Unknown error';
-      showSnackbar(`Failed to update user status: ${errorMsg}`, 'error');
+    } catch (err) {
+      logApiError('Activate user error:', err);
+      setError(apiErrorMessage(err, `${nameOf(user)} could not be activated.`));
     }
   };
 
-  const showSnackbar = (message: string, severity: 'success' | 'error') => {
-    setSnackbarMessage(message);
-    setSnackbarSeverity(severity);
-    setSnackbarOpen(true);
-  };
-
-  const handleSnackbarClose = () => {
-    setSnackbarOpen(false);
-  };
-
-  const getRoleColor = (role: UserRole | string): 'error' | 'primary' | 'success' | 'info' | 'warning' => {
-    switch (role) {
-      case 'Admin':
-        return 'error';
-      case 'Sales':
-        return 'primary';
-      case 'Finance':
-        return 'success';
-      case 'Tech':
-        return 'info';
-      case 'Music':
-        return 'warning';
-      default:
-        return 'primary';
-    }
-  };
+  const isMe = (user: User) => user.id === me?.id;
+  const fromMenu = (action: (user: User) => void) => () => { if (menu) action(menu.user); setMenu(null); };
 
   return (
     <Box>
-      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
-        <Typography variant="h4" component="h1">
-          User Management
-        </Typography>
-        <Button
-          variant="contained"
-          startIcon={<Add />}
-          onClick={handleCreateUser}
-        >
-          Add User
-        </Button>
-      </Box>
+      <PageHeader
+        title="Users"
+        subtitle="Who can sign in, and what each role can open."
+        actions={<Button variant="contained" startIcon={<Add />} onClick={() => openForm(null)}>New User</Button>}
+      />
+      {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')} action={<Button color="inherit" size="small" onClick={loadUsers}>Try again</Button>}>{error}</Alert>}
 
-      {error && (
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
-        </Alert>
-      )}
-
-      <Paper sx={{ mb: 2 }}>
-        <Box sx={{ p: 2, display: 'flex', gap: 2, flexWrap: 'wrap' }}>
+      <Paper sx={{ overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
           <TextField
-            placeholder="Search by name or email..."
-            value={search}
-            onChange={handleSearchChange}
-            sx={{ flexGrow: 1, minWidth: 250 }}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <Search />
-                </InputAdornment>
-              ),
-            }}
+            sx={{ flex: '1 1 240px', maxWidth: { md: 380 } }}
+            inputProps={{ 'aria-label': 'Search users' }}
+            placeholder="Search by name or email"
+            value={searchBox.value}
+            onChange={(e) => searchBox.onChange(e.target.value)}
+            InputProps={{ startAdornment: <InputAdornment position="start"><Search /></InputAdornment> }}
           />
-          <FormControl sx={{ minWidth: 150 }}>
-            <InputLabel>Role</InputLabel>
-            <Select
-              value={roleFilter}
-              onChange={handleRoleFilterChange}
-              label="Role"
-            >
-              <MenuItem value="All">All Roles</MenuItem>
-              <MenuItem value="Sales">Sales</MenuItem>
-              <MenuItem value="Finance">Finance</MenuItem>
-              <MenuItem value="Tech">Tech Support</MenuItem>
-              <MenuItem value="Music">Music Design</MenuItem>
-              <MenuItem value="Admin">Administrator</MenuItem>
-            </Select>
-          </FormControl>
-          <FormControl sx={{ minWidth: 150 }}>
-            <InputLabel>Status</InputLabel>
-            <Select
-              value={statusFilter}
-              onChange={handleStatusFilterChange}
-              label="Status"
-            >
-              <MenuItem value="All">All</MenuItem>
-              <MenuItem value="Active">Active</MenuItem>
-              <MenuItem value="Inactive">Inactive</MenuItem>
-            </Select>
-          </FormControl>
+          <FilterSelect label="Role" value={role} options={ROLES} onChange={(value) => { list.set('role', value); list.set('page', 0); }} />
+          <FilterSelect label="Status" value={active} options={STATUSES} onChange={(value) => { list.set('active', value); list.set('page', 0); }} />
         </Box>
-      </Paper>
 
-      <TableContainer component={Paper}>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Name</TableCell>
-              <TableCell>Email</TableCell>
-              <TableCell>Role</TableCell>
-              <TableCell>Department</TableCell>
-              <TableCell>Status</TableCell>
-              <TableCell>SMTP</TableCell>
-              <TableCell>Last Login</TableCell>
-              <TableCell>Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {loading ? (
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Users">
+            <TableHead>
               <TableRow>
-                <TableCell colSpan={8} align="center">
-                  <CircularProgress />
-                </TableCell>
+                <TableCell>Name</TableCell>
+                <TableCell sx={hideBelowSm}>Role</TableCell>
+                <TableCell sx={hideBelowMd}>Department</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell sx={hideBelowMd}>Sends from own mailbox</TableCell>
+                <TableCell sx={hideBelowMd}>Last sign-in</TableCell>
+                <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
               </TableRow>
-            ) : users.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={8} align="center">
-                  <Box sx={{ py: 4 }}>
-                    <Person sx={{ fontSize: 48, color: 'text.secondary', mb: 2 }} />
-                    <Typography variant="h6" color="text.secondary">
-                      No users found
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      {search || roleFilter !== 'All' || statusFilter !== 'All'
-                        ? 'Try adjusting your filters'
-                        : 'Start by adding your first user'}
-                    </Typography>
-                  </Box>
-                </TableCell>
-              </TableRow>
-            ) : (
-              users.map((user) => (
-                <TableRow key={user.id} hover>
+            </TableHead>
+            <TableBody>
+              {loading && users.length === 0 ? [0, 1, 2, 3].map((i) => (
+                <TableRow key={i}><TableCell colSpan={7}><Skeleton width={`${70 - i * 8}%`} /></TableCell></TableRow>
+              )) : users.length === 0 ? (
+                <TableRow><TableCell colSpan={7}>
+                  <EmptyState icon={<PeopleOutlined />} title={filtersActive ? 'Nobody matches these filters' : 'No users yet'} description={filtersActive ? 'Try another name, role or status.' : 'Add the first person with New User.'} />
+                </TableCell></TableRow>
+              ) : users.map((user) => (
+                <TableRow key={user.id} hover sx={{ cursor: 'pointer' }} onClick={() => openForm(user)}>
                   <TableCell>
-                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
-                      <Person sx={{ mr: 1, color: 'text.secondary' }} />
-                      <Box>
-                        <Typography variant="body2" fontWeight="medium">
-                          {user.full_name || `${user.first_name} ${user.last_name}`.trim() || user.username}
-                        </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          @{user.username}
-                        </Typography>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
+                      <Avatar aria-hidden sx={{ width: 32, height: 32, fontSize: '0.75rem', display: { xs: 'none', sm: 'flex' } }}>{initialsOf(nameOf(user))}</Avatar>
+                      <Box sx={{ minWidth: 0 }}>
+                        <Typography sx={{ fontWeight: 600, fontSize: '0.875rem' }}>{nameOf(user)}{isMe(user) && ' (you)'}</Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{user.email || user.username}</Typography>
                       </Box>
                     </Box>
                   </TableCell>
-                  <TableCell>{user.email}</TableCell>
-                  <TableCell>
-                    <Chip
-                      label={USER_ROLE_LABELS[user.role as UserRole] || user.role}
-                      size="small"
-                      color={getRoleColor(user.role as UserRole)}
-                    />
-                  </TableCell>
-                  <TableCell>{user.department || '-'}</TableCell>
-                  <TableCell>
-                    <Chip
-                      label={user.is_active ? 'Active' : 'Inactive'}
-                      size="small"
-                      color={user.is_active ? 'success' : 'default'}
-                      icon={user.is_active ? <CheckCircle /> : <Block />}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    {user.smtp_configured ? (
-                      <CheckCircle sx={{ color: 'success.main', fontSize: 20 }} />
-                    ) : (
-                      <CancelIcon sx={{ color: 'text.disabled', fontSize: 20 }} />
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {user.last_login ? (
-                      <Typography variant="caption">
-                        {formatDisplayDate(user.last_login)}
-                      </Typography>
-                    ) : (
-                      <Typography variant="caption" color="text.secondary">
-                        Never
-                      </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <IconButton
-                      size="small"
-                      onClick={() => handleEditUser(user)}
-                      title="Edit User"
-                    >
-                      <Edit />
-                    </IconButton>
-                    <IconButton
-                      size="small"
-                      onClick={() => handleToggleActive(user)}
-                      title={user.is_active ? 'Deactivate User' : 'Activate User'}
-                      color={user.is_active ? 'warning' : 'success'}
-                    >
-                      {user.is_active ? <Block /> : <CheckCircle />}
-                    </IconButton>
-                    <IconButton
-                      size="small"
-                      onClick={() => handleDeleteClick(user)}
-                      title="Delete User"
-                      color="error"
-                    >
-                      <Delete />
-                    </IconButton>
+                  <TableCell sx={hideBelowSm}>{USER_ROLE_LABELS[user.role as UserRole] || user.role}</TableCell>
+                  <TableCell sx={hideBelowMd}>{user.department || '—'}</TableCell>
+                  <TableCell><Chip size="small" label={user.is_active ? 'Active' : 'Not active'} color={statusTone(user.is_active ? 'Active' : 'Inactive')} /></TableCell>
+                  <TableCell sx={hideBelowMd}>{user.smtp_configured ? 'Yes' : 'No'}</TableCell>
+                  <TableCell sx={hideBelowMd}>{user.last_login ? formatDate(user.last_login) : 'Never'}</TableCell>
+                  <TableCell align="right" onClick={(e) => e.stopPropagation()}>
+                    <IconButton size="small" aria-label={`More actions for ${nameOf(user)}`} onClick={(e) => setMenu({ anchor: e.currentTarget, user })}><MoreVert fontSize="small" /></IconButton>
                   </TableCell>
                 </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
         <TablePagination
-          rowsPerPageOptions={[10, 25, 50, 100]}
-          component="div"
-          count={totalCount}
-          rowsPerPage={rowsPerPage}
-          page={page}
-          onPageChange={handleChangePage}
-          onRowsPerPageChange={handleChangeRowsPerPage}
+          component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={totalCount} rowsPerPage={size}
+          page={Math.min(page, Math.max(0, Math.ceil(totalCount / size) - 1))}
+          onPageChange={(_, next) => list.set('page', next)}
+          onRowsPerPageChange={(e) => { list.set('size', Number(e.target.value)); list.set('page', 0); }}
         />
-      </TableContainer>
+      </Paper>
 
-      {/* User Form Modal */}
+      {/* Nobody can shut themselves out from here. */}
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu)} onClose={() => setMenu(null)}>
+        <MenuItem onClick={fromMenu(openForm)}>Edit</MenuItem>
+        {menu && !isMe(menu.user) && (menu.user.is_active
+          ? <MenuItem onClick={fromMenu(setToDeactivate)}>Deactivate</MenuItem>
+          : <MenuItem onClick={fromMenu(activate)}>Activate</MenuItem>)}
+        {menu && !isMe(menu.user) && <MenuItem onClick={fromMenu(setToDelete)} sx={{ color: 'error.main' }}>Delete</MenuItem>}
+      </Menu>
+
       <UserForm
-        open={formOpen}
-        onClose={handleFormClose}
-        onSuccess={handleFormSuccess}
-        user={editingUser}
+        open={formOpen} user={editing} onClose={() => setFormOpen(false)}
+        onSuccess={(text) => { setFormOpen(false); setMessage(text); loadUsers(); }}
       />
 
-      {/* Delete Confirmation Dialog */}
-      <Dialog
-        open={deleteDialogOpen}
-        onClose={handleDeleteCancel}
-        aria-labelledby="delete-dialog-title"
-        aria-describedby="delete-dialog-description"
+      <ConfirmDialog
+        open={Boolean(toDeactivate)} title={`Deactivate ${nameOf(toDeactivate)}?`} confirmLabel="Deactivate" onClose={() => setToDeactivate(null)}
+        onConfirm={async () => {
+          if (!toDeactivate) return;
+          await ApiService.deactivateUser(toDeactivate.id);
+          setMessage(`${nameOf(toDeactivate)} can no longer sign in`);
+          loadUsers();
+        }}
       >
-        <DialogTitle id="delete-dialog-title">
-          Delete User?
-        </DialogTitle>
-        <DialogContent>
-          <DialogContentText id="delete-dialog-description">
-            Are you sure you want to delete <strong>{userToDelete?.full_name || userToDelete?.username}</strong>?
-            This action cannot be undone and will remove all user data.
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button
-            onClick={handleDeleteCancel}
-            disabled={deleteLoading}
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={handleDeleteConfirm}
-            color="error"
-            variant="contained"
-            disabled={deleteLoading}
-            startIcon={deleteLoading ? <CircularProgress size={16} /> : <Delete />}
-          >
-            {deleteLoading ? 'Deleting...' : 'Delete'}
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* Snackbar for notifications */}
-      <Snackbar
-        open={snackbarOpen}
-        autoHideDuration={4000}
-        onClose={handleSnackbarClose}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        They can no longer sign in. Their tasks and records stay as they are.
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={Boolean(toDelete)} title={`Delete ${nameOf(toDelete)}?`} confirmLabel="Delete" destructive onClose={() => setToDelete(null)}
+        onConfirm={async () => {
+          if (!toDelete) return;
+          await ApiService.deleteUser(toDelete.id);
+          setMessage('User deleted');
+          loadUsers();
+        }}
       >
-        <Alert onClose={handleSnackbarClose} severity={snackbarSeverity} sx={{ width: '100%' }}>
-          {snackbarMessage}
-        </Alert>
-      </Snackbar>
+        Their tasks will have no owner, and this cannot be undone. When someone leaves, use Deactivate: it keeps their name on their work.
+      </ConfirmDialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={4000} onClose={() => setMessage('')} message={message} />
     </Box>
   );
 };

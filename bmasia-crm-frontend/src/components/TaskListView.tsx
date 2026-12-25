@@ -1,537 +1,180 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TablePagination,
-  TableSortLabel,
-  Paper,
-  Chip,
-  IconButton,
-  Menu,
-  MenuItem,
-  ListItemIcon,
-  ListItemText,
-  Avatar,
-  Tooltip,
-  Box,
-  Typography,
-  useTheme,
-  Checkbox,
-  Button,
-  LinearProgress,
+  Box, Button, Checkbox, Chip, IconButton, Link, Menu, MenuItem,
+  Skeleton, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, Tooltip, Typography,
 } from '@mui/material';
-import {
-  MoreVert,
-  Edit,
-  Delete,
-  Visibility,
-  Flag,
-  Person,
-  Business,
-  Schedule,
-  CheckCircle,
-  Link as LinkIcon,
-} from '@mui/icons-material';
+import { DeleteOutline, EditOutlined, TaskAltOutlined } from '@mui/icons-material';
+import { Link as RouterLink } from 'react-router-dom';
 import { Task } from '../types';
-import { format, isToday, isTomorrow, isPast, parseISO } from 'date-fns';
+import { statusTone, visuallyHidden } from '../theme';
+import { dueLabel, TASK_STATUSES } from '../utils/taskList';
+import { ROWS_PER_PAGE_OPTIONS } from '../hooks/useListState';
+import { ConfirmDialog, EmptyState } from './ui';
 
 interface TaskListViewProps {
   tasks: Task[];
+  loading: boolean;
+  filtersActive: boolean;
+  page: number;
+  rowsPerPage: number;
+  onPageChange: (page: number) => void;
+  onRowsPerPageChange: (size: number) => void;
   onTaskClick: (task: Task) => void;
   onTaskEdit: (task: Task) => void;
-  onTaskDelete: (taskId: string) => void;
-  loading?: boolean;
+  onTaskDelete: (task: Task) => void;
+  onBulkStatus: (taskIds: string[], status: Task['status']) => Promise<void>;
+  onBulkDelete: (taskIds: string[]) => Promise<void>;
 }
 
-type Order = 'asc' | 'desc';
-type OrderBy = keyof Task;
-
-interface HeadCell {
-  id: OrderBy;
-  label: string;
-  numeric: boolean;
-  sortable: boolean;
-  width?: number;
-}
-
-const headCells: HeadCell[] = [
-  { id: 'title', label: 'Task', numeric: false, sortable: true },
-  { id: 'company_name', label: 'Company', numeric: false, sortable: true, width: 150 },
-  { id: 'assigned_to_name', label: 'Assignee', numeric: false, sortable: true, width: 120 },
-  { id: 'priority', label: 'Priority', numeric: false, sortable: true, width: 100 },
-  { id: 'status', label: 'Status', numeric: false, sortable: true, width: 120 },
-  { id: 'due_date', label: 'Due Date', numeric: false, sortable: true, width: 120 },
-  { id: 'created_at', label: 'Created', numeric: false, sortable: true, width: 120 },
-];
-
-function descendingComparator(a: Task, b: Task, orderBy: OrderBy) {
-  const aVal = a[orderBy];
-  const bVal = b[orderBy];
-
-  // Handle undefined values
-  if (bVal == null && aVal == null) return 0;
-  if (bVal == null) return -1;
-  if (aVal == null) return 1;
-
-  if (bVal < aVal) {
-    return -1;
-  }
-  if (bVal > aVal) {
-    return 1;
-  }
-  return 0;
-}
-
-function getComparator(
-  order: Order,
-  orderBy: OrderBy,
-): (a: Task, b: Task) => number {
-  return order === 'desc'
-    ? (a, b) => descendingComparator(a, b, orderBy)
-    : (a, b) => -descendingComparator(a, b, orderBy);
-}
+const hideBelowMd = { display: { xs: 'none', md: 'table-cell' } };
+const hideBelowSm = { display: { xs: 'none', sm: 'table-cell' } };
 
 const TaskListView: React.FC<TaskListViewProps> = ({
-  tasks,
-  onTaskClick,
-  onTaskEdit,
-  onTaskDelete,
-  loading,
+  tasks, loading, filtersActive, page, rowsPerPage, onPageChange, onRowsPerPageChange,
+  onTaskClick, onTaskEdit, onTaskDelete, onBulkStatus, onBulkDelete,
 }) => {
-  const theme = useTheme();
-  const [order, setOrder] = useState<Order>('desc');
-  const [orderBy, setOrderBy] = useState<OrderBy>('created_at');
-  const [page, setPage] = useState(0);
-  const [rowsPerPage, setRowsPerPage] = useState(25);
-  const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
-  const [selectedTasks, setSelectedTasks] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<string[]>([]);
+  const [statusAnchor, setStatusAnchor] = useState<HTMLElement | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [working, setWorking] = useState(false);
 
-  const handleRequestSort = (property: OrderBy) => {
-    const isAsc = orderBy === property && order === 'asc';
-    setOrder(isAsc ? 'desc' : 'asc');
-    setOrderBy(property);
-  };
+  // Only tasks that are still in the list can stay selected, so an action never touches a hidden one.
+  useEffect(() => {
+    setSelected((ids) => {
+      const kept = ids.filter((id) => tasks.some((task) => task.id === id));
+      return kept.length === ids.length ? ids : kept;
+    });
+  }, [tasks]);
 
-  const handleMenuClick = (event: React.MouseEvent<HTMLElement>, task: Task) => {
-    event.stopPropagation();
-    setSelectedTask(task);
-    setAnchorEl(event.currentTarget);
-  };
+  const lastPage = Math.max(0, Math.ceil(tasks.length / rowsPerPage) - 1);
+  const shownPage = Math.min(page, lastPage);
+  const rows = tasks.slice(shownPage * rowsPerPage, (shownPage + 1) * rowsPerPage);
+  const allSelected = rows.length > 0 && rows.every((task) => selected.includes(task.id));
+  const count = `${selected.length} ${selected.length === 1 ? 'task' : 'tasks'}`;
 
-  const handleMenuClose = () => {
-    setAnchorEl(null);
-    setSelectedTask(null);
-  };
+  const toggle = (ids: string[], on: boolean) =>
+    setSelected((current) => (on ? [...current.filter((id) => !ids.includes(id)), ...ids] : current.filter((id) => !ids.includes(id))));
 
-  const handleChangePage = (event: unknown, newPage: number) => {
-    setPage(newPage);
-  };
-
-  const handleChangeRowsPerPage = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setRowsPerPage(parseInt(event.target.value, 10));
-    setPage(0);
-  };
-
-  const handleSelectTask = (taskId: string) => {
-    const newSelected = new Set(selectedTasks);
-    if (newSelected.has(taskId)) {
-      newSelected.delete(taskId);
-    } else {
-      newSelected.add(taskId);
-    }
-    setSelectedTasks(newSelected);
-  };
-
-  const handleSelectAllTasks = (event: React.ChangeEvent<HTMLInputElement>) => {
-    if (event.target.checked) {
-      const newSelected = new Set(visibleTasks.map(task => task.id));
-      setSelectedTasks(newSelected);
-    } else {
-      setSelectedTasks(new Set());
+  const run = async (action: () => Promise<void>) => {
+    setWorking(true);
+    try {
+      await action();
+      setSelected([]);
+    } finally {
+      setWorking(false);
     }
   };
-
-  const getPriorityColor = (priority: Task['priority']) => {
-    switch (priority) {
-      case 'Urgent': return 'error';
-      case 'High': return 'warning';
-      case 'Medium': return 'info';
-      case 'Low': return 'success';
-      default: return 'default';
-    }
-  };
-
-  const getStatusColor = (status: Task['status']) => {
-    switch (status) {
-      case 'To Do': return 'default';
-      case 'In Progress': return 'info';
-      case 'Done': return 'success';
-      case 'Cancelled': return 'error';
-      case 'On Hold': return 'warning';
-      default: return 'default';
-    }
-  };
-
-  const formatDueDate = (dueDate?: string) => {
-    if (!dueDate) return '-';
-
-    const date = parseISO(dueDate);
-    if (isToday(date)) return 'Today';
-    if (isTomorrow(date)) return 'Tomorrow';
-    if (isPast(date)) return `${format(date, 'd MMM')} (Overdue)`;
-    return format(date, 'd MMM yyyy');
-  };
-
-  const getDueDateColor = (dueDate?: string) => {
-    if (!dueDate) return 'default';
-
-    const date = parseISO(dueDate);
-    if (isPast(date)) return theme.palette.error.main;
-    if (isToday(date)) return theme.palette.warning.main;
-    if (isTomorrow(date)) return theme.palette.info.main;
-    return theme.palette.text.secondary;
-  };
-
-  const getInitials = (name?: string) => {
-    if (!name) return '?';
-    return name.split(' ').map(n => n[0]).join('').toUpperCase();
-  };
-
-  // Sort and paginate tasks
-  const sortedTasks = React.useMemo(
-    () => tasks.slice().sort(getComparator(order, orderBy)),
-    [order, orderBy, tasks]
-  );
-
-  const visibleTasks = React.useMemo(
-    () => sortedTasks.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage),
-    [sortedTasks, page, rowsPerPage]
-  );
-
-  const isSelected = (id: string) => selectedTasks.has(id);
-  const numSelected = selectedTasks.size;
 
   return (
-    <Paper sx={{ width: '100%' }}>
-      {/* Bulk Actions */}
-      {numSelected > 0 && (
-        <Box
-          sx={{
-            pl: { sm: 2 },
-            pr: { xs: 1, sm: 1 },
-            py: 1,
-            bgcolor: theme.palette.primary.light + '20',
-          }}
-        >
-          <Box display="flex" alignItems="center" justifyContent="space-between">
-            <Typography variant="subtitle1" component="div">
-              {numSelected} selected
-            </Typography>
-            <Box>
-              <Button size="small" sx={{ mr: 1 }}>
-                Bulk Edit
-              </Button>
-              <Button size="small" color="error">
-                Bulk Delete
-              </Button>
-            </Box>
-          </Box>
+    <>
+      {selected.length > 0 && (
+        <Box sx={{ px: 2, py: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, bgcolor: 'action.selected', borderBottom: 1, borderColor: 'divider' }}>
+          <Typography variant="body2" sx={{ fontWeight: 600, mr: 1 }}>{count} selected</Typography>
+          <Button size="small" disabled={working} onClick={(e) => setStatusAnchor(e.currentTarget)}>Change status</Button>
+          <Button size="small" color="error" disabled={working} onClick={() => setConfirmDelete(true)}>Delete</Button>
+          <Button size="small" color="inherit" disabled={working} onClick={() => setSelected([])}>Clear</Button>
         </Box>
       )}
+      <Menu anchorEl={statusAnchor} open={Boolean(statusAnchor)} onClose={() => setStatusAnchor(null)}>
+        {TASK_STATUSES.map((status) => (
+          <MenuItem key={status} onClick={() => { setStatusAnchor(null); run(() => onBulkStatus(selected, status)); }}>{status}</MenuItem>
+        ))}
+      </Menu>
+      <ConfirmDialog
+        open={confirmDelete} title={`Delete ${count}?`} confirmLabel="Delete" destructive
+        onClose={() => setConfirmDelete(false)} onConfirm={() => run(() => onBulkDelete(selected))}
+      >
+        This cannot be undone. To keep a record, set the status to Cancelled instead.
+      </ConfirmDialog>
 
-      <TableContainer>
-        <Table sx={{ minWidth: 750 }} aria-labelledby="taskTable" size="medium">
+      <TableContainer sx={{ borderRadius: 0 }}>
+        <Table aria-label="Tasks">
           <TableHead>
             <TableRow>
-              <TableCell padding="checkbox">
+              <TableCell padding="checkbox" sx={hideBelowSm}>
                 <Checkbox
-                  color="primary"
-                  indeterminate={numSelected > 0 && numSelected < visibleTasks.length}
-                  checked={visibleTasks.length > 0 && numSelected === visibleTasks.length}
-                  onChange={handleSelectAllTasks}
-                  inputProps={{
-                    'aria-label': 'select all tasks',
-                  }}
+                  checked={allSelected}
+                  indeterminate={!allSelected && rows.some((task) => selected.includes(task.id))}
+                  onChange={(e) => toggle(rows.map((task) => task.id), e.target.checked)}
+                  inputProps={{ 'aria-label': 'Select all tasks on this page' }}
                 />
               </TableCell>
-              {headCells.map((headCell) => (
-                <TableCell
-                  key={headCell.id}
-                  align={headCell.numeric ? 'right' : 'left'}
-                  sortDirection={orderBy === headCell.id ? order : false}
-                  sx={{ width: headCell.width }}
-                >
-                  {headCell.sortable ? (
-                    <TableSortLabel
-                      active={orderBy === headCell.id}
-                      direction={orderBy === headCell.id ? order : 'asc'}
-                      onClick={() => handleRequestSort(headCell.id)}
-                    >
-                      {headCell.label}
-                    </TableSortLabel>
-                  ) : (
-                    headCell.label
-                  )}
-                </TableCell>
-              ))}
-              <TableCell width={80}>Actions</TableCell>
+              <TableCell>Task</TableCell>
+              <TableCell sx={hideBelowMd}>Company</TableCell>
+              <TableCell sx={hideBelowMd}>Assignee</TableCell>
+              <TableCell>Due</TableCell>
+              <TableCell sx={hideBelowMd}>Priority</TableCell>
+              <TableCell sx={hideBelowSm}>Status</TableCell>
+              <TableCell align="right" sx={hideBelowSm}><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {loading && (
+            {loading ? (
+              Array.from({ length: 6 }).map((_, i) => (
+                <TableRow key={i}><TableCell colSpan={8}><Skeleton width={`${80 - i * 6}%`} /></TableCell></TableRow>
+              ))
+            ) : rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={headCells.length + 2}>
-                  <LinearProgress />
+                <TableCell colSpan={8}>
+                  <EmptyState
+                    icon={<TaskAltOutlined />}
+                    title={filtersActive ? 'No tasks match these filters' : 'No open tasks'}
+                    description={filtersActive ? 'Try a different search or clear the filters.' : 'Create a task for the next thing to do for a client.'}
+                  />
                 </TableCell>
               </TableRow>
-            )}
-            {visibleTasks.map((task) => {
-              const isItemSelected = isSelected(task.id);
-
+            ) : rows.map((task) => {
+              const due = dueLabel(task);
               return (
-                <TableRow
-                  hover
-                  onClick={() => onTaskClick(task)}
-                  role="checkbox"
-                  aria-checked={isItemSelected}
-                  tabIndex={-1}
-                  key={task.id}
-                  selected={isItemSelected}
-                  sx={{
-                    cursor: 'pointer',
-                    '&:hover': {
-                      bgcolor: theme.palette.action.hover,
-                    },
-                  }}
-                >
-                  <TableCell padding="checkbox">
+                <TableRow key={task.id} hover selected={selected.includes(task.id)} sx={{ cursor: 'pointer' }} onClick={() => onTaskClick(task)}>
+                  <TableCell padding="checkbox" sx={hideBelowSm} onClick={(e) => e.stopPropagation()}>
                     <Checkbox
-                      color="primary"
-                      checked={isItemSelected}
-                      onChange={() => handleSelectTask(task.id)}
-                      onClick={(e) => e.stopPropagation()}
-                      inputProps={{
-                        'aria-labelledby': `task-${task.id}`,
-                      }}
+                      checked={selected.includes(task.id)}
+                      onChange={(e) => toggle([task.id], e.target.checked)}
+                      inputProps={{ 'aria-label': `Select ${task.title}` }}
                     />
                   </TableCell>
-
-                  {/* Title */}
                   <TableCell>
-                    <Box>
-                      <Box display="flex" alignItems="center" gap={1} mb={0.5}>
-                        <Flag
-                          sx={{
-                            fontSize: 16,
-                            color: getPriorityColor(task.priority) === 'default'
-                              ? theme.palette.grey[400]
-                              : theme.palette[getPriorityColor(task.priority) as 'error' | 'warning' | 'info' | 'success'].main,
-                          }}
-                        />
-                        <Typography
-                          variant="body2"
-                          fontWeight="medium"
-                          sx={{
-                            display: '-webkit-box',
-                            WebkitLineClamp: 1,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {task.title}
-                        </Typography>
-                        {task.task_type && (
-                          <Chip
-                            label={task.task_type}
-                            size="small"
-                            sx={{ fontSize: '0.7rem', height: 20 }}
-                          />
-                        )}
-                      </Box>
-
-                      {/* Related entities */}
-                      {(task.related_opportunity_name || task.related_contract_number || task.related_contact_name) && (
-                        <Box display="flex" alignItems="center" gap={0.5}>
-                          <LinkIcon sx={{ fontSize: 12, color: theme.palette.text.secondary }} />
-                          <Typography variant="caption" color="text.secondary">
-                            {task.related_opportunity_name || task.related_contract_number || task.related_contact_name}
-                          </Typography>
-                        </Box>
-                      )}
-                    </Box>
-                  </TableCell>
-
-                  {/* Company */}
-                  <TableCell>
-                    <Box display="flex" alignItems="center" gap={0.5}>
-                      <Business sx={{ fontSize: 16, color: theme.palette.text.secondary }} />
-                      <Typography variant="body2" noWrap>
-                        {task.company_name}
-                      </Typography>
-                    </Box>
-                  </TableCell>
-
-                  {/* Assignee */}
-                  <TableCell>
-                    <Box display="flex" alignItems="center" gap={1}>
-                      <Tooltip title={task.assigned_to_name || 'Unassigned'}>
-                        <Avatar
-                          sx={{
-                            width: 32,
-                            height: 32,
-                            fontSize: '0.8rem',
-                            bgcolor: task.assigned_to ? theme.palette.primary.main : theme.palette.grey[400],
-                          }}
-                        >
-                          {getInitials(task.assigned_to_name)}
-                        </Avatar>
-                      </Tooltip>
-                      <Typography variant="body2" noWrap>
-                        {task.assigned_to_name || 'Unassigned'}
-                      </Typography>
-                    </Box>
-                  </TableCell>
-
-                  {/* Priority */}
-                  <TableCell>
-                    <Chip
-                      label={task.priority}
-                      size="small"
-                      color={getPriorityColor(task.priority) as any}
-                      variant={task.priority === 'Urgent' ? 'filled' : 'outlined'}
-                    />
-                  </TableCell>
-
-                  {/* Status */}
-                  <TableCell>
-                    <Chip
-                      label={task.status}
-                      size="small"
-                      color={getStatusColor(task.status) as any}
-                      variant="outlined"
-                    />
-                  </TableCell>
-
-                  {/* Due Date */}
-                  <TableCell>
-                    <Box display="flex" alignItems="center" gap={0.5}>
-                      <Schedule
-                        sx={{
-                          fontSize: 16,
-                          color: getDueDateColor(task.due_date),
-                        }}
-                      />
-                      <Typography
-                        variant="body2"
-                        sx={{ color: getDueDateColor(task.due_date) }}
-                      >
-                        {formatDueDate(task.due_date)}
-                      </Typography>
-                    </Box>
-                  </TableCell>
-
-                  {/* Created */}
-                  <TableCell>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{task.title}</Typography>
                     <Typography variant="body2" color="text.secondary">
-                      {format(parseISO(task.created_at), 'd MMM')}
+                      {task.task_type || 'Other'}
+                      <Box component="span" sx={{ display: { md: 'none' } }}> · {task.company_name}</Box>
                     </Typography>
                   </TableCell>
-
-                  {/* Actions */}
-                  <TableCell>
-                    <IconButton
-                      size="small"
-                      onClick={(e) => handleMenuClick(e, task)}
+                  <TableCell sx={{ ...hideBelowMd, maxWidth: 260 }}>
+                    <Link
+                      component={RouterLink} to={`/companies/${task.company}`} underline="hover" color="inherit"
+                      onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                      sx={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                     >
-                      <MoreVert />
-                    </IconButton>
+                      {task.company_name}
+                    </Link>
+                  </TableCell>
+                  <TableCell sx={hideBelowMd}>{task.assigned_to_name || <Typography variant="body2" color="text.secondary">Unassigned</Typography>}</TableCell>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                    {due ? (
+                      <Box sx={{ color: due.tone === 'default' ? undefined : `${due.tone}.main`, fontWeight: due.tone === 'default' ? 400 : 600 }}>
+                        {due.text}{due.tone === 'error' && <Typography variant="caption" display="block" color="inherit">Overdue</Typography>}
+                      </Box>
+                    ) : '—'}
+                  </TableCell>
+                  <TableCell sx={hideBelowMd}><Chip size="small" label={task.priority} color={statusTone(task.priority)} variant="outlined" /></TableCell>
+                  <TableCell sx={hideBelowSm}><Chip size="small" label={task.status} color={statusTone(task.status)} /></TableCell>
+                  <TableCell align="right" sx={{ ...hideBelowSm, whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                    <Tooltip title="Edit"><IconButton size="small" aria-label={`Edit ${task.title}`} onClick={() => onTaskEdit(task)}><EditOutlined fontSize="small" /></IconButton></Tooltip>
+                    <Tooltip title="Delete"><IconButton size="small" aria-label={`Delete ${task.title}`} onClick={() => onTaskDelete(task)}><DeleteOutline fontSize="small" /></IconButton></Tooltip>
                   </TableCell>
                 </TableRow>
               );
             })}
-
-            {visibleTasks.length === 0 && !loading && (
-              <TableRow>
-                <TableCell colSpan={headCells.length + 2} align="center">
-                  <Box py={3}>
-                    <Typography variant="body1" color="text.secondary">
-                      No tasks found
-                    </Typography>
-                  </Box>
-                </TableCell>
-              </TableRow>
-            )}
           </TableBody>
         </Table>
       </TableContainer>
-
       <TablePagination
-        rowsPerPageOptions={[10, 25, 50, 100]}
-        component="div"
-        count={tasks.length}
-        rowsPerPage={rowsPerPage}
-        page={page}
-        onPageChange={handleChangePage}
-        onRowsPerPageChange={handleChangeRowsPerPage}
+        component="div" rowsPerPageOptions={[...ROWS_PER_PAGE_OPTIONS]} count={tasks.length} page={shownPage} rowsPerPage={rowsPerPage}
+        onPageChange={(_, next) => onPageChange(next)} onRowsPerPageChange={(e) => onRowsPerPageChange(Number(e.target.value))}
       />
-
-      {/* Action Menu */}
-      <Menu
-        anchorEl={anchorEl}
-        open={Boolean(anchorEl)}
-        onClose={handleMenuClose}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <MenuItem
-          onClick={(e) => {
-            e.stopPropagation();
-            if (selectedTask) {
-              onTaskClick(selectedTask);
-            }
-            handleMenuClose();
-          }}
-        >
-          <ListItemIcon>
-            <Visibility fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>View Details</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={(e) => {
-            e.stopPropagation();
-            if (selectedTask) {
-              onTaskEdit(selectedTask);
-            }
-            handleMenuClose();
-          }}
-        >
-          <ListItemIcon>
-            <Edit fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Edit Task</ListItemText>
-        </MenuItem>
-        <MenuItem
-          onClick={(e) => {
-            e.stopPropagation();
-            if (selectedTask) {
-              onTaskDelete(selectedTask.id);
-            }
-            handleMenuClose();
-          }}
-          sx={{ color: theme.palette.error.main }}
-        >
-          <ListItemIcon sx={{ color: 'inherit' }}>
-            <Delete fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Delete Task</ListItemText>
-        </MenuItem>
-      </Menu>
-    </Paper>
+    </>
   );
 };
 

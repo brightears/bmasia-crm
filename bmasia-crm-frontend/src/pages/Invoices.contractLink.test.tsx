@@ -88,6 +88,9 @@ const later = () => {
   const promise = new Promise((resolve) => { answer = resolve; });
   return { promise, answer };
 };
+// The answer is on the page when this returns. Without act() React draws it some time later, which on a busy
+// machine took longer than the second that waitFor allows, although the form was right.
+const arrives = (late: { answer: (value: any) => void }, value: any) => act(async () => { late.answer(value); });
 const descriptions = () => screen.queryAllByPlaceholderText(/description/i);
 const invoiceNumber = () => screen.getByLabelText(/^Invoice Number/);
 const pause = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
@@ -169,8 +172,10 @@ describe('editing an invoice that has a contract', () => {
     fireEvent.click(await screen.findByRole('button', { name: /more actions for invoice INV-TEST-1/i }));
     fireEvent.click(within(await screen.findByRole('menu')).getByText('Edit'));
     fireEvent.change(await screen.findByDisplayValue('Agreed line'), { target: { value: 'Typed line' } });
-    late.answer(companies);
-    await waitFor(() => expect(companyInput()).toHaveValue('First Test Resort (Thailand)'));
+    expect(companyInput()).toHaveValue('');
+    await arrives(late, companies);
+    expect(companyInput()).toHaveValue('First Test Resort (Thailand)');
+    expect(descriptions().map((field) => (field as HTMLInputElement).value)).toEqual(['Typed line']);
     expect((await saved()).line_items).toEqual([expect.objectContaining({ description: 'Typed line', tax_rate: 7 })]);
   });
 
@@ -218,7 +223,7 @@ describe('a new invoice started from a contract', () => {
       expect(descriptions()).toHaveLength(0);
       expect(screen.queryByLabelText(/^Invoice Number/)).not.toBeInTheDocument();
 
-      late.answer(answer);
+      await arrives(late, answer);
       fireEvent.change(await screen.findByDisplayValue('Lines of ct-second'), { target: { value: 'Typed line' } });
       await filledIn();
       fireEvent.change(invoiceNumber(), { target: { value: 'TYPED-1' } });
@@ -237,7 +242,7 @@ describe('a new invoice started from a contract', () => {
     renderAt(url('ct-second'));
     await screen.findByDisplayValue('Lines of ct-second');
     fireEvent.change(invoiceNumber(), { target: { value: 'TYPED-1' } });
-    late.answer('INV-TEST-2');
+    await arrives(late, 'INV-TEST-2');
     await pause();
     expect((await create()).invoice_number).toBe('TYPED-1');
   });
@@ -293,7 +298,7 @@ describe('a new invoice for a company in Thailand', () => {
     api.getCompaniesSimple.mockImplementation(() => late.promise);
     renderAt('/invoices?new=true&company=co-1&quote=q-1');
     expect(await screen.findByText('Loading the company details…')).toBeInTheDocument();
-    late.answer(companies);
+    await arrives(late, companies);
     await waitFor(() => expect(invoiceNumber()).toHaveValue('INV-TEST-2'));
     fireEvent.change(descriptions()[0], { target: { value: 'Lobby' } });
     expect(await create()).toMatchObject({
