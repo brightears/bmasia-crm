@@ -918,7 +918,7 @@ const RevenueAccrual: React.FC = () => {
           </Typography>
         </Box>
 
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+        <Stack direction="row" spacing={1} rowGap={1.5} useFlexGap alignItems="center" flexWrap="wrap">
           {/* Action buttons */}
           <Button
             variant="outlined"

@@ -52,6 +52,7 @@ import { Contract, ApiResponse, Contact } from '../types';
 import ApiService, { EmailSendData } from '../services/api';
 import ContractForm from '../components/ContractForm';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { useListState, optionValues } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { PageHeader, EmptyState } from '../components/ui';
@@ -164,6 +165,7 @@ const Contracts: React.FC = () => {
     }
   }, [searchParams, setSearchParams]);
 
+  const showPageBefore = useMissingPage(totalCount, rowsPerPage, (previous) => updateList({ page: previous }));
   const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
@@ -184,7 +186,7 @@ const Contracts: React.FC = () => {
       setContracts(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || showPageBefore(err, page)) return;
       setLoadFailed(true);
       setContracts([]);
       setTotalCount(0);
@@ -193,7 +195,7 @@ const Contracts: React.FC = () => {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [page, rowsPerPage, search, statusFilter, typeFilter, sortBy]);
+  }, [page, rowsPerPage, search, statusFilter, typeFilter, sortBy, showPageBefore]);
   const loadContracts = useCurrentLoad(load);
 
   const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {

@@ -4,12 +4,13 @@ import {
   Alert, Box, Button, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Skeleton, Snackbar, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, Tooltip, Typography,
 } from '@mui/material';
+import { Theme } from '@mui/material/styles';
 import { MoreVert, PlayArrow, Refresh, Settings } from '@mui/icons-material';
 import { MonthlyRevenueData } from '../types';
 import ApiService from '../services/api';
 import { FilterSelect, PageHeader } from '../components/ui';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
-import { formatMoney } from '../theme';
+import { dark, formatMoney } from '../theme';
 import { hideOnPhone, phoneOnly } from '../utils/tableColumns';
 
 const CURRENCIES = ['USD', 'THB'].map((c) => ({ value: c, label: c }));
@@ -158,8 +159,9 @@ const RevenueDashboard: React.FC = () => {
   // The current year up to this month, an earlier year in full.
   const counted = selectedYear === currentYear ? monthlyData.slice(0, new Date().getMonth() + 1) : monthlyData;
 
-  // Whole units, with a minus where money was lost.
-  const money = (value: number): string => `${value < 0 ? '-' : ''}${formatMoney(Math.round(Math.abs(value)), currency)}`;
+  // Whole units, with a minus where money was lost. The currency stays on the line of its amount.
+  const money = (value: number): string => `${value < 0 ? '-' : ''}${formatMoney(Math.round(Math.abs(value)), currency)}`.replace(' ', '\u00a0');
+  const lostMoney = (theme: Theme) => (theme.palette.mode === 'dark' ? dark.errorText : theme.palette.error.main);
   const monthTotal = (month: MonthlyRevenueData): number => month.new.value + month.renewal.value + month.addon.value + month.churn.value;
   const hasData = monthlyData.some((m) => KINDS.some(({ key }) => m[key].count > 0));
 
@@ -198,11 +200,11 @@ const RevenueDashboard: React.FC = () => {
         </Alert>
       )}
 
-      <Box sx={{ display: 'grid', gap: { xs: 1.5, sm: 2 }, mb: 3, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' } }}>
+      <Box sx={{ display: 'grid', gap: { xs: 1.5, sm: 2 }, mb: 3, gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' } }}>
         {KINDS.map(({ key, label }) => (
-          <Paper key={key} sx={{ p: 2, minWidth: 0 }}>
+          <Paper key={key} sx={{ p: { xs: 1.5, sm: 2 }, minWidth: 0 }}>
             <Typography variant="body2" color="text.secondary">{label}</Typography>
-            <Typography sx={{ fontSize: { xs: '1.125rem', sm: '1.5rem' }, fontWeight: 700, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}>
+            <Typography sx={{ fontSize: { xs: '1rem', sm: '1.5rem', lg: '1.25rem', xl: '1.5rem' }, fontWeight: 700, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
               {loading ? <Skeleton width="70%" /> : error ? '—' : money(counted.reduce((sum, m) => sum + m[key].value, 0))}
             </Typography>
             <Typography variant="body2" color="text.secondary">
@@ -242,13 +244,13 @@ const RevenueDashboard: React.FC = () => {
                     <TableCell key={key} align="right" sx={hideOnPhone}>
                       {month[key].count === 0 && month[key].value === 0 ? <Box component="span" sx={{ color: 'text.disabled' }}>—</Box> : (
                         <>
-                          <Typography variant="body2" color={key === 'churn' ? 'error' : undefined}>{money(month[key].value)}</Typography>
+                          <Typography variant="body2" sx={{ color: key === 'churn' ? lostMoney : undefined }}>{money(month[key].value)}</Typography>
                           <Typography variant="caption" color="text.secondary">{contracts(month[key].count)}</Typography>
                         </>
                       )}
                     </TableCell>
                   ))}
-                  <TableCell align="right" sx={{ fontWeight: 600, whiteSpace: 'nowrap', color: monthTotal(month) < 0 ? 'error.main' : undefined }}>{money(monthTotal(month))}</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 600, whiteSpace: 'nowrap', color: monthTotal(month) < 0 ? lostMoney : undefined }}>{money(monthTotal(month))}</TableCell>
                 </TableRow>
               ))}
             </TableBody>

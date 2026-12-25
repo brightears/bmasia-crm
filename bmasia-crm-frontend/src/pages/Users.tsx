@@ -9,6 +9,7 @@ import ApiService from '../services/api';
 import UserForm from '../components/UserForm';
 import { ConfirmDialog, EmptyState, FilterSelect, PageHeader } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDate, initialsOf, statusTone, visuallyHidden } from '../theme';
@@ -40,6 +41,7 @@ const Users: React.FC = () => {
   const filtersActive = Boolean(q || role || active);
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(totalCount, size, (previous) => list.set('page', previous));
   const loadUsers = useCallback(async () => {
     const request = ++latest.current;
     setLoading(true);
@@ -53,10 +55,7 @@ const Users: React.FC = () => {
       setTotalCount(response.count || 0);
     } catch (err: any) {
       if (request !== latest.current) return;
-      if (err.response?.status === 404 && page > 0) {
-        list.set('page', 0);
-        return;
-      }
+      if (showPageBefore(err, page)) return;
       logApiError('Users error:', err);
       setError('The users could not be loaded.');
       setUsers([]);

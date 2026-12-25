@@ -63,6 +63,7 @@ import MarkPaidDialog, { describeMarkPaidResult } from '../components/MarkPaidDi
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { PageHeader, EmptyState } from '../components/ui';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { useAuth } from '../contexts/AuthContext';
@@ -169,6 +170,7 @@ const Invoices: React.FC = () => {
   const [qbIncomeAccountDefault, setQbIncomeAccountDefault] = useState('');
   const [qbTaxAccount, setQbTaxAccount] = useState('');
 
+  const showPageBefore = useMissingPage(totalCount, rowsPerPage, setPage);
   const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
@@ -189,7 +191,7 @@ const Invoices: React.FC = () => {
       setInvoices(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || showPageBefore(err, page)) return;
       setLoadFailed(true);
       setInvoices([]);
       setTotalCount(0);
@@ -198,7 +200,7 @@ const Invoices: React.FC = () => {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [page, rowsPerPage, search, statusFilter, companyFilter, paymentMethodFilter, sortBy]);
+  }, [page, rowsPerPage, search, statusFilter, companyFilter, paymentMethodFilter, sortBy, showPageBefore]);
   const loadInvoices = useCurrentLoad(load);
 
   const loadCompanies = async () => {

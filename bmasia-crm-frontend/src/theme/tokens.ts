@@ -53,6 +53,7 @@ export const dark = {
   border: 'rgba(255,255,255,0.09)',
   text: '#E8EDF2',
   textSecondary: '#9AA6B2',
+  errorText: '#F59A8F', // red text on a dark surface (the red for light surfaces reaches only 3.1:1)
 } as const;
 
 export const fontFamily =

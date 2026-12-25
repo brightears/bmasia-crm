@@ -56,6 +56,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { PageHeader, SectionCard } from '../components/ui';
 import { brand, status, formatMoney } from '../theme';
 import { moneyLines, negativeMoneyLines, revenueChange, trendCurrencies, trendSeries } from './dashboardMoney';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
 
 type Tone = 'success' | 'warning' | 'error' | 'info' | 'neutral';
@@ -158,32 +159,33 @@ const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const theme = useTheme();
   const { user } = useAuth();
-  const [stats, setStats] = useState<DashboardStats | null>(null);
+  // The figures are kept with the entity they belong to, so they never show under another one's currency.
+  const [loaded, setLoaded] = useState<{ entity: EntityFilter; stats: DashboardStats } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [entityFilter, setEntityFilter] = useState<EntityFilter>(DEFAULT_ENTITY);
+  const stats = loaded?.entity === entityFilter ? loaded.stats : null;
   const [myTasks, setMyTasks] = useState<Task[]>([]);
   const [trendCurrency, setTrendCurrency] = useState<string | null>(null);
 
-  const loadDashboardData = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
       setError('');
       const dashboardStats = await ApiService.getDashboardStats({ billing_entity: entityFilter });
-      setStats(dashboardStats);
+      if (!isCurrent()) return;
+      setLoaded({ entity: entityFilter, stats: dashboardStats });
       setLastRefreshed(new Date());
     } catch (err: any) {
+      if (!isCurrent()) return;
       setError('Failed to load dashboard data');
       logApiError('Dashboard error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [entityFilter]);
-
-  useEffect(() => {
-    loadDashboardData();
-  }, [loadDashboardData]);
+  const loadDashboardData = useCurrentLoad(load);
 
   useEffect(() => {
     const loadMyTasks = async () => {
@@ -237,7 +239,7 @@ const Dashboard: React.FC = () => {
     />
   );
 
-  if (loading && !stats) {
+  if (!stats && (loading || !error)) {
     return (
       <Box>
         {header}

@@ -62,6 +62,8 @@ import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { withListView } from '../hooks/listReturn';
 import { PageHeader, EmptyState, ProductChip } from '../components/ui';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { logApiError } from '../utils/logApiError';
 
 interface TabPanelProps {
@@ -117,6 +119,7 @@ const Opportunities: React.FC = () => {
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState('');
   // Search, filters, sort and page live in the address, so Back returns to the same view.
   const list = useListState(
@@ -177,14 +180,11 @@ const Opportunities: React.FC = () => {
     }
   }, [searchParams, setSearchParams]);
 
-  useEffect(() => {
-    loadOpportunities();
-    loadUsers();
-  }, [page, rowsPerPage, search, stageFilter, ownerFilter, entityFilter, serviceFilter, sortBy]);
-
-  const loadOpportunities = async () => {
+  const showPageBefore = useMissingPage(totalCount, rowsPerPage, (previous) => list.set('page', previous));
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
+      setLoadFailed(false);
       const params: any = {
         page: page + 1,
         page_size: rowsPerPage,
@@ -198,15 +198,23 @@ const Opportunities: React.FC = () => {
       if (serviceFilter !== 'all') params.service_type = serviceFilter;
 
       const response: ApiResponse<Opportunity> = await ApiService.getOpportunities(params);
+      if (!isCurrent()) return;
       setOpportunities(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
+      if (!isCurrent() || showPageBefore(err, page)) return;
+      setLoadFailed(true);
+      setOpportunities([]);
+      setTotalCount(0);
       setError('Failed to load opportunities');
       logApiError('Opportunities error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [page, rowsPerPage, search, stageFilter, ownerFilter, entityFilter, serviceFilter, sortBy, showPageBefore]);
+  const loadOpportunities = useCurrentLoad(load);
+
+  useEffect(() => { loadUsers(); }, []);
 
   useEffect(() => {
     if (currentTab !== 1) return;
@@ -538,6 +546,12 @@ const Opportunities: React.FC = () => {
                   ))}
                 </TableRow>
               ))
+            ) : loadFailed ? (
+              <TableRow>
+                <TableCell colSpan={9}>
+                  <EmptyState icon={<Handshake />} title="The opportunities could not be loaded" action={<Button variant="outlined" onClick={loadOpportunities}>Try Again</Button>} />
+                </TableCell>
+              </TableRow>
             ) : opportunities.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={9}>

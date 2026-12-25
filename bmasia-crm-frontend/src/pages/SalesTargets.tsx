@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   Box,
   Paper,
@@ -39,6 +39,7 @@ import {
   ENTITY_OPTIONS, SERVICE_OPTIONS,
   formatCurrency as formatCurrencyFn, getServiceLabel,
 } from '../constants/entities';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
 
 interface PeriodData {
@@ -64,11 +65,7 @@ const SalesPerformance: React.FC = () => {
   const currentYear = new Date().getFullYear();
   const yearOptions = [currentYear, currentYear - 1, currentYear - 2];
 
-  useEffect(() => {
-    loadData();
-  }, [selectedYear, entityFilter, serviceFilter]);
-
-  const loadData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
       setError('');
@@ -92,6 +89,8 @@ const SalesPerformance: React.FC = () => {
         page_size: 1000,
       });
 
+      if (!isCurrent()) return;
+
       // Load Lost opportunities for win rate calculation
       const lostResponse: ApiResponse<Opportunity> = await ApiService.getOpportunities({
         ...baseParams,
@@ -99,15 +98,20 @@ const SalesPerformance: React.FC = () => {
         page_size: 1000,
       });
 
+      if (!isCurrent()) return;
       setWonOpportunities(wonResponse.results);
       setLostOpportunities(lostResponse.results);
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setWonOpportunities([]);
+      setLostOpportunities([]);
       setError('Failed to load sales performance data');
       logApiError('Sales performance error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [selectedYear, entityFilter, serviceFilter]);
+  const loadData = useCurrentLoad(load);
 
   const handleYearChange = useCallback((event: SelectChangeEvent<number>) => {
     setSelectedYear(event.target.value as number);
@@ -299,8 +303,16 @@ const SalesPerformance: React.FC = () => {
 
   if (loading) {
     return (
-      <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '400px' }}>
-        <CircularProgress />
+      <Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
+          <Typography variant="h4" component="h1">
+            Sales Performance
+          </Typography>
+          {renderFilters()}
+        </Box>
+        <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '400px' }}>
+          <CircularProgress />
+        </Box>
       </Box>
     );
   }
@@ -308,10 +320,13 @@ const SalesPerformance: React.FC = () => {
   if (error) {
     return (
       <Box>
-        <Typography variant="h4" component="h1" sx={{ mb: 3 }}>
-          Sales Performance
-        </Typography>
-        <Alert severity="error">{error}</Alert>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3 }}>
+          <Typography variant="h4" component="h1">
+            Sales Performance
+          </Typography>
+          {renderFilters()}
+        </Box>
+        <Alert severity="error" action={<Button color="inherit" size="small" onClick={loadData}>Try again</Button>}>{error}</Alert>
       </Box>
     );
   }

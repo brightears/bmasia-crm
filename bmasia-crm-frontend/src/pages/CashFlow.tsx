@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
 import {
   Box,
@@ -474,13 +475,12 @@ const CashFlow: React.FC = () => {
 
   const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - i);
 
-  useEffect(() => {
-    loadData();
-  }, [year, month, currency, billingEntity, viewMode]);
-
-  const loadData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     setLoading(true);
     setError(null);
+    // The figures of the choice before must not stand under the new currency, also not while loading.
+    setStatement(null);
+    setTrendData([]);
     try {
       // Load Cash Flow statement - use raw fetch to get proper response
       const token = localStorage.getItem('bmasia_access_token') || sessionStorage.getItem('bmasia_access_token');
@@ -514,6 +514,7 @@ const CashFlow: React.FC = () => {
       }
 
       const statementData: CashFlowResponse = await cfResponse.json();
+      if (!isCurrent()) return;
       setStatement(statementData);
 
       // Load trend data
@@ -534,17 +535,20 @@ const CashFlow: React.FC = () => {
 
       if (trendResponse.ok) {
         const trendJson = await trendResponse.json();
+        if (!isCurrent()) return;
         // Extract months array from response
         const trend: TrendData[] = trendJson.months || [];
         setTrendData(trend);
       }
     } catch (err: any) {
+      if (!isCurrent()) return;
       logApiError('Error loading cash flow data:', err);
       setError(err.message || 'Failed to load cash flow report');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, [year, month, currency, billingEntity, viewMode]);
+  const loadData = useCurrentLoad(load);
 
   const handleExportPDF = async () => {
     setExporting('pdf');
@@ -627,14 +631,6 @@ const CashFlow: React.FC = () => {
       setExporting(null);
     }
   };
-
-  if (loading && !statement) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress />
-      </Box>
-    );
-  }
 
   const displayCurrency = currency || 'THB';
 
@@ -734,7 +730,7 @@ const CashFlow: React.FC = () => {
       {loading && <LinearProgress sx={{ mb: 2 }} />}
 
       {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
+        <Alert severity="error" sx={{ mb: 3 }} action={<Button color="inherit" size="small" onClick={loadData}>Try again</Button>}>
           {error}
         </Alert>
       )}

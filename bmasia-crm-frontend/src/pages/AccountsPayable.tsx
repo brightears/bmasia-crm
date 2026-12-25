@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
 import {
   Box,
+  Button,
   Typography,
   Card,
   CardContent,
@@ -283,34 +285,27 @@ const AccountsPayable: React.FC = () => {
   const [currency, setCurrency] = useState<string>('THB'); // always one: amounts in two currencies cannot be added
   const [billingEntity, setBillingEntity] = useState<string>('');
 
-  useEffect(() => {
-    loadReport();
-  }, [currency, billingEntity]);
-
-  const loadReport = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     setLoading(true);
     setError(null);
+    // The figures of the choice before must not stand under the new currency, also not while loading.
+    setReport(null);
     try {
       const data = await api.getAPAgingReport(
         currency || undefined,
         billingEntity || undefined
       );
+      if (!isCurrent()) return;
       setReport(data);
     } catch (err: any) {
+      if (!isCurrent()) return;
       logApiError('Error loading AP aging report:', err);
       setError(err.message || 'Failed to load AP aging report');
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  };
-
-  if (loading && !report) {
-    return (
-      <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-        <CircularProgress />
-      </Box>
-    );
-  }
+  }, [currency, billingEntity]);
+  const loadReport = useCurrentLoad(load);
 
   const summary = report?.summary || {
     total_ap: 0,
@@ -376,12 +371,13 @@ const AccountsPayable: React.FC = () => {
       {loading && <LinearProgress sx={{ mb: 2 }} />}
 
       {error && (
-        <Alert severity="error" sx={{ mb: 3 }}>
+        <Alert severity="error" sx={{ mb: 3 }} action={<Button color="inherit" size="small" onClick={loadReport}>Try again</Button>}>
           {error}
         </Alert>
       )}
 
-      {/* KPI Cards */}
+      {/* KPI Cards: left out without an answer, a zero would read as "nothing owed" */}
+      {report && (
       <Grid container spacing={3} sx={{ mb: 3 }}>
         <Grid item xs={12} sm={6} md={3}>
           <KPICard
@@ -423,11 +419,13 @@ const AccountsPayable: React.FC = () => {
           />
         </Grid>
       </Grid>
+      )}
 
       {/* Aging Distribution Bar */}
       {report && <AgingDistributionBar summary={summary} currency={displayCurrency} />}
 
-      {/* Vendor Breakdown Table */}
+      {/* Vendor Breakdown Table: without a report it would say that nothing is owed */}
+      {report && (
       <Card>
         <CardContent>
           <Typography variant="h6" fontWeight="bold" gutterBottom>
@@ -448,7 +446,7 @@ const AccountsPayable: React.FC = () => {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {report?.by_vendor && report.by_vendor.length > 0 ? (
+                {report.by_vendor && report.by_vendor.length > 0 ? (
                   report.by_vendor.map((vendor) => (
                     <VendorRow key={vendor.vendor_id} vendor={vendor} currency={displayCurrency} />
                   ))
@@ -466,6 +464,7 @@ const AccountsPayable: React.FC = () => {
           </TableContainer>
         </CardContent>
       </Card>
+      )}
 
       {/* Report Info */}
       {report && (

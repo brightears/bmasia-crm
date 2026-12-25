@@ -45,6 +45,7 @@ import { PageHeader, EmptyState, ProductChip } from '../components/ui';
 import { visuallyHidden } from '../theme/a11y';
 import { initialsOf } from '../theme';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { useListState, optionValues } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
@@ -91,6 +92,7 @@ const Companies: React.FC = () => {
   const [companyToDelete, setCompanyToDelete] = useState<Company | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
+  const showPageBefore = useMissingPage(totalCount, rowsPerPage, setPage);
   const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
@@ -109,7 +111,7 @@ const Companies: React.FC = () => {
       setCompanies(response.results || []);
       setTotalCount(response.count || 0);
     } catch (err: any) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || showPageBefore(err, page)) return;
       setLoadFailed(true);
       logApiError('Companies error:', err);
       setError(`Failed to load companies: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
@@ -118,7 +120,7 @@ const Companies: React.FC = () => {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [page, rowsPerPage, search, sortBy]);
+  }, [page, rowsPerPage, search, sortBy, showPageBefore]);
   const loadCompanies = useCurrentLoad(load);
 
   // ?new=true opens the form for a new company (the old /companies/new address leads here).

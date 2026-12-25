@@ -41,6 +41,7 @@ test('a receipt that reached only one of two addresses says so until the window 
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
   await waitFor(() => expect(api.sendReceiptEmail).toHaveBeenCalledTimes(1));
   expect(api.sendReceiptEmail.mock.calls[0][1].recipients).toEqual(['first@example.com', 'second@example.com']);
+  await act(async () => {}); // the answer has arrived
   await act(async () => { jest.advanceTimersByTime(100); }); // whatever reloads has reloaded
 
   const warning = screen.getByRole('dialog', { name: 'Not everyone got the email' });

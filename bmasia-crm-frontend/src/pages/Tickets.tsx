@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { Ticket, User } from '../types';
 import ApiService from '../services/api';
 import { ConfirmDialog, EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { optionValues, ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDate, statusTone, visuallyHidden } from '../theme';
@@ -54,6 +55,7 @@ const Tickets: React.FC = () => {
   const filtersActive = Boolean(q || status || priority || filter !== 'all');
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(totalCount, size, (previous) => list.set('page', previous));
   const loadTickets = useCallback(async () => {
     const request = ++latest.current;
     setLoading(true);
@@ -73,10 +75,7 @@ const Tickets: React.FC = () => {
     } catch (err: any) {
       if (request !== latest.current) return;
       // The page in the address is past the end, for example after a delete.
-      if (err.response?.status === 404 && page > 0) {
-        list.set('page', 0);
-        return;
-      }
+      if (showPageBefore(err, page)) return;
       logApiError('Failed to load tickets:', err);
       setError('The tickets could not be loaded.');
       setTickets([]);

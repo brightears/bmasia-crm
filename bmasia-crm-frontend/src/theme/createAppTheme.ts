@@ -20,7 +20,7 @@ const softTone = (color: string | undefined, isDark: boolean): SoftTone | null =
   const darkText: Record<string, string> = {
     success: '#7FD3A8',
     warning: '#F5C46E',
-    error: '#F59A8F',
+    error: dark.errorText,
     info: '#8DB9F0',
     primary: brand.amber,
     secondary: dark.textSecondary,

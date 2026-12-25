@@ -8,6 +8,7 @@ import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { KBArticle, KBCategory, KBTag } from '../types';
 import ApiService from '../services/api';
 import { EmptyState, FilterSelect, PageHeader } from '../components/ui';
+import { useMissingPage } from '../hooks/useMissingPage';
 import { idFromList, ROWS_PER_PAGE_OPTIONS, useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDate, humanize, statusTone } from '../theme';
@@ -52,6 +53,7 @@ const KnowledgeBase: React.FC = () => {
   }, []);
 
   const latest = useRef(0);
+  const showPageBefore = useMissingPage(totalCount, size, (previous) => list.set('page', previous));
   const loadArticles = useCallback(async () => {
     const request = ++latest.current;
     setLoading(true);
@@ -66,10 +68,7 @@ const KnowledgeBase: React.FC = () => {
       setTotalCount(response.count || 0);
     } catch (err: any) {
       if (request !== latest.current) return;
-      if (err.response?.status === 404 && page > 0) {
-        list.set('page', 0);
-        return;
-      }
+      if (showPageBefore(err, page)) return;
       logApiError('Failed to load articles:', err);
       setError('The articles could not be loaded.');
       setArticles([]);
