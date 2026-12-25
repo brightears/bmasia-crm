@@ -444,14 +444,8 @@ class EmailService:
                     template_type = 'renewal_urgent'
                 
                 # Get contacts to notify
-                contacts = contract.company.contacts.filter(
-                    is_active=True,
-                    receives_notifications=True,
-                    unsubscribed=False
-                ).filter(
-                    Q(contact_type__in=['Primary', 'Decision Maker']) |
-                    Q(notification_types__contains='renewal')
-                )
+                from crm_app.services.recipients import renewal_reminder_contacts
+                contacts = renewal_reminder_contacts(contract.company)
                 
                 for contact in contacts:
                     context = {
@@ -527,14 +521,8 @@ class EmailService:
             invoice.save()
             
             # Get billing contacts
-            contacts = invoice.company.contacts.filter(
-                is_active=True,
-                receives_notifications=True,
-                unsubscribed=False
-            ).filter(
-                Q(contact_type='Billing') |
-                Q(notification_types__contains='payment')
-            )
+            from crm_app.services.recipients import payment_reminder_contacts
+            contacts = payment_reminder_contacts(invoice.company)
             
             for contact in contacts:
                 context = {
@@ -606,11 +594,8 @@ class EmailService:
             # Get contact to email — prefer quote contact, fallback to primary
             contact = quote.contact
             if not contact:
-                contact = quote.company.contacts.filter(
-                    is_active=True,
-                    receives_notifications=True,
-                    unsubscribed=False
-                ).first()
+                from crm_app.services.recipients import followup_contact
+                contact = followup_contact(quote.company, 'quote')
 
             if not contact or not contact.email:
                 results['skipped'] += 1
@@ -712,10 +697,8 @@ class EmailService:
             contract.save(update_fields=['first_followup_sent', 'second_followup_sent'])
 
             # Get contact to email
-            contact = contract.company.contacts.filter(
-                is_active=True,
-                email__isnull=False,
-            ).first()
+            from crm_app.services.recipients import followup_contact
+            contact = followup_contact(contract.company, 'contract')
 
             if not contact or not contact.email:
                 results['skipped'] += 1
@@ -815,14 +798,8 @@ class EmailService:
                 continue
 
             # Get contacts for quarterly updates
-            contacts = company.contacts.filter(
-                is_active=True,
-                receives_notifications=True,
-                unsubscribed=False
-            ).filter(
-                Q(contact_type='Primary') |
-                Q(notification_types__contains='quarterly')
-            )
+            from crm_app.services.recipients import quarterly_checkin_contacts
+            contacts = quarterly_checkin_contacts(company)
 
             for contact in contacts:
                 context = {
@@ -883,10 +860,10 @@ class EmailService:
 
         # Get recipients
         if not recipients:
-            recipients = list(quote.company.contacts.filter(
-                email__isnull=False,
-                is_active=True
-            ).values_list('email', flat=True))
+            from crm_app.services.recipients import no_recipient_message, quote_recipients
+            recipients = quote_recipients(quote.company)
+            if not recipients:
+                return False, no_recipient_message(quote.company, 'quote')
 
         if not recipients:
             return False, "No recipients found for this quote"
@@ -1102,10 +1079,10 @@ class EmailService:
 
         # Get recipients
         if not recipients:
-            recipients = list(contract.company.contacts.filter(
-                email__isnull=False,
-                is_active=True
-            ).values_list('email', flat=True))
+            from crm_app.services.recipients import contract_recipients, no_recipient_message
+            recipients = contract_recipients(contract.company)
+            if not recipients:
+                return False, no_recipient_message(contract.company, 'contract')
 
         if not recipients:
             return False, "No recipients found for this contract"
@@ -1335,22 +1312,12 @@ class EmailService:
 
         company = invoice.company
 
-        # Get recipients - prioritize billing contacts
+        # Get recipients - billing contacts first, then other contacts set to receive invoices
         if not recipients:
-            recipients = list(company.contacts.filter(
-                email__isnull=False,
-                is_active=True
-            ).filter(
-                Q(contact_type='Billing') |
-                Q(notification_types__contains='invoice')
-            ).values_list('email', flat=True))
-
-            # Fallback to all contacts if no billing contacts
+            from crm_app.services.recipients import invoice_recipients, no_recipient_message
+            recipients = invoice_recipients(company)
             if not recipients:
-                recipients = list(company.contacts.filter(
-                    email__isnull=False,
-                    is_active=True
-                ).values_list('email', flat=True))
+                return False, no_recipient_message(company, 'invoice')
 
         if not recipients:
             return False, "No recipients found for this invoice"
@@ -1556,21 +1523,12 @@ class EmailService:
 
         company = invoice.company
 
-        # Get recipients - prioritize billing contacts
+        # Get recipients - contacts set to receive invoice emails
         if not recipients:
-            recipients = list(company.contacts.filter(
-                email__isnull=False,
-                is_active=True
-            ).filter(
-                Q(receives_invoice_emails=True) |
-                Q(contact_type='Billing')
-            ).values_list('email', flat=True).distinct())
-
+            from crm_app.services.recipients import no_recipient_message, receipt_recipients
+            recipients = receipt_recipients(company)
             if not recipients:
-                recipients = list(company.contacts.filter(
-                    email__isnull=False,
-                    is_active=True
-                ).values_list('email', flat=True))
+                return False, no_recipient_message(company, 'receipt')
 
         if not recipients:
             return False, "No recipients found for this receipt"
@@ -1750,22 +1708,12 @@ class EmailService:
         if recent_auto_reminder:
             raise ValueError("An automated renewal reminder was sent within the last 24 hours. Please wait before sending a manual reminder.")
 
-        # Get recipients - prioritize decision makers
+        # Get recipients - decision makers first, then other contacts set to receive renewal emails
         if not recipients:
-            recipients = list(contract.company.contacts.filter(
-                email__isnull=False,
-                is_active=True
-            ).filter(
-                Q(contact_type__in=['Primary', 'Decision Maker']) |
-                Q(notification_types__contains='renewal')
-            ).values_list('email', flat=True))
-
-            # Fallback to all contacts if no decision makers
+            from crm_app.services.recipients import manual_renewal_recipients, no_recipient_message
+            recipients = manual_renewal_recipients(contract.company)
             if not recipients:
-                recipients = list(contract.company.contacts.filter(
-                    email__isnull=False,
-                    is_active=True
-                ).values_list('email', flat=True))
+                return False, no_recipient_message(contract.company, 'renewal')
 
         if not recipients:
             return False, "No recipients found for this contract"
@@ -1992,7 +1940,7 @@ class EmailService:
             step_number: Which step to schedule (1, 2, 3, etc.)
 
         Returns:
-            SequenceStepExecution object or None if step doesn't exist
+            SequenceStepExecution object or None if step doesn't exist or was dealt with before
         """
         # Get the step
         try:
@@ -2027,14 +1975,21 @@ class EmailService:
         # Add delay
         scheduled_for = base_time + timedelta(days=step.delay_days)
 
-        # Create execution
-        execution = SequenceStepExecution.objects.create(
+        # Create execution. There is one per step: a step skipped while the enrollment was
+        # stopped is scheduled again once the enrollment is active, any other is left alone.
+        execution, created = SequenceStepExecution.objects.get_or_create(
             enrollment=enrollment,
             step=step,
-            scheduled_for=scheduled_for,
-            status='scheduled',
-            attempt_count=0
+            defaults={'scheduled_for': scheduled_for, 'status': 'scheduled', 'attempt_count': 0},
         )
+        if not created:
+            if execution.status != 'skipped' or enrollment.status != 'active':
+                return execution if execution.status == 'scheduled' else None
+            execution.scheduled_for = scheduled_for
+            execution.status = 'scheduled'
+            execution.attempt_count = 0
+            execution.error_message = ''
+            execution.save()
 
         logger.info(f"Scheduled step {step_number} for {enrollment.contact.email} at {scheduled_for}")
 
@@ -2100,8 +2055,11 @@ class EmailService:
 
             # Execute the step
             success = self.execute_sequence_step(execution.id)
+            execution.refresh_from_db(fields=['status'])
             if success:
                 results['sent'] += 1
+            elif execution.status == 'skipped':
+                results['skipped'] += 1
             else:
                 results['failed'] += 1
 
@@ -2136,6 +2094,19 @@ class EmailService:
         if (execution.enrollment.sequence.sequence_type == 'auto_quarterly'
                 and not legacy_quarterly_enabled()):
             logger.info("CRM quarterly sequence held by dedicated Cara ownership")
+            return False
+
+        # The contact may have left or opted out since it was enrolled
+        from crm_app.services.recipients import CONTACT_STOPPED, automated_stop_reason
+        reason = automated_stop_reason(execution.enrollment.contact)
+        if reason:
+            execution.status = 'skipped'
+            execution.error_message = f'{CONTACT_STOPPED}{reason}'
+            execution.save()
+            enrollment = execution.enrollment
+            enrollment.status = 'paused' if reason == 'inactive' else 'unsubscribed'
+            enrollment.save()
+            logger.info(f"Enrollment {enrollment.id} stopped: contact {enrollment.contact_id} {reason}")
             return False
 
         # Increment attempt count

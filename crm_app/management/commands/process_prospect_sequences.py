@@ -28,6 +28,7 @@ from crm_app.models import (
 from crm_app.services.email_service import email_service
 from crm_app.services.ai_service import AIEmailService
 from crm_app.services.prospect_enrollment_service import ProspectEnrollmentService
+from crm_app.services.recipients import CONTACT_STOPPED, automated_stop_reason
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,24 @@ class Command(BaseCommand):
         opportunity = enrollment.opportunity
 
         action_type = step.action_type
+
+        # The contact may have left or opted out since it was enrolled: no email and no draft
+        # for it, and no later stage change as if it had been sent. The salesperson's tasks go on.
+        reason = ''
+        if action_type in ('email', 'ai_email'):
+            stopped = automated_stop_reason(contact)
+            reason = f'{CONTACT_STOPPED}{stopped}' if stopped else ''
+        elif action_type == 'stage_update' and enrollment.executions.filter(
+                status='skipped', error_message__startswith=CONTACT_STOPPED).exists():
+            reason = 'Deal not moved: an earlier email of this sequence was not sent'
+        if reason:
+            execution.status = 'skipped'
+            execution.error_message = reason
+            execution.executed_at = now
+            execution.save(update_fields=['status', 'error_message', 'executed_at'])
+            logger.info(f"Prospect step {execution.id} skipped for contact {contact.pk}: {reason}")
+            self._schedule_next_step(execution)
+            return
 
         if action_type == 'email':
             self._send_template_email(execution, contact, opportunity, step, now)

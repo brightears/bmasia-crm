@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Dialog,
   DialogTitle,
@@ -26,8 +26,9 @@ import { Contact } from '../types';
 export interface EmailSendData {
   recipients: string[];
   cc: string[];
-  subject: string;
-  body: string;
+  /** Left out to have the server use its standard subject and text. */
+  subject?: string;
+  body?: string;
 }
 
 interface EmailSendDialogProps {
@@ -37,6 +38,7 @@ interface EmailSendDialogProps {
   documentId: string;
   documentNumber: string;
   companyName: string;
+  /** The company's contacts; the dialog itself leaves out inactive ones and those without an address. */
   contacts: Contact[];
   onSendSuccess: () => void;
   onSendEmail: (data: EmailSendData) => Promise<void>;
@@ -47,7 +49,39 @@ interface EmailSendDialogProps {
     startDate?: string;
     endDate?: string;
   };
+  /**
+   * Send the server's standard email for the document (its subject, text and
+   * attachment): only the recipients are chosen here, so the email cannot drift
+   * from a normal send. Subject and message are not shown and not posted.
+   */
+  standardEmail?: boolean;
+  /**
+   * Opened because the server refused to choose the recipients: nobody is ticked,
+   * and contacts whose setting for this kind of email is off are marked.
+   */
+  chooseRecipients?: boolean;
 }
+
+/** The contacts the picker offers: active contacts with an email address. Inactive ones are left out. */
+export function pickableContacts(contacts: Contact[]): Contact[] {
+  return contacts.filter(c => c.email && c.is_active !== false);
+}
+
+/** The contact setting that belongs to each kind of document (a receipt follows the invoice setting). */
+const EMAIL_SETTING = {
+  quote: { key: 'receives_quote_emails', offLabel: 'Quote emails off' },
+  contract: { key: 'receives_contract_emails', offLabel: 'Contract emails off' },
+  invoice: { key: 'receives_invoice_emails', offLabel: 'Invoice emails off' },
+  receipt: { key: 'receives_invoice_emails', offLabel: 'Invoice emails off' },
+} as const;
+
+/** Who is ticked when the picker opens: the setting, else Primary and Billing, else the first contact. */
+const defaultRecipients = (contacts: Contact[], documentType: EmailSendDialogProps['documentType']): string[] => {
+  const byPreference = contacts.filter(c => c[EMAIL_SETTING[documentType].key] === true);
+  if (byPreference.length > 0) return byPreference.map(c => c.email);
+  const byType = contacts.filter(c => c.contact_type === 'Primary' || c.contact_type === 'Billing');
+  return (byType.length > 0 ? byType : contacts.slice(0, 1)).map(c => c.email);
+};
 
 const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   open,
@@ -56,11 +90,14 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   documentId,
   documentNumber,
   companyName,
-  contacts,
+  contacts: companyContacts,
   onSendSuccess,
   onSendEmail,
   documentDetails = {},
+  standardEmail = false,
+  chooseRecipients = false,
 }) => {
+  const contacts = useMemo(() => pickableContacts(companyContacts), [companyContacts]);
   const [selectedContacts, setSelectedContacts] = useState<string[]>([]);
   const [ccContacts, setCcContacts] = useState<string[]>([]);
   const [ccExternal, setCcExternal] = useState('');
@@ -71,25 +108,9 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
 
   // Initialize default values when dialog opens or document changes
   useEffect(() => {
-    if (open && contacts.length > 0) {
-      // Pre-select contacts based on document-type preference
-      const prefKey = documentType === 'quote' ? 'receives_quote_emails'
-        : documentType === 'contract' ? 'receives_contract_emails'
-        : 'receives_invoice_emails';
-
-      const defaultContacts = contacts
-        .filter(c => c[prefKey] === true)
-        .map(c => c.email);
-
-      // Fallback to Primary + Billing if no preferences set, then first contact
-      if (defaultContacts.length > 0) {
-        setSelectedContacts(defaultContacts);
-      } else {
-        const fallback = contacts
-          .filter(c => c.contact_type === 'Primary' || c.contact_type === 'Billing')
-          .map(c => c.email);
-        setSelectedContacts(fallback.length > 0 ? fallback : [contacts[0].email]);
-      }
+    if (open) {
+      // Also with no contacts: nobody ticked for the document before may stay ticked for this one.
+      setSelectedContacts(chooseRecipients ? [] : defaultRecipients(contacts, documentType));
 
       // Reset CC
       setCcContacts([]);
@@ -105,7 +126,7 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
       // Reset error
       setError('');
     }
-  }, [open, documentType, documentNumber, companyName, contacts]);
+  }, [open, documentType, documentNumber, companyName, contacts, chooseRecipients]);
 
   const getDefaultEmailBody = (): string => {
     const { currency, totalValue, validUntil, startDate, endDate } = documentDetails;
@@ -207,6 +228,10 @@ BMAsia Music Team`;
     c => !selectedContacts.includes(c.email)
   );
 
+  const settingOffChip = (contact: Contact) => chooseRecipients && contact[EMAIL_SETTING[documentType].key] === false && (
+    <Chip label={EMAIL_SETTING[documentType].offLabel} size="small" color="warning" variant="outlined" sx={{ ml: 1 }} />
+  );
+
   const handleSend = async () => {
     // Validation
     if (selectedContacts.length === 0) {
@@ -214,12 +239,12 @@ BMAsia Music Team`;
       return;
     }
 
-    if (!subject.trim()) {
+    if (!standardEmail && !subject.trim()) {
       setError('Please enter a subject');
       return;
     }
 
-    if (!body.trim()) {
+    if (!standardEmail && !body.trim()) {
       setError('Please enter a message body');
       return;
     }
@@ -236,16 +261,19 @@ BMAsia Music Team`;
       setLoading(true);
       setError('');
 
-      await onSendEmail({
-        recipients: selectedContacts,
-        cc: allCc,
-        subject: subject.trim(),
-        body: body.trim(),
-      });
+      // In standard mode no subject or message is posted: the server uses its standard ones.
+      await onSendEmail(standardEmail
+        ? { recipients: selectedContacts, cc: allCc }
+        : { recipients: selectedContacts, cc: allCc, subject: subject.trim(), body: body.trim() });
 
       onSendSuccess();
       handleClose();
     } catch (err: any) {
+      if (standardEmail) {
+        // Never the server's raw text (a mail server's reply); the fixed message instead.
+        setError(`Failed to send ${documentType}`);
+        return;
+      }
       setError(err.response?.data?.error || err.message || 'Failed to send email');
     } finally {
       setLoading(false);
@@ -314,7 +342,7 @@ BMAsia Music Team`;
           </Typography>
           {contacts.length === 0 ? (
             <Alert severity="warning">
-              No contacts found for this company. Please add contacts before sending emails.
+              This company has no active contact with an email address. Activate or add one before sending emails.
             </Alert>
           ) : (
             <FormGroup>
@@ -343,6 +371,7 @@ BMAsia Music Team`;
                         {contact.contact_type}
                         {contact.title ? ` - ${contact.title}` : ''}
                       </Typography>
+                      {settingOffChip(contact)}
                     </Box>
                   }
                 />
@@ -386,6 +415,7 @@ BMAsia Music Team`;
                         {contact.contact_type}
                         {contact.title ? ` - ${contact.title}` : ''}
                       </Typography>
+                      {settingOffChip(contact)}
                     </Box>
                   }
                 />
@@ -407,6 +437,11 @@ BMAsia Music Team`;
           />
         </Box>
 
+        {standardEmail ? (
+          <Alert severity="info" sx={{ mb: 2 }}>
+            The standard {documentType} email is sent, with the PDF attached. Only the recipients are chosen here.
+          </Alert>
+        ) : (<>
         {/* Subject */}
         <Box sx={{ mb: 3 }}>
           <TextField
@@ -435,6 +470,7 @@ BMAsia Music Team`;
             helperText="The document will be automatically attached as a PDF"
           />
         </Box>
+        </>)}
 
         {/* Info note */}
         <Alert severity="info" sx={{ mt: 2 }}>

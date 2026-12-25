@@ -38,6 +38,10 @@ import {
 import { AIEmailDraft } from '../types';
 import ApiService from '../services/api';
 
+/** The server's reason when the contact left or opted out since the draft was written, or null for any other failure. */
+const contactStopped = (err: any): string | null =>
+  (err?.response?.data?.code === 'contact_unavailable' && err.response.data.error) || null;
+
 type DraftStatus = 'pending_review' | 'approved' | 'rejected' | 'edited' | 'expired' | '';
 
 const STATUS_TABS: { value: DraftStatus; label: string }[] = [
@@ -180,7 +184,7 @@ const AIEmailDrafts: React.FC = () => {
       loadDrafts();
       loadPendingCount();
     } catch (err: any) {
-      setError('Failed to approve draft.');
+      setError(contactStopped(err) || 'Failed to approve draft.');
     } finally {
       setApproveLoadingId(null);
     }
@@ -227,7 +231,7 @@ const AIEmailDrafts: React.FC = () => {
       loadDrafts();
       loadPendingCount();
     } catch (err: any) {
-      setError('Failed to edit and approve draft.');
+      setError(contactStopped(err) || 'Failed to edit and approve draft.');
     } finally {
       setEditLoading(false);
     }

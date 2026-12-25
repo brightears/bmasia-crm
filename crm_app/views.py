@@ -29,6 +29,7 @@ import uuid
 from decimal import Decimal
 from crm_app.services.document_context import customer_legal_entity_name, effective_billing_entity
 from crm_app.services.document_entity_filters import filter_document_entity
+from crm_app.services.recipients import NoRecipient, contact_stopped_reply, no_recipient_response
 from crm_app.dates import business_today
 from crm_app.currency_format import currency_prefix
 from crm_app.contract_pdf_v2 import (
@@ -1433,6 +1434,9 @@ class ContractViewSet(BaseModelViewSet):
             request=request   # Critical for per-user SMTP authentication
         )
 
+        refusal = no_recipient_response(message)  # nobody set to receive it: 422 with a code
+        if refusal is not None:
+            return refusal
         if not success:
             if isinstance(message, dict):
                 response_status = message.get('status_code', status.HTTP_409_CONFLICT)
@@ -6409,6 +6413,9 @@ class InvoiceViewSet(BaseModelViewSet):
             request=request   # Critical for per-user SMTP authentication
         )
 
+        refusal = no_recipient_response(message)  # nobody set to receive it: 422 with a code
+        if refusal is not None:
+            return refusal
         if not success:
             return Response(
                 {'error': safe_mail_message(request, message)},
@@ -6501,6 +6508,7 @@ class InvoiceViewSet(BaseModelViewSet):
         self.log_action('UPDATE', invoice, changes)
 
         receipt_email_status = 'not_requested'
+        receipt_email_refusal = None
         if data['send_receipt']:
             try:
                 success, message = EmailService().send_receipt_email(invoice_id=invoice.id, request=request)
@@ -6508,6 +6516,8 @@ class InvoiceViewSet(BaseModelViewSet):
                 success, message = False, exc
             receipt_email_status = 'sent' if success else (
                 f'failed: {receipt_email_failure_text(request, invoice, message)}')
+            if not success and isinstance(message, NoRecipient):
+                receipt_email_refusal = message.body()  # nobody set to receive it; the page matches the code
 
         return Response({
             'message': ('Receipt issued for an invoice already marked paid' if receipt_only
@@ -6516,6 +6526,7 @@ class InvoiceViewSet(BaseModelViewSet):
             'paid_date': invoice.paid_date.isoformat(),
             'receipt_only': receipt_only,
             'receipt_email_status': receipt_email_status,
+            'receipt_email_refusal': receipt_email_refusal,
         })
 
     # GET next-receipt-number was removed: nothing called it, and a number handed out without
@@ -6548,6 +6559,9 @@ class InvoiceViewSet(BaseModelViewSet):
             request=request
         )
 
+        refusal = no_recipient_response(message)  # nobody set to receive it: 422 with a code
+        if refusal is not None:
+            return refusal
         if not success:
             return Response(
                 {'error': safe_mail_message(request, message)},
@@ -7401,6 +7415,9 @@ class QuoteViewSet(BaseModelViewSet):
             request=request   # Critical for per-user SMTP authentication
         )
 
+        refusal = no_recipient_response(message)  # nobody set to receive it: 422 with a code
+        if refusal is not None:
+            return refusal
         if not success:
             return Response(
                 {'error': safe_mail_message(request, message)},
@@ -9265,6 +9282,9 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
                 })
             else:
                 pending_execution.refresh_from_db()
+                if pending_execution.status == 'skipped':
+                    return Response({'success': False, 'code': 'contact_unavailable',
+                                     'error': pending_execution.error_message}, status=status.HTTP_409_CONFLICT)
                 return Response({
                     'success': False,
                     'error': mail_failure_text(request, 'Failed to send the sequence email',
@@ -10787,6 +10807,9 @@ class AIEmailDraftViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         draft = self.get_object()
         if draft.status != 'pending_review':
             return Response({'error': 'Only pending drafts can be approved'}, status=status.HTTP_400_BAD_REQUEST)
+        stopped = contact_stopped_reply(draft.execution.enrollment.contact)
+        if stopped:
+            return stopped
 
         return self._send_once(request, draft, 'approved')
 
@@ -10820,6 +10843,9 @@ class AIEmailDraftViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         draft = self.get_object()
         if draft.status != 'pending_review':
             return Response({'error': 'Only pending drafts can be edited'}, status=status.HTTP_400_BAD_REQUEST)
+        stopped = contact_stopped_reply(draft.execution.enrollment.contact)
+        if stopped:
+            return stopped
 
         return self._send_once(request, draft, 'edited', edited_subject=request.data.get('subject') or '',
                                edited_body_html=request.data.get('body_html') or '')
