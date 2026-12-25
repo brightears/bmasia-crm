@@ -166,12 +166,18 @@ class Command(BaseCommand):
         # Process email sequences
         if email_type in ['all', 'sequences']:
             self.stdout.write("Processing email sequences...")
-            from crm_app.services.sequence_steps import interrupted_steps
+            from crm_app.services.sequence_steps import OVERDUE_AFTER, due_steps, interrupted_steps, overdue_steps
             interrupted = interrupted_steps().count()
             if interrupted:
                 self.stdout.write(self.style.ERROR(
                     f"{interrupted} sequence step{' was' if interrupted == 1 else 's were'} interrupted while sending: "
                     f"an Admin has to check the email log and release {'it' if interrupted == 1 else 'them'}"
+                ))
+            overdue = overdue_steps().count()
+            if overdue:
+                self.stdout.write(self.style.WARNING(
+                    f"{overdue} sequence step{' is' if overdue == 1 else 's are'} more than {OVERDUE_AFTER.days} days "
+                    f"overdue and not sent: a person decides on the Email Automations page"
                 ))
             if not dry_run:
                 results = email_service.process_sequence_steps(max_emails=100)
@@ -183,13 +189,7 @@ class Command(BaseCommand):
                 )
             else:
                 try:
-                    from crm_app.models import SequenceStepExecution
-
-                    pending_count = SequenceStepExecution.objects.filter(
-                        status='scheduled',
-                        scheduled_for__lte=timezone.now()
-                    ).count()
-
+                    pending_count = due_steps().count()
                     self.stdout.write(f"Would process {pending_count} pending sequence steps")
                 except Exception as e:
                     self.stdout.write(self.style.WARNING(

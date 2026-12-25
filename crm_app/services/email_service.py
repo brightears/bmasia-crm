@@ -172,6 +172,7 @@ class EmailService:
         """
         from django.core.mail import get_connection
         from crm_app.models import User
+        from crm_app.services.mail_watch import MAIL_TIMEOUT
 
         # Extract email address if it includes display name
         # e.g., "BMAsia Music <norbert@bmasiamusic.com>" -> "norbert@bmasiamusic.com"
@@ -192,7 +193,8 @@ class EmailService:
                     username=user.smtp_email,
                     password=user.smtp_password,
                     use_tls=True,
-                    fail_silently=False
+                    fail_silently=False,
+                    timeout=MAIL_TIMEOUT
                 )
             else:
                 logger.info(f"No SMTP credentials found for {clean_email}, using default")
@@ -2052,7 +2054,7 @@ class EmailService:
     def _schedule_missing_steps(self):
         """Active enrollments whose steps were all sent but whose next one was never scheduled.
 
-        A step more than a week overdue is only reported: a person decides, with "send now".
+        One that is long overdue is scheduled too, but the job does not send it: a person decides.
         """
         from crm_app.cara_ownership import legacy_quarterly_enabled
         waiting = SequenceEnrollment.objects.filter(status='active', step_executions__status='sent').exclude(
@@ -2062,16 +2064,6 @@ class EmailService:
 
         for enrollment in waiting:
             try:
-                last_sent = enrollment.step_executions.filter(sent_at__isnull=False).order_by(
-                    '-step__step_number').select_related('step').first()
-                next_step = last_sent and SequenceStep.objects.filter(
-                    sequence_id=enrollment.sequence_id, step_number=last_sent.step.step_number + 1,
-                    is_active=True).first()
-                if next_step and (last_sent.sent_at + timedelta(days=next_step.delay_days)
-                                  < timezone.now() - timedelta(days=7)):
-                    logger.warning(f"Enrollment {enrollment.id}: step {next_step.step_number} was never scheduled and "
-                                   f"is long overdue, left for a person to decide")
-                    continue
                 self.schedule_missing_step(enrollment.id)
             except Exception as e:
                 log_caught_exception(f"Failed to schedule the missing step of enrollment {enrollment.id}", e)
@@ -2093,17 +2085,21 @@ class EmailService:
             'skipped': 0
         }
 
-        from crm_app.services.sequence_steps import interrupted_steps
+        from crm_app.services.sequence_steps import (
+            MAY_HAVE_BEEN_SENT, OVERDUE_AFTER, due_steps, interrupted_steps, overdue_steps,
+        )
         for execution in interrupted_steps():
             logger.error(f"Sequence step {execution.id} was interrupted while sending and is not sent again on its own: "
                          f"an Admin has to check the email log and release it")
         self._schedule_missing_steps()
 
+        overdue = overdue_steps().count()
+        if overdue:
+            logger.warning(f"{overdue} sequence steps are more than {OVERDUE_AFTER.days} days overdue and are not "
+                           f"sent: a person decides on the Email Automations page")
+
         # Find pending executions
-        pending_executions = SequenceStepExecution.objects.filter(
-            status='scheduled',
-            scheduled_for__lte=timezone.now()
-        ).select_related(
+        pending_executions = due_steps().select_related(
             'enrollment__contact',
             'enrollment__sequence',
             'enrollment__company',
@@ -2140,9 +2136,11 @@ class EmailService:
 
             # Execute the step
             success = self.execute_sequence_step(execution.id)
-            execution.refresh_from_db(fields=['status'])
+            execution.refresh_from_db(fields=['status', 'error_message'])
             if success:
                 results['sent'] += 1
+            elif execution.error_message == MAY_HAVE_BEEN_SENT:
+                results['failed'] += 1
             elif execution.status in ('skipped', 'sent', 'pending'):  # stopped, or another run has it
                 results['skipped'] += 1
             else:
@@ -2153,9 +2151,12 @@ class EmailService:
 
     @staticmethod
     def _skip_scheduled_step(execution):
-        """Skip a step unless somebody else sent or claimed it since it was read."""
-        SequenceStepExecution.objects.filter(id=execution.id, status='scheduled').update(
-            status='skipped', updated_at=timezone.now())
+        """Skip a step of a stopped enrollment, unless it was sent, claimed or resumed since it was read."""
+        with transaction.atomic():
+            enrollment = SequenceEnrollment.objects.select_for_update().get(id=execution.enrollment_id)
+            if enrollment.status != 'active':
+                SequenceStepExecution.objects.filter(id=execution.id, status='scheduled').update(
+                    status='skipped', updated_at=timezone.now())
 
     def _claim_sequence_step(self, execution_id):
         """Lock a step and claim it for sending, or None when it must not be sent (now). Needs a transaction."""
@@ -2197,6 +2198,7 @@ class EmailService:
         # Claim it, so that nobody else sends it, and increment attempt count
         execution.status = 'pending'
         execution.attempt_count += 1
+        execution.error_message = ''
         execution.save()
         return execution
 
@@ -2206,8 +2208,9 @@ class EmailService:
 
         The email goes out once: the step is locked, and only a step that is still
         scheduled in an active enrollment is claimed (status 'pending') and sent. A step
-        left 'pending' by a crash is not sent again on its own, since the email may have
-        left: see crm_app/services/sequence_steps.py.
+        left 'pending' by a crash, or by a connection lost before the mail server confirmed
+        the email, is not sent again on its own, since the email may have left: see
+        crm_app/services/sequence_steps.py.
 
         Args:
             execution_id: UUID of SequenceStepExecution
@@ -2245,14 +2248,17 @@ class EmailService:
             return False
 
         # Send email using existing method
+        from crm_app.services.mail_watch import WatchedConnection
+        from crm_app.services.sequence_steps import MAY_HAVE_BEEN_SENT
         email_left = False
+        watched = None
         try:
             # Determine sender based on sequence type
             sequence_type = execution.enrollment.sequence.sequence_type
             from_email = self._get_sequence_sender(sequence_type)
 
             # Get SMTP connection for this sender
-            smtp_connection = self._get_smtp_connection_for_sender(from_email)
+            watched = WatchedConnection(self._get_smtp_connection_for_sender(from_email))
 
             success, message = self.send_email(
                 to_email=contact.email,
@@ -2264,7 +2270,7 @@ class EmailService:
                 contact=contact,
                 email_type='sequence',
                 template=template,
-                smtp_connection=smtp_connection
+                smtp_connection=watched
             )
 
             if not success:
@@ -2274,15 +2280,8 @@ class EmailService:
             execution.sent_at = timezone.now()
             execution.save()
 
-            # Get the email log that was just created
-            email_log = EmailLog.objects.filter(
-                contact=contact,
-                subject=subject,
-                status='sent'
-            ).order_by('-sent_at').first()
-
-            # Update execution
-            execution.email_log = email_log
+            # Link the email log that was just created
+            execution.email_log = EmailLog.objects.filter(id=watched.email_log_id).first()
             execution.save()
 
             # Schedule the next step, or complete the enrollment
@@ -2299,6 +2298,13 @@ class EmailService:
                 SequenceStepExecution.objects.filter(id=execution_id).update(
                     status='sent', sent_at=execution.sent_at)
                 return True
+
+            if watched is not None and watched.result != WatchedConnection.NOT_SENT:
+                # The step stays claimed for a person to settle. updated_at stays the moment of the claim.
+                log_caught_exception(f"Sequence step {execution_id} may have been sent, it is not sent again", e)
+                SequenceStepExecution.objects.filter(id=execution_id, status='pending').update(
+                    error_message=MAY_HAVE_BEEN_SENT, email_log_id=watched.email_log_id)
+                return False
 
             # Log error
             error_msg = exception_text(e)

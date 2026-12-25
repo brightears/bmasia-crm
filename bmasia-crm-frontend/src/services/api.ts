@@ -4,7 +4,7 @@ import {
   Company, CompanyOption, Contact, Note, Task, Opportunity, OpportunityActivity,
   Contract, Invoice, Quote, DashboardStats, ApiResponse,
   CustomerSegment, SegmentMemberResponse, SegmentValidationResponse,
-  EnrollInSequenceResponse, SegmentFilterCriteria, InterruptedSequenceStep, Zone, PreviewZone, ContractZone, Device,
+  EnrollInSequenceResponse, SegmentFilterCriteria, InterruptedSequenceStep, OverdueSequenceStep, Zone, PreviewZone, ContractZone, Device,
   ClientTechDetail,
   ContractTemplate, ServicePackageItem, CorporatePdfTemplate, ContractDocument,
   SeasonalTriggerDate,
@@ -880,7 +880,7 @@ class ApiService {
   }
 
   async updateEmailSequence(id: string, data: any): Promise<any> {
-    const response = await authApi.put(`/email-sequences/${id}/`, data);
+    const response = await authApi.patch(`/email-sequences/${id}/`, data);
     return response.data;
   }
 
@@ -930,7 +930,7 @@ class ApiService {
   }
 
   async updateSequenceEnrollment(id: string, data: Partial<any>): Promise<any> {
-    const response = await authApi.put(`/sequence-enrollments/${id}/`, data);
+    const response = await authApi.patch(`/sequence-enrollments/${id}/`, data);
     return response.data;
   }
 
@@ -948,7 +948,7 @@ class ApiService {
 
   // Sequence Step Executions
   async getSequenceStepExecutions(params?: any): Promise<ApiResponse<any>> {
-    const response = await authApi.get('/sequence-step-executions/', { params });
+    const response = await authApi.get('/sequence-executions/', { params });
     return response.data;
   }
 
@@ -956,6 +956,16 @@ class ApiService {
   async getInterruptedSequenceSteps(): Promise<InterruptedSequenceStep[]> {
     const response = await authApi.get<InterruptedSequenceStep[]>('/sequence-executions/interrupted/');
     return response.data;
+  }
+
+  // Steps planned more than a week ago; the job leaves them to a person
+  async getOverdueSequenceSteps(): Promise<OverdueSequenceStep[]> {
+    const response = await authApi.get<OverdueSequenceStep[]>('/sequence-executions/overdue/');
+    return response.data;
+  }
+
+  async sendSequenceStepNow(enrollmentId: string): Promise<void> {
+    await authApi.post(`/sequence-enrollments/${enrollmentId}/trigger_send/`, {});
   }
 
   async releaseSequenceStep(id: string, emailLeft: boolean): Promise<void> {

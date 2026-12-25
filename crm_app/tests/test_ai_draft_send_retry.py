@@ -353,8 +353,8 @@ class FakeMailServer:
 def test_against_a_real_mail_conversation(client, draft, monkeypatch, server, expected, messages):
     fake = FakeMailServer(**server)
     try:
-        monkeypatch.setattr('crm_app.services.ai_draft_sending.MAIL_TIMEOUT', 0.5)
-        monkeypatch.setattr('crm_app.services.ai_draft_sending.get_connection', lambda timeout: SmtpBackend(
+        monkeypatch.setattr('crm_app.services.mail_watch.MAIL_TIMEOUT', 0.5)
+        monkeypatch.setattr('crm_app.services.mail_watch.get_connection', lambda timeout: SmtpBackend(
             host='127.0.0.1', port=fake.port, username='', password='', use_tls=False, timeout=timeout))
         started = time.monotonic()
         response = post(client, draft)
@@ -367,7 +367,7 @@ def test_against_a_real_mail_conversation(client, draft, monkeypatch, server, ex
 
 
 def test_the_mail_timeout_is_well_under_the_web_servers_limit():
-    from crm_app.services.ai_draft_sending import MAIL_TIMEOUT
+    from crm_app.services.mail_watch import MAIL_TIMEOUT
     assert 0 < MAIL_TIMEOUT <= 10  # gunicorn stops a request after 30 seconds
 
 

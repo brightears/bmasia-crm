@@ -264,12 +264,12 @@ def test_the_job_completes_an_enrolment_whose_last_step_was_sent(send):
     assert send.call_count == 1
 
 
-def test_the_job_leaves_a_long_overdue_missing_step_to_a_person(enrollment, client, send, caplog):
+def test_the_job_plans_a_long_overdue_missing_step_but_leaves_it_to_a_person(enrollment, client, send, caplog):
     lose_the_follow_up(enrollment)
     SequenceStepExecution.objects.filter(enrollment=enrollment).update(sent_at=timezone.now() - timedelta(days=60))
     run_job()
-    assert not SequenceStepExecution.objects.filter(enrollment=enrollment, step__step_number=2).exists()
-    assert 'long overdue' in caplog.text
+    assert step(enrollment, 2).status == 'scheduled'
+    assert 'more than 7 days overdue' in caplog.text
     assert send.call_count == 1
     assert send_now(client, enrollment).status_code == 200  # a person decides: it is due
     assert send.call_count == 2
