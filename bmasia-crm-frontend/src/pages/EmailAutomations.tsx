@@ -45,6 +45,7 @@ import {
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { EmailSequence, ApiResponse } from '../types';
+import InterruptedSteps from '../components/InterruptedSteps';
 import ApiService from '../services/api';
 import SequenceForm from '../components/SequenceForm';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
@@ -299,6 +300,8 @@ const EmailAutomations: React.FC = () => {
           New Email Automation
         </Button>
       </Box>
+
+      <InterruptedSteps />
 
       {error && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>

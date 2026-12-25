@@ -4,7 +4,7 @@ import {
   Company, CompanyOption, Contact, Note, Task, Opportunity, OpportunityActivity,
   Contract, Invoice, Quote, DashboardStats, ApiResponse,
   CustomerSegment, SegmentMemberResponse, SegmentValidationResponse,
-  EnrollInSequenceResponse, SegmentFilterCriteria, Zone, PreviewZone, ContractZone, Device,
+  EnrollInSequenceResponse, SegmentFilterCriteria, InterruptedSequenceStep, Zone, PreviewZone, ContractZone, Device,
   ClientTechDetail,
   ContractTemplate, ServicePackageItem, CorporatePdfTemplate, ContractDocument,
   SeasonalTriggerDate,
@@ -950,6 +950,16 @@ class ApiService {
   async getSequenceStepExecutions(params?: any): Promise<ApiResponse<any>> {
     const response = await authApi.get('/sequence-step-executions/', { params });
     return response.data;
+  }
+
+  // Steps whose sending started and never finished; an Admin settles each one
+  async getInterruptedSequenceSteps(): Promise<InterruptedSequenceStep[]> {
+    const response = await authApi.get<InterruptedSequenceStep[]>('/sequence-executions/interrupted/');
+    return response.data;
+  }
+
+  async releaseSequenceStep(id: string, emailLeft: boolean): Promise<void> {
+    await authApi.post(`/sequence-executions/${id}/release/`, { email_left: emailLeft });
   }
 
   // Customer Segments

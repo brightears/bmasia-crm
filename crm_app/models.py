@@ -2402,11 +2402,14 @@ class EmailLog(TimestampedModel):
         self.sent_at = timezone.now()
         self.save()
         
-        # Also create a Note for tracking
+        # Also create a Note for tracking. A subject may be as long as a note's whole title.
+        title = f"Email sent: {self.subject}"
+        if len(title) > 200:
+            title = title[:199] + '…'
         Note.objects.create(
             company=self.company,
             contact=self.contact,
-            title=f"Email sent: {self.subject}",
+            title=title,
             text=f"Email sent to {self.to_email}\nType: {self.get_email_type_display()}\nStatus: Sent",
             note_type='Email',
             author=None  # System generated

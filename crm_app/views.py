@@ -9241,15 +9241,42 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         # Schedule the first step for this enrollment
         email_service.schedule_step_execution(enrollment, step_number=1)
 
+    def perform_update(self, serializer):
+        """An enrolment paused while its email went out has no next step yet: schedule it on resuming"""
+        from crm_app.services.email_service import email_service
+
+        resumed = serializer.instance.status != 'active' and serializer.validated_data.get('status') == 'active'
+        enrollment = serializer.save()
+        if resumed:
+            email_service.schedule_missing_step(enrollment.id)
+            enrollment.refresh_from_db()
+
+    @staticmethod
+    def _enrollment_not_active(enrollment):
+        return Response({
+            'success': False, 'code': 'enrollment_not_active',
+            'error': f'This enrolment is {enrollment.get_status_display().lower()}. Nothing was sent.',
+        }, status=status.HTTP_409_CONFLICT)
+
     @action(detail=True, methods=['post'])
     def trigger_send(self, request, pk=None):
         """
         Immediately trigger the next pending step for this enrollment.
         Useful for testing email sender routing.
+
+        A step planned for later is not sent at once: the answer is 409
+        ``before_planned_date`` with the step and its date, and the request is repeated
+        with ``{"send_early": "<execution_id>"}``. The yes names one step, so repeating it
+        never sends the next one.
         """
         from crm_app.services.email_service import email_service
 
         enrollment = self.get_object()
+        if enrollment.status != 'active':
+            return self._enrollment_not_active(enrollment)
+
+        # The last step may have been sent without the next one being scheduled
+        email_service.schedule_missing_step(enrollment.id)
 
         # Get or create pending step execution
         pending_execution = enrollment.step_executions.filter(
@@ -9268,6 +9295,18 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
                 )
             pending_execution = execution
 
+        if (pending_execution.status == 'scheduled' and pending_execution.scheduled_for > timezone.now()
+                and request.data.get('send_early') != str(pending_execution.id)):
+            planned = timezone.localtime(pending_execution.scheduled_for)
+            step = pending_execution.step
+            return Response({
+                'success': False, 'code': 'before_planned_date', 'execution_id': str(pending_execution.id),
+                'step_number': step.step_number, 'step_name': step.name,
+                'scheduled_for': planned.isoformat(),
+                'error': f'Step {step.step_number} is planned for {planned:%d %b %Y, %H:%M}. Nothing was sent. '
+                         f'Send it now anyway?',
+            }, status=status.HTTP_409_CONFLICT)
+
         # Execute the step immediately
         try:
             success = email_service.execute_sequence_step(pending_execution.id)
@@ -9285,6 +9324,16 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
                 if pending_execution.status == 'skipped':
                     return Response({'success': False, 'code': 'contact_unavailable',
                                      'error': pending_execution.error_message}, status=status.HTTP_409_CONFLICT)
+                if pending_execution.status in ('sent', 'pending'):
+                    return Response({
+                        'success': False, 'code': 'already_handled',
+                        'error': 'This step was already sent.' if pending_execution.status == 'sent' else
+                                 'This step is being sent, or its sending was interrupted. An Admin can release an '
+                                 'interrupted step after checking the email log.',
+                    }, status=status.HTTP_409_CONFLICT)
+                enrollment.refresh_from_db()
+                if pending_execution.status == 'scheduled' and enrollment.status != 'active':
+                    return self._enrollment_not_active(enrollment)
                 return Response({
                     'success': False,
                     'error': mail_failure_text(request, 'Failed to send the sequence email',
@@ -9301,7 +9350,7 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
 class SequenceStepExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     """
     ViewSet for SequenceStepExecution model.
-    Read-only ViewSet for viewing execution logs.
+    Read-only ViewSet for viewing execution logs. The one change is ``release``.
     """
     queryset = SequenceStepExecution.objects.all().select_related(
         'enrollment__contact',
@@ -9316,6 +9365,43 @@ class SequenceStepExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ['enrollment__contact__email', 'step__name']
     ordering_fields = ['scheduled_for', 'sent_at']
     ordering = ['-scheduled_for']
+
+    @action(detail=False, methods=['get'])
+    def interrupted(self, request):
+        """
+        GET /api/v1/sequence-executions/interrupted/
+        Steps whose sending started and never finished, with what the email log says.
+        """
+        from crm_app.services.sequence_steps import email_logs_of, interrupted_steps
+
+        steps = interrupted_steps(self.filter_queryset(self.get_queryset()))
+        return Response([{
+            'id': str(execution.pk),
+            'sequence_name': execution.enrollment.sequence.name,
+            'step_name': execution.step.name,
+            'contact_name': execution.enrollment.contact.name,
+            'interrupted_at': execution.updated_at,
+            'email_logs': list(email_logs_of(execution).values('id', 'status', 'subject', 'created_at', 'sent_at')),
+        } for execution in steps])
+
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, AdminOnWebsite])
+    def release(self, request, pk=None):
+        """
+        POST /api/v1/sequence-executions/{id}/release/  {"email_left": true | false}
+        An Admin settles an interrupted step after checking the email log: true counts it as
+        sent and schedules the next step, false puts it back to be sent. Sends nothing itself.
+        """
+        from crm_app.services.sequence_steps import ReleaseRefused, release_step
+
+        email_left = request.data.get('email_left')
+        if not isinstance(email_left, bool):
+            return Response({'error': 'Say whether the email left: "email_left" is true or false.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        try:
+            execution = release_step(self.get_object().pk, email_left, request.user)
+        except ReleaseRefused as refused:
+            return Response({'code': refused.code, 'error': str(refused)}, status=status.HTTP_409_CONFLICT)
+        return Response(self.get_serializer(execution).data)
 
 
 class CustomerSegmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):

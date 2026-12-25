@@ -723,6 +723,7 @@ ACTION_RULES = {
     ('campaigns', 'send'): 'rule: sends one campaign', ('campaigns', 'test'): 'rule: one test email',
     ('email-templates', 'duplicate'): 'rule: configuration, a person',
     ('sequence-enrollments', 'enroll'): 'rule: one enrolment',
+    ('sequence-executions', 'release'): 'rule: Admin on the website',
     ('sequence-enrollments', 'trigger_send'): 'rule: one step', ('sequence-enrollments', 'unenroll'): 'rule: one',
     ('segments', 'validate_filters'): 'read', ('segments', 'duplicate'): 'rule: configuration, a person',
     ('segments', 'enroll_in_sequence'): 'rule: enrols the segment',

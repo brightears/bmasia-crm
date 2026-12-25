@@ -296,28 +296,47 @@ class EmailService:
             # is the one that went out (used for reply matching).
             message_id = assign_message_id(msg, from_email)
             msg.send(fail_silently=False)
-            try:
-                email_log.message_id = message_id
-                email_log.save(update_fields=['message_id'])
-            except Exception:
-                pass  # Non-critical — reply matching falls back to subject line
 
-            # Mark as sent
-            email_log.mark_as_sent()
-            
-            # Associate attachments with email log
-            if attachments:
-                email_log.attachments.set(attachments)
-            
-            logger.info(f"Email sent successfully to {to_email} - Type: {email_type}")
-            return True, "Email sent successfully"
-            
         except Exception as e:
             # A mail server's raw reply can echo what it was sent; keep only a fixed description.
             error_msg = exception_text(e)
             email_log.mark_as_failed(error_msg)
             log_caught_exception(f"Failed to send email to {to_email}", e)
             return False, mail_failure_text(None, 'Failed to send email', error_msg)
+
+        # The email has left: from here on this is a success whatever happens to the
+        # records, since a caller told of a failure would send it again.
+        self._record_sent_email(email_log, message_id, attachments)
+        logger.info(f"Email sent successfully to {to_email} - Type: {email_type}")
+        return True, "Email sent successfully"
+
+    def _record_sent_email(self, email_log, message_id, attachments):
+        """Bookkeeping of an email that has left. Never raises: a failure is logged and noted on the email log."""
+        def record():
+            email_log.message_id = message_id  # saved with the status
+            email_log.mark_as_sent()
+
+        def link_attachments():
+            email_log.attachments.set(attachments)
+
+        for action in [record] + ([link_attachments] if attachments else []):
+            try:
+                with transaction.atomic():
+                    action()
+            except Exception as e:
+                log_caught_exception(f"Email {email_log.pk} was sent, but recording it failed", e)
+                try:
+                    with transaction.atomic():
+                        self._note_incomplete_record(email_log, message_id)
+                except Exception as e2:
+                    log_caught_exception(f"Email {email_log.pk} was sent, but its log still says pending", e2)
+
+    @staticmethod
+    def _note_incomplete_record(email_log, message_id):
+        """Mark the log as sent directly and say on it that a part of the record is missing."""
+        EmailLog.objects.filter(pk=email_log.pk).update(
+            status='sent', sent_at=email_log.sent_at or timezone.now(), message_id=message_id, updated_at=timezone.now(),
+            error_message='The email was sent, but a part of its record (note or attachment link) could not be saved.')
     
     def send_template_email(
         self,
@@ -1985,15 +2004,77 @@ class EmailService:
         if not created:
             if execution.status != 'skipped' or enrollment.status != 'active':
                 return execution if execution.status == 'scheduled' else None
-            execution.scheduled_for = scheduled_for
-            execution.status = 'scheduled'
-            execution.attempt_count = 0
-            execution.error_message = ''
-            execution.save()
+            # Only while it is still skipped: somebody else may have scheduled and sent it meanwhile
+            revived = SequenceStepExecution.objects.filter(pk=execution.pk, status='skipped').update(
+                scheduled_for=scheduled_for, status='scheduled', attempt_count=0, error_message='',
+                updated_at=timezone.now())
+            execution.refresh_from_db()
+            if not revived:
+                return execution if execution.status == 'scheduled' else None
 
         logger.info(f"Scheduled step {step_number} for {enrollment.contact.email} at {scheduled_for}")
 
         return execution
+
+    def schedule_missing_step(self, enrollment_id):
+        """
+        After a sent step: schedule the next one, or complete the enrollment when there is none.
+
+        Sends nothing and may be repeated: a step that already exists, in any status, is left alone.
+        A stopped enrollment only moves its counter; its next step is scheduled once it is resumed.
+
+        Returns:
+            The SequenceStepExecution scheduled now, or None
+        """
+        with transaction.atomic():
+            enrollment = SequenceEnrollment.objects.select_for_update().get(id=enrollment_id)
+            executions = SequenceStepExecution.objects.filter(enrollment=enrollment)
+            last_sent = executions.filter(status='sent', sent_at__isnull=False).order_by(
+                '-step__step_number').select_related('step').first()
+            if last_sent is None or enrollment.status not in ('active', 'paused'):
+                return None
+
+            next_step_number = last_sent.step.step_number + 1
+            next_scheduled = None
+            if enrollment.status == 'active' and not executions.filter(
+                    step__step_number__gte=next_step_number).exists():
+                next_scheduled = self.schedule_step_execution(enrollment, next_step_number)
+                if not next_scheduled:
+                    enrollment.status = 'completed'
+                    enrollment.completed_at = timezone.now()
+                    logger.info(f"Enrollment {enrollment.id} completed - no more steps")
+            if enrollment.status != 'completed':
+                enrollment.current_step_number = next_step_number
+            enrollment.started_at = enrollment.started_at or last_sent.sent_at
+            enrollment.save(update_fields=['status', 'completed_at', 'current_step_number', 'started_at', 'updated_at'])
+            return next_scheduled
+
+    def _schedule_missing_steps(self):
+        """Active enrollments whose steps were all sent but whose next one was never scheduled.
+
+        A step more than a week overdue is only reported: a person decides, with "send now".
+        """
+        from crm_app.cara_ownership import legacy_quarterly_enabled
+        waiting = SequenceEnrollment.objects.filter(status='active', step_executions__status='sent').exclude(
+            step_executions__status__in=['pending', 'scheduled', 'failed', 'skipped']).distinct()
+        if not legacy_quarterly_enabled():
+            waiting = waiting.exclude(sequence__sequence_type='auto_quarterly')
+
+        for enrollment in waiting:
+            try:
+                last_sent = enrollment.step_executions.filter(sent_at__isnull=False).order_by(
+                    '-step__step_number').select_related('step').first()
+                next_step = last_sent and SequenceStep.objects.filter(
+                    sequence_id=enrollment.sequence_id, step_number=last_sent.step.step_number + 1,
+                    is_active=True).first()
+                if next_step and (last_sent.sent_at + timedelta(days=next_step.delay_days)
+                                  < timezone.now() - timedelta(days=7)):
+                    logger.warning(f"Enrollment {enrollment.id}: step {next_step.step_number} was never scheduled and "
+                                   f"is long overdue, left for a person to decide")
+                    continue
+                self.schedule_missing_step(enrollment.id)
+            except Exception as e:
+                log_caught_exception(f"Failed to schedule the missing step of enrollment {enrollment.id}", e)
 
     def process_sequence_steps(self, max_emails=100):
         """
@@ -2011,6 +2092,12 @@ class EmailService:
             'failed': 0,
             'skipped': 0
         }
+
+        from crm_app.services.sequence_steps import interrupted_steps
+        for execution in interrupted_steps():
+            logger.error(f"Sequence step {execution.id} was interrupted while sending and is not sent again on its own: "
+                         f"an Admin has to check the email log and release it")
+        self._schedule_missing_steps()
 
         # Find pending executions
         pending_executions = SequenceStepExecution.objects.filter(
@@ -2038,18 +2125,16 @@ class EmailService:
             # Check enrollment status
             if enrollment.status != 'active':
                 logger.info(f"Enrollment {enrollment.id} is not active (status: {enrollment.status}), skipping execution")
-                execution.status = 'skipped'
-                execution.save()
+                self._skip_scheduled_step(execution)
                 results['skipped'] += 1
                 continue
 
             # Check contact preferences
             if not contact.receives_notifications:
                 logger.info(f"Contact {contact.email} has unsubscribed, marking enrollment as unsubscribed")
-                enrollment.status = 'unsubscribed'
-                enrollment.save()
-                execution.status = 'skipped'
-                execution.save()
+                SequenceEnrollment.objects.filter(id=enrollment.id, status='active').update(
+                    status='unsubscribed', updated_at=timezone.now())
+                self._skip_scheduled_step(execution)
                 results['skipped'] += 1
                 continue
 
@@ -2058,7 +2143,7 @@ class EmailService:
             execution.refresh_from_db(fields=['status'])
             if success:
                 results['sent'] += 1
-            elif execution.status == 'skipped':
+            elif execution.status in ('skipped', 'sent', 'pending'):  # stopped, or another run has it
                 results['skipped'] += 1
             else:
                 results['failed'] += 1
@@ -2066,27 +2151,27 @@ class EmailService:
         logger.info(f"Sequence processing complete: {results}")
         return results
 
-    def execute_sequence_step(self, execution_id):
-        """
-        Execute a single sequence step (send the email).
+    @staticmethod
+    def _skip_scheduled_step(execution):
+        """Skip a step unless somebody else sent or claimed it since it was read."""
+        SequenceStepExecution.objects.filter(id=execution.id, status='scheduled').update(
+            status='skipped', updated_at=timezone.now())
 
-        Args:
-            execution_id: UUID of SequenceStepExecution
-
-        Returns:
-            bool: True if sent successfully, False otherwise
-        """
-        # Get execution
-        try:
-            execution = SequenceStepExecution.objects.select_related(
-                'enrollment__contact',
-                'enrollment__company',
-                'enrollment__sequence',
-                'step__email_template'
-            ).get(id=execution_id)
-        except SequenceStepExecution.DoesNotExist:
+    def _claim_sequence_step(self, execution_id):
+        """Lock a step and claim it for sending, or None when it must not be sent (now). Needs a transaction."""
+        # Always the enrollment first, then its steps: two locks in one order never wait for each other
+        enrollment = SequenceEnrollment.objects.select_for_update(of=('self',)).filter(
+            step_executions__id=execution_id).first()
+        execution = SequenceStepExecution.objects.select_for_update().filter(id=execution_id).first()
+        if enrollment is None or execution is None:
             logger.error(f"SequenceStepExecution with ID {execution_id} not found")
-            return False
+            return None
+        execution.enrollment = enrollment
+
+        if execution.status != 'scheduled' or execution.enrollment.status != 'active':
+            logger.info(f"Execution {execution_id} not sent: step {execution.status}, "
+                        f"enrollment {execution.enrollment.status}")
+            return None
 
         # Preserve existing scheduled work without sending or advancing it when
         # Cara owns routine quarterly care. Formal renewal sequences are untouched.
@@ -2094,7 +2179,7 @@ class EmailService:
         if (execution.enrollment.sequence.sequence_type == 'auto_quarterly'
                 and not legacy_quarterly_enabled()):
             logger.info("CRM quarterly sequence held by dedicated Cara ownership")
-            return False
+            return None
 
         # The contact may have left or opted out since it was enrolled
         from crm_app.services.recipients import CONTACT_STOPPED, automated_stop_reason
@@ -2107,16 +2192,38 @@ class EmailService:
             enrollment.status = 'paused' if reason == 'inactive' else 'unsubscribed'
             enrollment.save()
             logger.info(f"Enrollment {enrollment.id} stopped: contact {enrollment.contact_id} {reason}")
-            return False
+            return None
 
-        # Increment attempt count
+        # Claim it, so that nobody else sends it, and increment attempt count
+        execution.status = 'pending'
         execution.attempt_count += 1
         execution.save()
+        return execution
+
+    def execute_sequence_step(self, execution_id):
+        """
+        Execute a single sequence step (send the email).
+
+        The email goes out once: the step is locked, and only a step that is still
+        scheduled in an active enrollment is claimed (status 'pending') and sent. A step
+        left 'pending' by a crash is not sent again on its own, since the email may have
+        left: see crm_app/services/sequence_steps.py.
+
+        Args:
+            execution_id: UUID of SequenceStepExecution
+
+        Returns:
+            bool: True if sent successfully, False otherwise
+        """
+        with transaction.atomic():
+            execution = self._claim_sequence_step(execution_id)
+        if execution is None:
+            return False
 
         # Get template, contact, and context
         template = execution.step.email_template
         contact = execution.enrollment.contact
-        company = execution.enrollment.company
+        company = execution.enrollment.company or contact.company
 
         # Render template with context
         context = {
@@ -2137,15 +2244,16 @@ class EmailService:
             execution.save()
             return False
 
-        # Determine sender based on sequence type
-        sequence_type = execution.enrollment.sequence.sequence_type
-        from_email = self._get_sequence_sender(sequence_type)
-
-        # Get SMTP connection for this sender
-        smtp_connection = self._get_smtp_connection_for_sender(from_email)
-
         # Send email using existing method
+        email_left = False
         try:
+            # Determine sender based on sequence type
+            sequence_type = execution.enrollment.sequence.sequence_type
+            from_email = self._get_sequence_sender(sequence_type)
+
+            # Get SMTP connection for this sender
+            smtp_connection = self._get_smtp_connection_for_sender(from_email)
+
             success, message = self.send_email(
                 to_email=contact.email,
                 subject=subject,
@@ -2161,6 +2269,10 @@ class EmailService:
 
             if not success:
                 raise Exception(message)
+            email_left = True
+            execution.status = 'sent'
+            execution.sent_at = timezone.now()
+            execution.save()
 
             # Get the email log that was just created
             email_log = EmailLog.objects.filter(
@@ -2170,35 +2282,24 @@ class EmailService:
             ).order_by('-sent_at').first()
 
             # Update execution
-            execution.status = 'sent'
-            execution.sent_at = timezone.now()
             execution.email_log = email_log
             execution.save()
 
-            # Update enrollment
-            enrollment = execution.enrollment
-            if not enrollment.started_at:
-                enrollment.started_at = timezone.now()
-
-            # Schedule next step
-            next_step_number = execution.step.step_number + 1
-            next_scheduled = self.schedule_step_execution(enrollment, next_step_number)
-
-            # If no more steps, mark enrollment complete
-            if not next_scheduled:
-                enrollment.status = 'completed'
-                enrollment.completed_at = timezone.now()
-                logger.info(f"Enrollment {enrollment.id} completed - no more steps")
-            else:
-                enrollment.current_step_number = next_step_number
-                logger.info(f"Scheduled next step {next_step_number} for enrollment {enrollment.id}")
-
-            enrollment.save()
+            # Schedule the next step, or complete the enrollment
+            self.schedule_missing_step(execution.enrollment_id)
 
             logger.info(f"Successfully executed step {execution.step.step_number} for {contact.email}")
             return True
 
         except Exception as e:
+            if email_left:
+                # Only the bookkeeping failed: the step stays sent and is never retried. The next run
+                # of the job, or "send now", schedules the next step.
+                log_caught_exception(f"Step {execution_id} was sent, but its follow-up failed", e)
+                SequenceStepExecution.objects.filter(id=execution_id).update(
+                    status='sent', sent_at=execution.sent_at)
+                return True
+
             # Log error
             error_msg = exception_text(e)
             execution.status = 'failed'
@@ -2217,6 +2318,7 @@ class EmailService:
 
             return False
 
+    @transaction.atomic
     def unenroll_contact(self, enrollment_id, reason='manual'):
         """
         Unenroll a contact from a sequence.
@@ -2230,7 +2332,7 @@ class EmailService:
         """
         # Get enrollment
         try:
-            enrollment = SequenceEnrollment.objects.get(id=enrollment_id)
+            enrollment = SequenceEnrollment.objects.select_for_update().get(id=enrollment_id)
         except SequenceEnrollment.DoesNotExist:
             logger.error(f"SequenceEnrollment with ID {enrollment_id} not found")
             return False

@@ -166,6 +166,13 @@ class Command(BaseCommand):
         # Process email sequences
         if email_type in ['all', 'sequences']:
             self.stdout.write("Processing email sequences...")
+            from crm_app.services.sequence_steps import interrupted_steps
+            interrupted = interrupted_steps().count()
+            if interrupted:
+                self.stdout.write(self.style.ERROR(
+                    f"{interrupted} sequence step{' was' if interrupted == 1 else 's were'} interrupted while sending: "
+                    f"an Admin has to check the email log and release {'it' if interrupted == 1 else 'them'}"
+                ))
             if not dry_run:
                 results = email_service.process_sequence_steps(max_emails=100)
                 self._update_results(total_results, results)
