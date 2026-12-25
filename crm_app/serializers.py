@@ -3,7 +3,7 @@ import re
 from rest_framework import serializers
 from django.contrib.auth import authenticate
 from django.utils import timezone
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from .models import (
     User, Company, Contact, Note, Task, TaskComment, AuditLog,
@@ -25,6 +25,7 @@ from .models import (
     ProspectReply, AIEmailDraft,
     LeadResearchRun, ResearchLead,
 )
+from .password_rules import password_problem
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -74,6 +75,16 @@ class UserSerializer(serializers.ModelSerializer):
             instance.set_password(password)
         instance.save()
         return instance
+
+    def validate(self, attrs):
+        """A new password follows AUTH_PASSWORD_VALIDATORS, compared with the details as they will be saved."""
+        if attrs.get('password'):
+            details = ('username', 'email', 'first_name', 'last_name')
+            user = User(**{name: attrs.get(name, getattr(self.instance, name, '')) for name in details})
+            problem = password_problem(attrs['password'], user)
+            if problem:
+                raise serializers.ValidationError({'password': [problem]})
+        return attrs
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -2161,6 +2172,34 @@ class KBCategorySerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'slug', 'article_count', 'full_path', 'created_at', 'updated_at']
 
+    def validate_name(self, value):
+        """A new category needs a name that is not taken yet."""
+        if self.instance is None:
+            taken = KBCategory.objects.filter(name__iexact=value).first()
+            if taken:
+                raise serializers.ValidationError(
+                    f'A category named "{taken.name}" already exists. Choose another name.')
+        return value
+
+    def create(self, validated_data):
+        """Two people may create the same category at once: one of them gets the reason, not a server error.
+
+        The slug is chosen first and the name checked after it. Whoever saved before the slug was chosen
+        is found by name; whoever saves later holds the same slug, which the database accepts only once.
+        """
+        for attempts_left in (2, 1, 0):
+            slug = KBCategory(name=validated_data['name']).free_slug()
+            try:
+                self.validate_name(validated_data['name'])
+            except serializers.ValidationError as taken:
+                raise serializers.ValidationError({'name': taken.detail})
+            try:
+                with transaction.atomic():
+                    return super().create({**validated_data, 'slug': slug})
+            except IntegrityError:
+                if not attempts_left:
+                    raise
+
     def get_parent_detail(self, obj):
         """Return nested parent category info"""
         if obj.parent:
@@ -2991,7 +3030,8 @@ class AIEmailDraftSerializer(serializers.ModelSerializer):
     class Meta:
         model = AIEmailDraft
         fields = '__all__'
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        # The status moves only through approve, edit_and_approve and reject: they decide what is sent.
+        read_only_fields = ['id', 'status', 'created_at', 'updated_at']
 
     def get_opportunity_name(self, obj):
         return obj.execution.enrollment.opportunity.name
