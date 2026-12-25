@@ -174,6 +174,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [servicePeriodStart, setServicePeriodStart] = useState<Date | null>(null);
   const [servicePeriodEnd, setServicePeriodEnd] = useState<Date | null>(null);
   const [propertyName, setPropertyName] = useState('');
+  // The contract last chosen for the stored invoice's own company, to show again when the user returns to it
+  const ownCompanyContract = useRef('');
 
   // The selected company's contracts. They only fill the dropdown: contractId never depends on them.
   const [contracts, setContracts] = useState<Contract[]>([]);
@@ -304,6 +306,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
     setInvoiceNumber(invoice.invoice_number);
     setCompanyId(invoice.company || '');
     setContractId(invoice.contract || '');
+    ownCompanyContract.current = invoice.contract || '';
     setSchedule({
       issueDate: parseCalendarDate(invoice.issue_date),
       paymentTerms: invoice.payment_terms || 'Net 30',
@@ -353,7 +356,13 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
 
   // Handle company selection with smart currency default
   const handleCompanyChange = (newCompanyId: string) => {
-    if (newCompanyId !== companyId) setContractId('');
+    // The contract belongs to the company. Back on the stored invoice's own company, the form shows again what
+    // was chosen for it before: the stored contract, another one, or "No Contract".
+    if (newCompanyId !== companyId) {
+      const ownCompany = mode === 'edit' && invoice ? invoice.company : undefined;
+      if (ownCompany && companyId === ownCompany) ownCompanyContract.current = contractId;
+      setContractId(ownCompany && newCompanyId === ownCompany ? ownCompanyContract.current : '');
+    }
     setCompanyId(newCompanyId);
 
     const selectedCompany = companies.find(c => c.id === newCompanyId);
