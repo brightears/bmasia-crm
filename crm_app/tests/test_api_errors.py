@@ -132,14 +132,21 @@ def test_company_list_invalid_page_is_a_404_again(api):
 def test_finance_report_failure_is_generic(api):
     with mock.patch('crm_app.services.profit_loss_service.ProfitLossService.get_monthly_profit_loss',
                     side_effect=RuntimeError(SECRET)):
-        response = api.get('/api/v1/profit-loss/monthly/?year=2026&month=10')
+        response = api.get('/api/v1/profit-loss/monthly/?year=2026&month=10&currency=THB')
     assert response.status_code == 500
     assert SECRET not in response.content.decode()
     assert response.data['error'].startswith('Something went wrong on the server. Reference: ')
 
 
+def test_a_refusal_caught_by_a_view_keeps_its_status_and_reason(api):
+    with mock.patch('crm_app.services.profit_loss_service.ProfitLossService.get_monthly_profit_loss',
+                    side_effect=serializers.ValidationError({'error': 'Say which one.'})):
+        response = api.get('/api/v1/profit-loss/monthly/?year=2026&month=10&currency=THB')
+    assert (response.status_code, response.data) == (400, {'error': 'Say which one.'})
+
+
 def test_finance_report_validation_message_is_kept(api):
-    response = api.get('/api/v1/profit-loss/monthly/?year=2026&month=13')
+    response = api.get('/api/v1/profit-loss/monthly/?year=2026&month=13&currency=THB')
     assert response.status_code == 400
     assert response.data == {'error': 'month must be between 1 and 12'}
 

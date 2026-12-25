@@ -70,11 +70,13 @@ class CashFlowService:
             year: Year (e.g., 2026)
             month: Month (1-12)
             billing_entity: Filter by billing entity (bmasia_th, bmasia_hk)
-            currency: Filter by currency (THB, USD)
+            currency: THB, USD or SGD; required, reports never mix currencies
 
         Returns:
             Complete cash flow statement dictionary
         """
+        from crm_app.services.report_currency import require_currency
+        currency = require_currency(currency)
         from crm_app.services.document_entity_filters import finance_entity_slug
         billing_entity = finance_entity_slug(billing_entity)
         month_names = [
@@ -136,7 +138,7 @@ class CashFlowService:
                 'type': 'monthly'
             },
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'operating_activities': {
                 'cash_from_customers': {
                     'count': customer_count,
@@ -185,6 +187,8 @@ class CashFlowService:
         Generate Year-to-Date Cash Flow Statement.
         Aggregates monthly cash flows from January through the specified month.
         """
+        from crm_app.services.report_currency import require_currency
+        currency = require_currency(currency)
         from crm_app.services.document_entity_filters import finance_entity_slug
         billing_entity = finance_entity_slug(billing_entity)
         month_names = [
@@ -266,7 +270,7 @@ class CashFlowService:
                 'type': 'ytd'
             },
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'operating_activities': {
                 'cash_from_customers': {
                     'count': total_customers['count'],
@@ -314,6 +318,8 @@ class CashFlowService:
         Get monthly cash flow trend for charts.
         Returns summarized data for each month up to current month.
         """
+        from crm_app.services.report_currency import require_currency
+        currency = require_currency(currency)
         trends = []
         month_names = [
             '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -336,7 +342,7 @@ class CashFlowService:
         return {
             'year': year,
             'billing_entity': billing_entity or 'all',
-            'currency': currency or 'all',
+            'currency': currency,
             'months': trends
         }
 

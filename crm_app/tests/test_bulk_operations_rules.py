@@ -578,8 +578,8 @@ FINANCE_ACCOUNTS = {
 }
 
 FINANCE_ROUTES = {
-    'read': ('get', '/api/v1/profit-loss/monthly/?year=2026&month=1'),
-    'export': ('get', '/api/v1/profit-loss/export/pdf/?year=2026&month=1'),
+    'read': ('get', '/api/v1/profit-loss/monthly/?year=2026&month=1&currency=THB'),
+    'export': ('get', '/api/v1/profit-loss/export/pdf/?year=2026&month=1&currency=THB'),
     'export-quickbooks': ('get', '/api/v1/invoices/export-quickbooks/'),
     'mutate-report-viewset': ('post', '/api/v1/revenue/targets/'),
     'mutate-action': ('post', '/api/v1/expense-categories/initialize-defaults/'),
@@ -614,9 +614,9 @@ def test_finance_permission_matrix(account, how, kind):
 
 @pytest.mark.parametrize('path', [
     '/api/v1/invoices/export-quickbooks/?start_date=2026-01-01&end_date=2026-12-31',
-    '/api/v1/profit-loss/export/pdf/?year=2026&month=1', '/api/v1/profit-loss/export/excel/?year=2026&month=1',
-    '/api/v1/cash-flow/export/pdf/?year=2026&month=1', '/api/v1/cash-flow/export/excel/?year=2026&month=1',
-    '/api/v1/balance-sheet/export/pdf/?year=2026&quarter=1', '/api/v1/balance-sheet/export/excel/?year=2026&quarter=1',
+    '/api/v1/profit-loss/export/pdf/?year=2026&month=1&currency=THB', '/api/v1/profit-loss/export/excel/?year=2026&month=1&currency=THB',
+    '/api/v1/cash-flow/export/pdf/?year=2026&month=1&currency=THB', '/api/v1/cash-flow/export/excel/?year=2026&month=1&currency=THB',
+    '/api/v1/balance-sheet/export/pdf/?year=2026&quarter=1&currency=THB', '/api/v1/balance-sheet/export/excel/?year=2026&quarter=1&currency=THB',
     '/api/v1/revenue-recognition/export/excel/?year=2026',
     '/api/v1/opportunities/export/pdf/', '/api/v1/opportunities/export/sales-performance-pdf/?year=2026',
 ])
@@ -632,7 +632,7 @@ def test_a_superuser_without_the_role_passes_none_of_the_role_rules():
     assert client.post('/api/v1/automation/test-run/', {'dry_run': False}, format='json').status_code == 403
     assert client.get('/api/v1/opportunities/export/pdf/').status_code != 403  # Sales may export opportunities
     assert client.post('/api/v1/revenue/initialize/').status_code == 403
-    assert client.get('/api/v1/profit-loss/monthly/?year=2026&month=1').status_code == 403
+    assert client.get('/api/v1/profit-loss/monthly/?year=2026&month=1&currency=THB').status_code == 403
 
 
 def test_the_automation_test_run_does_not_send_unless_switched_on(settings, monkeypatch):

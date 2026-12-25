@@ -280,7 +280,7 @@ const AccountsPayable: React.FC = () => {
   const [report, setReport] = useState<APAgingReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [currency, setCurrency] = useState<string>('');
+  const [currency, setCurrency] = useState<string>('THB'); // always one: amounts in two currencies cannot be added
   const [billingEntity, setBillingEntity] = useState<string>('');
 
   useEffect(() => {
@@ -353,9 +353,9 @@ const AccountsPayable: React.FC = () => {
               label="Currency"
               onChange={(e) => setCurrency(e.target.value)}
             >
-              <MenuItem value="">All</MenuItem>
               <MenuItem value="THB">THB</MenuItem>
               <MenuItem value="USD">USD</MenuItem>
+              <MenuItem value="SGD">SGD</MenuItem>
             </Select>
           </FormControl>
           <FormControl size="small" sx={{ minWidth: 160 }}>
