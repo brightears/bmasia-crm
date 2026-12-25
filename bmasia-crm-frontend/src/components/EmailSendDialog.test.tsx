@@ -9,6 +9,9 @@ import Contracts from '../pages/Contracts';
 import Quotes from '../pages/Quotes';
 import ApiService from '../services/api';
 import { NoAnswerError } from '../utils/documentEmail';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 jest.mock('react-quill-new', () => ({ __esModule: true, default: () => null }));
 jest.mock('../contexts/AuthContext', () => ({

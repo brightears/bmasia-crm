@@ -51,6 +51,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { Contract, ApiResponse, Contact } from '../types';
 import ApiService, { EmailSendData } from '../services/api';
 import ContractForm from '../components/ContractForm';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { useListState, optionValues } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { PageHeader, EmptyState } from '../components/ui';
@@ -101,6 +102,7 @@ const Contracts: React.FC = () => {
   const [contracts, setContracts] = useState<Contract[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [success, setSuccess] = useState('');
   /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
   const [warning, setWarning] = useState('');
@@ -162,9 +164,11 @@ const Contracts: React.FC = () => {
     }
   }, [searchParams, setSearchParams]);
 
-  const loadContracts = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
+      setLoadFailed(false);
+      setError('');
       const params: any = {
         page: page + 1,
         page_size: rowsPerPage,
@@ -176,19 +180,21 @@ const Contracts: React.FC = () => {
       if (typeFilter) params.contract_type = typeFilter;
 
       const response: ApiResponse<Contract> = await ApiService.getContracts(params);
+      if (!isCurrent()) return;
       setContracts(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setLoadFailed(true);
+      setContracts([]);
+      setTotalCount(0);
       setError('Failed to load contracts');
       logApiError('Contracts error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [page, rowsPerPage, search, statusFilter, typeFilter, sortBy]);
-
-  useEffect(() => {
-    loadContracts();
-  }, [loadContracts]);
+  const loadContracts = useCurrentLoad(load);
 
   const handleSearchChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     searchBox.onChange(event.target.value);
@@ -522,6 +528,12 @@ const Contracts: React.FC = () => {
                   ))}
                 </TableRow>
               ))
+            ) : loadFailed ? (
+              <TableRow>
+                <TableCell colSpan={7}>
+                  <EmptyState icon={<Assignment />} title="The contracts could not be loaded" action={<Button variant="outlined" onClick={loadContracts}>Try Again</Button>} />
+                </TableCell>
+              </TableRow>
             ) : contracts.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7}>

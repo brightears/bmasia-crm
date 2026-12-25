@@ -61,6 +61,7 @@ import QuoteDetail from '../components/QuoteDetail';
 import EmailSendDialog from '../components/EmailSendDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { PageHeader, EmptyState } from '../components/ui';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
@@ -93,6 +94,7 @@ const Quotes: React.FC = () => {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [success, setSuccess] = useState('');
   /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
   const [warning, setWarning] = useState('');
@@ -180,9 +182,11 @@ const Quotes: React.FC = () => {
       });
   }, [searchParams, setSearchParams]);
 
-  const loadQuotes = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
+      setLoadFailed(false);
+      setError('');
       const params: any = {
         page: page + 1,
         page_size: rowsPerPage,
@@ -194,15 +198,21 @@ const Quotes: React.FC = () => {
       if (companyFilter) params.company = companyFilter;
 
       const response: ApiResponse<Quote> = await ApiService.getQuotes(params);
+      if (!isCurrent()) return;
       setQuotes(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setLoadFailed(true);
+      setQuotes([]);
+      setTotalCount(0);
       setError('Failed to load quotes');
       logApiError('Quotes error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [page, rowsPerPage, search, statusFilter, companyFilter, sortBy]);
+  const loadQuotes = useCurrentLoad(load);
 
   const loadCompanies = async () => {
     try {
@@ -212,10 +222,6 @@ const Quotes: React.FC = () => {
       logApiError('Failed to load companies:', err);
     }
   };
-
-  useEffect(() => {
-    loadQuotes();
-  }, [loadQuotes]);
 
   useEffect(() => {
     loadCompanies();
@@ -511,6 +517,12 @@ const Quotes: React.FC = () => {
                   ))}
                 </TableRow>
               ))
+            ) : loadFailed ? (
+              <TableRow>
+                <TableCell colSpan={7}>
+                  <EmptyState icon={<RequestQuote />} title="The quotes could not be loaded" action={<Button variant="outlined" onClick={loadQuotes}>Try Again</Button>} />
+                </TableCell>
+              </TableRow>
             ) : quotes.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7}>

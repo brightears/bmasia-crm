@@ -1,38 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import DOMPurify from 'dompurify';
 import {
-  Alert,
-  Box,
-  Button,
-  Checkbox,
-  Chip,
-  CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  FormControlLabel,
-  Link,
-  MenuItem,
-  Paper,
-  Snackbar,
-  Stack,
-  Tab,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Tabs,
-  TextField,
-  Typography,
+  Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Link, MenuItem, Paper, Skeleton,
+  Snackbar, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
-import { AutoAwesome, Insights, MarkEmailRead, Search, Send } from '@mui/icons-material';
+import { AutoAwesome, MarkEmailRead, Search, Send, SentimentSatisfiedAlt } from '@mui/icons-material';
 import ApiService from '../services/api';
 import { NoAnswerError } from '../utils/documentEmail';
 import { trackSend } from '../utils/unansweredSends';
 import { useSendAgain } from '../hooks/useSendAgain';
+import { EmptyState, FilterSelect, PageHeader, ProductChip } from '../components/ui';
+import { formatDate, formatDateTime, formatMoney, visuallyHidden } from '../theme';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
+import { hideOnLaptop, hideOnPhone, phoneOnly } from '../utils/tableColumns';
 import { ChurnInsightReport, WinBackCandidate, WinBackStatus, WinBackSummary } from '../types';
 
 type TabKey = 'review' | 'new' | 'sent' | 'closed' | 'insights';
@@ -49,6 +29,12 @@ const PRODUCTS = [
   { value: 'soundtrack', label: 'Soundtrack Your Brand' },
   { value: 'all', label: 'All products' },
 ];
+
+const PERIODS = [{ value: '90', label: '3 months' }, { value: '183', label: '6 months' }, { value: '365', label: '12 months' }];
+/** Lines under the customer's name that stand in for a hidden column. */
+const belowMd = { display: { xs: 'block', md: 'none' } };
+const belowLaptop = { '@media (min-width: 1400px)': { display: 'none' }, overflowWrap: 'anywhere' };
+const hideOnTablet = { display: { xs: 'none', md: 'table-cell' } };
 
 const STATUS_COLOR: Record<WinBackStatus, 'default' | 'warning' | 'info' | 'success' | 'error' | 'primary'> = {
   identified: 'default',
@@ -68,9 +54,15 @@ function errorText(err: unknown, fallback: string): string {
 }
 
 function money(c: WinBackCandidate): string {
-  if (!c.annual_value) return '';
-  return `${c.currency} ${Number(c.annual_value).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  return c.annual_value ? formatMoney(Math.round(Number(c.annual_value)), c.currency) : '';
 }
+
+const EMPTY_TEXT: Record<Exclude<TabKey, 'insights'>, [string, string]> = {
+  review: ['Nothing to review', 'Drafts that Claude has written appear here for your approval.'],
+  new: ['No customers found yet', 'Choose a product and a period, then use Find Customers Who Left.'],
+  sent: ['No emails approved yet', 'Emails appear here once you approve them.'],
+  closed: ['Nothing closed yet', 'Customers you won back, lost or skipped appear here.'],
+};
 
 const safeHtml = (html: string) =>
   DOMPurify.sanitize(html, { ALLOWED_TAGS: ['p', 'br', 'strong', 'b', 'em', 'i', 'ul', 'ol', 'li'], ALLOWED_ATTR: [] });
@@ -82,6 +74,7 @@ const WinBack: React.FC = () => {
   const [rows, setRows] = useState<WinBackCandidate[]>([]);
   const [summary, setSummary] = useState<WinBackSummary | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
   const [warning, setWarning] = useState('');
@@ -103,13 +96,16 @@ const WinBack: React.FC = () => {
 
   const [reports, setReports] = useState<ChurnInsightReport[]>([]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     setLoading(true);
+    setLoadFailed(false);
     try {
-      const [s] = await Promise.all([ApiService.getWinBackSummary()]);
+      const s = await ApiService.getWinBackSummary();
+      if (!isCurrent()) return;
       setSummary(s);
       if (tab === 'insights') {
         const data = await ApiService.getChurnInsights();
+        if (!isCurrent()) return;
         setReports(Array.isArray(data) ? data : data.results || []);
       } else {
         const data = await ApiService.getWinBackCandidates({
@@ -117,25 +113,27 @@ const WinBack: React.FC = () => {
           product: product === 'all' ? undefined : product,
           page_size: 200,
         });
+        if (!isCurrent()) return;
         setRows(data.results || []);
       }
     } catch (err) {
+      if (!isCurrent()) return;
+      setRows([]);
+      setReports([]);
+      setLoadFailed(true);
       setToast({ text: errorText(err, 'Could not load win-back data'), error: true });
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [tab, product]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const reload = useCurrentLoad(load);
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
     try {
       await fn();
       if (ok) setToast({ text: ok });
-      await load();
+      reload();
       return true;
     } catch (err) {
       setToast({ text: errorText(err, 'Something went wrong'), error: true });
@@ -173,7 +171,7 @@ const WinBack: React.FC = () => {
       } else {
         openReview(updated);
       }
-      await load();
+      reload();
     } catch (err) {
       setToast({ text: errorText(err, 'Claude could not draft this email'), error: true });
     } finally {
@@ -204,7 +202,7 @@ const WinBack: React.FC = () => {
     if (unanswered) {
       setToast(null);
       setWarning(`The email to ${address} may have gone out: no answer came from the server. Check the email history before sending it again.`);
-      load();
+      reload();
     }
     if (done || unanswered) setReviewFor(null);
   };
@@ -234,54 +232,61 @@ const WinBack: React.FC = () => {
     run(() => ApiService.generateChurnInsights({ product, window_days: windowDays }), 'Insights ready');
 
   const latest = reports[0];
+  const zonesOf = (c: WinBackCandidate) => `${c.zones} ${c.zones === 1 ? 'zone' : 'zones'}`;
+  const reasonOf = (c: WinBackCandidate) => [c.churn_reason !== 'unknown' && c.churn_reason_display, c.churn_reason_detail].filter(Boolean).join('. ');
+  const showReason = rows.some(reasonOf);
+  const status = (c: WinBackCandidate) => (
+    <>
+      <Chip size="small" label={c.status_display} color={STATUS_COLOR[c.status]} />
+      {c.status === 'approved' && (
+        <Typography variant="caption" display="block" color="text.secondary">
+          {c.gmail_draft_at ? 'In your Gmail drafts' : 'Waiting for the Mac session'}
+        </Typography>
+      )}
+      {['identified', 'pending_review'].includes(c.status) && c.draft_requested_at && (!c.drafted_at || c.drafted_at < c.draft_requested_at) && (
+        <Typography variant="caption" display="block" color="text.secondary">Draft queued for the Mac session</Typography>
+      )}
+    </>
+  );
 
   return (
-    <Box sx={{ p: { xs: 2, md: 3 } }}>
-      <Typography variant="h5" gutterBottom>
-        Win-back
-      </Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 760 }}>
-        Customers whose contract ended or was cancelled, with nothing live since. Claude researches each one and
-        drafts a personal email; nothing is sent until you approve it.
-        {sessionMode
-          ? ' Drafting runs in a scheduled Claude session on the Mac. Approved emails go to your Gmail drafts and you send them from Gmail; the session then logs the send and any reply here.'
-          : ' Replies are picked up by the reply checker and Claude sorts out why they left.'}
-      </Typography>
+    <Box>
+      <PageHeader
+        title="Win-back"
+        subtitle="Customers whose contract ended and who have nothing live since. Claude drafts a personal email for each; nothing is sent until you approve it."
+      />
       {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
 
-      <Paper sx={{ p: 2, mb: 2 }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
-          <TextField select size="small" label="Product" value={product} onChange={(e) => setProduct(e.target.value)}
-            sx={{ minWidth: 200 }}>
-            {PRODUCTS.map((p) => <MenuItem key={p.value} value={p.value}>{p.label}</MenuItem>)}
-          </TextField>
-          <TextField select size="small" label="Left in the last" value={windowDays}
-            onChange={(e) => setWindowDays(Number(e.target.value))} sx={{ minWidth: 160 }}>
-            <MenuItem value={90}>3 months</MenuItem>
-            <MenuItem value={183}>6 months</MenuItem>
-            <MenuItem value={365}>12 months</MenuItem>
-          </TextField>
-          <Button variant="contained" startIcon={<Search />} onClick={scan} disabled={busy}>
-            Find customers who left
+      <Paper sx={{ mb: 2, overflow: 'hidden' }}>
+        <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+          <FilterSelect label="Product" value={product} options={PRODUCTS} onChange={setProduct} minWidth={200} />
+          <FilterSelect label="Left in the last" value={String(windowDays)} options={PERIODS} onChange={(v) => setWindowDays(Number(v))} minWidth={140} />
+          <Button variant="contained" startIcon={<Search />} onClick={scan} disabled={busy} sx={{ flexShrink: 0, whiteSpace: 'nowrap', width: { xs: '100%', sm: 'auto' } }}>
+            Find Customers Who Left
           </Button>
-          {summary?.default_offer && (
-            <Chip label={`Default offer: ${summary.default_offer}`} variant="outlined" sx={{ maxWidth: '100%' }} />
-          )}
-        </Stack>
-      </Paper>
-
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ mb: 2 }}>
-        <Tab value="review" label={`To review${summary?.pending_review ? ` (${summary.pending_review})` : ''}`} />
-        <Tab value="new" label="Found" />
-        <Tab value="sent" label={`Approved, sent and replies${summary?.approved ? ` (${summary.approved} approved)` : ''}`} />
-        <Tab value="closed" label="Closed" />
-        <Tab value="insights" icon={<Insights fontSize="small" />} iconPosition="start" label="Why they left" />
-      </Tabs>
+        </Box>
+        <Box sx={{ px: 2, pb: 2 }}>
+          {summary?.default_offer && <Typography variant="body2">Default offer: {summary.default_offer}</Typography>}
+          <Typography variant="body2" color="text.secondary">
+            {sessionMode
+              ? 'Drafting runs in a scheduled Claude session on the Mac. Approved emails go to your Gmail drafts and you send them from Gmail. The session then logs the send and any reply here.'
+              : 'Replies are picked up by the reply checker and Claude sorts out why they left.'}
+          </Typography>
+        </Box>
+        <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile sx={{ borderTop: 1, borderBottom: 1, borderColor: 'divider', px: 1 }}>
+          <Tab value="review" label={`To review${summary?.pending_review ? ` (${summary.pending_review})` : ''}`} />
+          <Tab value="new" label="Found" />
+          <Tab value="sent" label={`Approved, sent and replies${summary?.approved ? ` (${summary.approved} approved)` : ''}`} />
+          <Tab value="closed" label="Closed" />
+          <Tab value="insights" label="Why they left" />
+        </Tabs>
 
       {loading ? (
-        <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}><CircularProgress /></Box>
+        <Box sx={{ p: 2.5 }}><Skeleton width="80%" /><Skeleton width="65%" /><Skeleton width="72%" /></Box>
+      ) : loadFailed ? (
+        <EmptyState title={tab === 'insights' ? 'The analysis could not be loaded' : 'The customers could not be loaded'} action={<Button variant="outlined" onClick={reload}>Try Again</Button>} />
       ) : tab === 'insights' ? (
-        <Paper sx={{ p: 2 }}>
+        <Box sx={{ p: 2.5 }}>
           <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 2 }}>
             {sessionMode ? (
               <Typography variant="body2" color="text.secondary">
@@ -289,7 +294,7 @@ const WinBack: React.FC = () => {
               </Typography>
             ) : (
               <Button variant="contained" startIcon={<AutoAwesome />} onClick={generateInsights} disabled={busy}>
-                Analyse and write a plan
+                Analyse and Write a Plan
               </Button>
             )}
             {busy && <CircularProgress size={20} />}
@@ -304,7 +309,7 @@ const WinBack: React.FC = () => {
           {latest ? (
             <Box>
               <Typography variant="caption" color="text.secondary">
-                {new Date(latest.created_at).toLocaleString()} · {latest.candidate_count} customers ·{' '}
+                {formatDateTime(latest.created_at)} · {latest.candidate_count} customers ·{' '}
                 {latest.feedback_count} answers · {latest.product || 'all products'}
               </Typography>
               <Typography sx={{ my: 2 }}>{latest.summary}</Typography>
@@ -313,41 +318,49 @@ const WinBack: React.FC = () => {
               </Typography>
             </Box>
           ) : (
-            <Alert severity="info">No analysis yet. Find churned customers first, then run the analysis.</Alert>
+            <Typography variant="body2" color="text.secondary">No analysis yet. Find customers who left first, then run the analysis.</Typography>
           )}
-        </Paper>
+        </Box>
       ) : rows.length === 0 ? (
-        <Alert severity="info">Nothing here. Use "Find customers who left" to scan the CRM.</Alert>
+        <EmptyState icon={<SentimentSatisfiedAlt />} title={EMPTY_TEXT[tab][0]} description={EMPTY_TEXT[tab][1]} />
       ) : (
-        <TableContainer component={Paper}>
-          <Table size="small">
+        <TableContainer sx={{ borderRadius: 0 }}>
+          <Table aria-label="Customers who left">
             <TableHead>
               <TableRow>
                 <TableCell>Customer</TableCell>
-                <TableCell>Product</TableCell>
-                <TableCell>Left on</TableCell>
-                <TableCell align="right">Zones</TableCell>
-                <TableCell align="right">Last value</TableCell>
-                <TableCell>Contact</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell>Why they left</TableCell>
-                <TableCell align="right">Actions</TableCell>
+                <TableCell sx={hideOnPhone}>Product</TableCell>
+                <TableCell sx={hideOnPhone}>Left on</TableCell>
+                <TableCell align="right" sx={hideOnTablet}>Last value</TableCell>
+                <TableCell sx={{ ...hideOnTablet, ...hideOnLaptop }}>Contact</TableCell>
+                <TableCell sx={hideOnPhone}>Status</TableCell>
+                {showReason && <TableCell sx={{ ...hideOnTablet, ...hideOnLaptop }}>Why they left</TableCell>}
+                <TableCell align="right"><Box component="span" sx={visuallyHidden}>Actions</Box></TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
               {rows.map((c) => (
                 <TableRow key={c.id} hover>
-                  <TableCell>
-                    <Typography variant="body2" fontWeight={500}>{c.company_name}</Typography>
-                    <Typography variant="caption" color="text.secondary">
+                  <TableCell sx={{ minWidth: { sm: 160 } }}>
+                    <Typography sx={{ fontWeight: 600, fontSize: '0.875rem', overflowWrap: 'anywhere' }}>{c.company_name}</Typography>
+                    <Typography variant="body2" color="text.secondary">
                       {[c.company_industry, c.company_country, c.contract_number].filter(Boolean).join(' · ')}
                     </Typography>
+                    <Typography variant="body2" color="text.secondary" sx={phoneOnly}>{c.product_display}, left {formatDate(c.churned_on)}</Typography>
+                    <Typography variant="body2" color="text.secondary" sx={belowMd}>{[money(c), zonesOf(c)].filter(Boolean).join(', ')}</Typography>
+                    <Typography variant="body2" color={c.contact_email ? 'text.secondary' : 'error'} sx={belowLaptop}>
+                      {c.contact_email ? [c.contact_name, c.contact_email].filter(Boolean).join(', ') : 'No emailable contact'}
+                    </Typography>
+                    {reasonOf(c) && <Typography variant="body2" color="text.secondary" sx={belowLaptop}>Why they left: {reasonOf(c)}</Typography>}
+                    <Box sx={{ ...phoneOnly, mt: 0.5 }}>{status(c)}</Box>
                   </TableCell>
-                  <TableCell>{c.product_display}</TableCell>
-                  <TableCell>{c.churned_on}</TableCell>
-                  <TableCell align="right">{c.zones}</TableCell>
-                  <TableCell align="right">{money(c)}</TableCell>
-                  <TableCell>
+                  <TableCell sx={hideOnPhone}>{['beatbreeze', 'soundtrack', 'mixed'].includes(c.product) ? <ProductChip value={c.product} /> : c.product_display}</TableCell>
+                  <TableCell sx={{ ...hideOnPhone, whiteSpace: 'nowrap' }}>{formatDate(c.churned_on)}</TableCell>
+                  <TableCell align="right" sx={{ ...hideOnTablet, whiteSpace: 'nowrap' }}>
+                    {money(c) || '—'}
+                    <Typography variant="body2" color="text.secondary">{zonesOf(c)}</Typography>
+                  </TableCell>
+                  <TableCell sx={{ ...hideOnTablet, ...hideOnLaptop, maxWidth: 200, overflowWrap: 'anywhere' }}>
                     {c.contact_email ? (
                       <>
                         <Typography variant="body2">{c.contact_name}</Typography>
@@ -357,29 +370,16 @@ const WinBack: React.FC = () => {
                       <Typography variant="caption" color="error">No emailable contact</Typography>
                     )}
                   </TableCell>
-                  <TableCell>
-                    <Chip size="small" label={c.status_display} color={STATUS_COLOR[c.status]} />
-                    {c.status === 'approved' && (
-                      <Typography variant="caption" display="block" color="text.secondary">
-                        {c.gmail_draft_at ? 'In your Gmail drafts' : 'Waiting for the Mac session'}
-                      </Typography>
-                    )}
-                    {['identified', 'pending_review'].includes(c.status) && c.draft_requested_at
-                      && (!c.drafted_at || c.drafted_at < c.draft_requested_at) && (
-                      <Typography variant="caption" display="block" color="text.secondary">
-                        Draft queued for the Mac session
-                      </Typography>
-                    )}
-                  </TableCell>
-                  <TableCell sx={{ maxWidth: 220 }}>
+                  <TableCell sx={hideOnPhone}>{status(c)}</TableCell>
+                  {showReason && <TableCell sx={{ ...hideOnTablet, ...hideOnLaptop, maxWidth: 220 }}>
                     {c.churn_reason !== 'unknown' && (
                       <Typography variant="body2">{c.churn_reason_display}</Typography>
                     )}
                     {c.churn_reason_detail && (
                       <Typography variant="caption" color="text.secondary">{c.churn_reason_detail}</Typography>
                     )}
-                  </TableCell>
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  </TableCell>}
+                  <TableCell align="right" sx={{ pl: 0, whiteSpace: { sm: 'nowrap' } }}>
                     {c.status === 'identified' && (
                       <Button size="small" startIcon={<AutoAwesome />} onClick={() => openDraft(c)}>Draft</Button>
                     )}
@@ -414,6 +414,7 @@ const WinBack: React.FC = () => {
           </Table>
         </TableContainer>
       )}
+      </Paper>
 
       {/* Ask Claude for a draft */}
       <Dialog open={!!draftFor} onClose={() => !busy && setDraftFor(null)} fullWidth maxWidth="sm">
@@ -435,7 +436,7 @@ const WinBack: React.FC = () => {
           {!sessionMode && draftFor?.researched_at && (
             <FormControlLabel
               control={<Checkbox checked={freshResearch} onChange={(e) => setFreshResearch(e.target.checked)} />}
-              label={`Research again (last researched ${new Date(draftFor.researched_at).toLocaleDateString()})`}
+              label={`Research again (last researched ${formatDate(draftFor.researched_at)})`}
             />
           )}
         </DialogContent>
@@ -472,7 +473,7 @@ const WinBack: React.FC = () => {
             <Box component="details" sx={{ mb: 2 }}>
               <Typography component="summary" variant="body2" sx={{ cursor: 'pointer', fontWeight: 500 }}>
                 Research on {reviewFor.company_name}
-                {reviewFor.researched_at ? ` (${new Date(reviewFor.researched_at).toLocaleDateString()})` : ''}
+                {reviewFor.researched_at ? ` (${formatDate(reviewFor.researched_at)})` : ''}
               </Typography>
               <Typography variant="body2" sx={{ whiteSpace: 'pre-line', mt: 1 }}>{reviewFor.research_brief}</Typography>
               {reviewFor.research_sources?.length > 0 && (

@@ -2,6 +2,9 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InvoiceDetail from './InvoiceDetail';
 import ApiService from '../services/api';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 let mockRole = 'Admin';
 jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-1', role: mockRole, is_active: true } }) }));

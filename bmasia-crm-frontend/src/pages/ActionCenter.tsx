@@ -24,7 +24,7 @@ import {
   CheckCircle,
   ChevronRight,
 } from '@mui/icons-material';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import ApiService from '../services/api';
 import { PageHeader, EmptyState } from '../components/ui';
@@ -84,6 +84,50 @@ export const recordPath = (item: Pick<ActionItem, 'type' | 'link_id' | 'link_url
   }
 };
 
+/** How many rows of a group are shown before "Show more". */
+const ROWS_SHOWN = 8;
+const PRIORITY_ORDER = ['Urgent', 'High', 'Medium', 'Low'];
+const KIND_NAMES: Record<string, [string, string]> = {
+  task: ['task', 'tasks'],
+  invoice: ['invoice', 'invoices'],
+  opportunity: ['opportunity', 'opportunities'],
+  contract: ['contract', 'contracts'],
+  addendum: ['addendum', 'addenda'],
+};
+
+/** The most urgent first: by priority, then the longest overdue or the soonest due. The server's order decides a tie. */
+export const mostUrgentFirst = <T extends Pick<ActionItem, 'priority' | 'time_context' | 'urgency'>>(items: T[]): T[] => {
+  const rank = (item: T) => {
+    const i = PRIORITY_ORDER.indexOf(item.priority || 'Medium');
+    return i < 0 ? 2 : i;
+  };
+  const days = (item: T) => {
+    const n = Number(/(\d+) day/.exec(item.time_context)?.[1] ?? (item.time_context.includes('tomorrow') ? 1 : 0));
+    return item.urgency === 'overdue' ? -n : n;
+  };
+  return items.map((item, i) => ({ item, i })).sort((a, b) => rank(a.item) - rank(b.item) || days(a.item) - days(b.item) || a.i - b.i).map(({ item }) => item);
+};
+
+/**
+ * The rows shown before "Show more". Every kind of row in the group keeps up to two places for its most urgent ones,
+ * so that 31 overdue tasks do not push every overdue invoice out of sight. The other places go by priority.
+ */
+export const rowsToShow = <T extends Pick<ActionItem, 'type'>>(sorted: T[], size = ROWS_SHOWN): T[] => {
+  const kinds = new Set(sorted.map((item) => item.type)).size;
+  const kept = Math.min(2, Math.max(1, Math.floor(size / kinds)));
+  const seen: Record<string, number> = {};
+  const chosen = new Set(sorted.filter(({ type }) => { seen[type] = (seen[type] || 0) + 1; return seen[type] <= kept; }).slice(0, size));
+  sorted.forEach((item) => { if (chosen.size < size) chosen.add(item); });
+  return sorted.filter((item) => chosen.has(item));
+};
+
+/** "23 tasks, 24 invoices": what the rows still hidden are. */
+export const countByKind = (items: Pick<ActionItem, 'type'>[]): string => {
+  const counts = new Map<string, number>();
+  items.forEach(({ type }) => counts.set(type, (counts.get(type) || 0) + 1));
+  return Array.from(counts, ([type, n]) => `${n} ${(KIND_NAMES[type] || ['other', 'others'])[n === 1 ? 0 : 1]}`).join(', ');
+};
+
 const ActionCenter: React.FC = () => {
   const { user } = useAuth();
   const [data, setData] = useState<ActionCenterData | null>(null);
@@ -91,6 +135,18 @@ const ActionCenter: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
   const [refreshKey, setRefreshKey] = useState(0);
+  // The groups shown in full are in the address, so that Back from a record returns to the same list.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openGroups = (searchParams.get('all') || '').split(',').filter(Boolean);
+  const toggleGroup = (group: string) => {
+    const next = openGroups.includes(group) ? openGroups.filter((g) => g !== group) : [...openGroups, group];
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      if (next.length) params.set('all', next.join(','));
+      else params.delete('all');
+      return params;
+    }, { replace: true });
+  };
 
   const fetchActionItems = async () => {
     setLoading(true);
@@ -318,6 +374,12 @@ const ActionCenter: React.FC = () => {
     description?: string
   ) => {
     if (items.length === 0) return null;
+    const group = items[0].urgency;
+    const sorted = mostUrgentFirst(items);
+    const open = openGroups.includes(group);
+    // A single hidden row would take as much room as the button.
+    const shown = open || items.length <= ROWS_SHOWN + 1 ? sorted : rowsToShow(sorted);
+    const hidden = sorted.filter((item) => !shown.includes(item));
 
     return (
       <Paper component="section" sx={{ mb: 3, overflow: 'hidden' }}>
@@ -333,7 +395,14 @@ const ActionCenter: React.FC = () => {
             </Typography>
           )}
         </Box>
-        {items.map(renderActionItem)}
+        {shown.map(renderActionItem)}
+        {items.length > ROWS_SHOWN + 1 && (
+          <Box sx={{ borderTop: 1, borderColor: 'divider', px: 2, py: 1 }}>
+            <Button size="small" aria-expanded={open} onClick={() => toggleGroup(group)} sx={{ textAlign: 'left', whiteSpace: 'normal', height: 'auto' }}>
+              {open ? 'Show Only the Most Urgent' : `Show ${hidden.length} More: ${countByKind(hidden)}`}
+            </Button>
+          </Box>
+        )}
       </Paper>
     );
   };

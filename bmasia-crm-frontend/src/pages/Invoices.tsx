@@ -62,6 +62,7 @@ import SendDocumentDialog from '../components/SendDocumentDialog';
 import MarkPaidDialog, { describeMarkPaidResult } from '../components/MarkPaidDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { PageHeader, EmptyState } from '../components/ui';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { useAuth } from '../contexts/AuthContext';
@@ -104,6 +105,7 @@ const Invoices: React.FC = () => {
   const [error, setError] = useState('');
   /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
   const [warning, setWarning] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
   const [success, setSuccess] = useState('');
   const [totalCount, setTotalCount] = useState(0);
 
@@ -167,9 +169,11 @@ const Invoices: React.FC = () => {
   const [qbIncomeAccountDefault, setQbIncomeAccountDefault] = useState('');
   const [qbTaxAccount, setQbTaxAccount] = useState('');
 
-  const loadInvoices = useCallback(async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     try {
       setLoading(true);
+      setLoadFailed(false);
+      setError('');
       const params: any = {
         page: page + 1,
         page_size: rowsPerPage,
@@ -181,15 +185,21 @@ const Invoices: React.FC = () => {
       };
 
       const response: ApiResponse<Invoice> = await ApiService.getInvoices(params);
+      if (!isCurrent()) return;
       setInvoices(response.results);
       setTotalCount(response.count);
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setLoadFailed(true);
+      setInvoices([]);
+      setTotalCount(0);
       setError('Failed to load invoices');
       logApiError('Invoices error:', err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [page, rowsPerPage, search, statusFilter, companyFilter, paymentMethodFilter, sortBy]);
+  const loadInvoices = useCurrentLoad(load);
 
   const loadCompanies = async () => {
     try {
@@ -201,10 +211,6 @@ const Invoices: React.FC = () => {
       setCompaniesLoading(false);
     }
   };
-
-  useEffect(() => {
-    loadInvoices();
-  }, [loadInvoices]);
 
   useEffect(() => {
     loadCompanies();
@@ -620,6 +626,12 @@ const Invoices: React.FC = () => {
                     ))}
                   </TableRow>
                 ))
+              ) : loadFailed ? (
+                <TableRow>
+                  <TableCell colSpan={8}>
+                    <EmptyState icon={<ReceiptLong />} title="The invoices could not be loaded" action={<Button variant="outlined" onClick={loadInvoices}>Try Again</Button>} />
+                  </TableCell>
+                </TableRow>
               ) : invoices.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={8}>

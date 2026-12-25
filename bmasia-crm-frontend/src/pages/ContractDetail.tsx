@@ -31,9 +31,6 @@ const ContractDetailPage: React.FC = () => {
       {problem && <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setProblem('')}>{problem}</Alert>}
       <ContractDetail
         key={`${id}-${version}`}
-        variant="page"
-        open={true}
-        onClose={() => {}}
         onEdit={handleEdit}
         contractId={id || null}
       />

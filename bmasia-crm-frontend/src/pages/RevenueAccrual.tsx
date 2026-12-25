@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -57,6 +57,7 @@ import {
 } from 'recharts';
 import apiService from '../services/api';
 import { formatMoney } from '../theme';
+import { useCurrentLoad } from '../hooks/useCurrentLoad';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -741,9 +742,13 @@ const ImportDialog: React.FC<ImportDialogProps> = ({ open, onClose, onImported }
 // ──────────────────────────────────────────────────────────────────────────────
 
 const RevenueAccrual: React.FC = () => {
-  const [summary, setSummary] = useState<any>(null);
+  const [loadedSummary, setSummary] = useState<any>(null);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
+  /** The first load has ended; from then on the filters stay on the page. */
+  const [answered, setAnswered] = useState(false);
+  // While another year or entity loads, the figures of the one before must not stand under the new name and currency.
+  const summary = loading ? null : loadedSummary;
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
@@ -763,12 +768,7 @@ const RevenueAccrual: React.FC = () => {
 
   // ── Load data ──────────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [year, billingEntity, product]);
-
-  const loadData = async () => {
+  const load = useCallback(async (isCurrent: () => boolean) => {
     setLoading(true);
     setError(null);
     try {
@@ -777,17 +777,23 @@ const RevenueAccrual: React.FC = () => {
 
       // Fetch summary first (fast, always works)
       const summaryData = await apiService.getRevenueRecognitionSummary(params);
+      if (!isCurrent()) return;
       setSummary(summaryData);
 
       // Fetch schedules independently — don't block summary on failure
       try {
         const schedulesData = await apiService.getRevenueRecognitionSchedules(params);
+        if (!isCurrent()) return;
         setSchedules(Array.isArray(schedulesData) ? schedulesData : schedulesData.results || []);
       } catch (schedErr: any) {
+        if (!isCurrent()) return;
         console.warn('Schedules load failed (summary still available):', schedErr?.message);
         setSchedules([]);
       }
     } catch (err: any) {
+      if (!isCurrent()) return;
+      setSummary(null);
+      setSchedules([]);
       const msg =
         err?.response?.data?.error ||
         err?.response?.data?.detail ||
@@ -795,9 +801,13 @@ const RevenueAccrual: React.FC = () => {
         'Failed to load revenue accrual data';
       setError(msg);
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+        setAnswered(true);
+      }
     }
-  };
+  }, [year, billingEntity, product]);
+  const loadData = useCurrentLoad(load);
 
   // ── Build chart data from summary ─────────────────────────────────────────
 
@@ -855,7 +865,7 @@ const RevenueAccrual: React.FC = () => {
         result?.message ||
           `Regenerated successfully. ${result?.created ?? ''} schedules created.`
       );
-      await loadData();
+      loadData();
     } catch (err: any) {
       const msg =
         err?.response?.data?.error ||
@@ -887,7 +897,7 @@ const RevenueAccrual: React.FC = () => {
 
   // ── Render ────────────────────────────────────────────────────────────────
 
-  if (loading && !summary) {
+  if (!answered) {
     return (
       <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
         <CircularProgress />
@@ -1146,7 +1156,7 @@ const RevenueAccrual: React.FC = () => {
       )}
 
       {/* Detailed Schedules Table */}
-      <Box mb={3}>
+      {summary && <Box mb={3}>
         <Box display="flex" justifyContent="space-between" alignItems="center" mb={1}>
           <Typography variant="h6" fontWeight="bold">
             Recognition Schedules
@@ -1161,7 +1171,7 @@ const RevenueAccrual: React.FC = () => {
           onCancel={handleCancel}
           cancelling={cancelling}
         />
-      </Box>
+      </Box>}
 
       {/* Footer info */}
       <Box mt={2}>
@@ -1170,7 +1180,7 @@ const RevenueAccrual: React.FC = () => {
           Currency: {displayCurrency} |
           Year: {year} |
           {product ? ` Product: ${product} |` : ''}
-          {' '}Schedules: {schedules.length}
+          {summary ? ` Schedules: ${schedules.length}` : ''}
           {summary ? ` | Recognition: ${formatPercent(summary.recognition_pct ?? 0)}` : ''}
         </Typography>
       </Box>

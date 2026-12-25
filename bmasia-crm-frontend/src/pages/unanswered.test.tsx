@@ -14,6 +14,9 @@ import InvoiceDetail from '../components/InvoiceDetail';
 import ApiService from '../services/api';
 import { NoAnswerError } from '../utils/documentEmail';
 import { rememberUnanswered, unansweredSince } from '../utils/unansweredSends';
+import { inTestTime } from '../utils/testTime';
+
+inTestTime();
 
 jest.mock('react-quill-new', () => ({ __esModule: true, default: () => null }));
 jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-1', role: 'Admin', is_active: true } }) }));
@@ -66,11 +69,7 @@ const expectSendAnyway = async (send: jest.Mock) => {
   await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
 };
 
-// The clock of these tests stands still while the machine works: a window's closing time and every wait here are counted
-// in test time. On the real clock a slow machine got only two looks at the page before the wait was over.
-afterEach(() => { jest.useRealTimers(); });
 beforeEach(() => {
-  jest.useFakeTimers();
   jest.spyOn(console, 'error').mockImplementation(() => {});
   sessionStorage.clear();
   Object.keys(api).forEach((name) => delete api[name]);
