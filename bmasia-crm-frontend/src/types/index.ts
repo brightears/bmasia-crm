@@ -1025,7 +1025,17 @@ export interface InterruptedSequenceStep {
   step_name: string;
   contact_name: string;
   interrupted_at: string;
+  note: string;
   email_logs: { id: string; status: string; subject: string; created_at: string; sent_at: string | null }[];
+}
+
+export interface OverdueSequenceStep {
+  id: string;
+  enrollment: string;
+  sequence_name: string;
+  step_name: string;
+  contact_name: string;
+  scheduled_for: string;
 }
 
 export interface SequenceEnrollment {

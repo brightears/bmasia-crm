@@ -9241,14 +9241,25 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         # Schedule the first step for this enrollment
         email_service.schedule_step_execution(enrollment, step_number=1)
 
-    def perform_update(self, serializer):
-        """An enrolment paused while its email went out has no next step yet: schedule it on resuming"""
-        from crm_app.services.email_service import email_service
+    def update(self, request, *args, **kwargs):
+        """After a resume, ``resume_note`` says what a person has to do before the next email goes out, if anything."""
+        self.resume_note = ''
+        response = super().update(request, *args, **kwargs)
+        if self.resume_note:
+            response.data['resume_note'] = self.resume_note
+        return response
 
-        resumed = serializer.instance.status != 'active' and serializer.validated_data.get('status') == 'active'
-        enrollment = serializer.save()
+    @transaction.atomic
+    def perform_update(self, serializer):
+        """Change the enrolment as it is now, not as it was read. Resuming brings back the step that was due"""
+        from crm_app.services.sequence_steps import resume_steps
+
+        enrollment = SequenceEnrollment.objects.select_for_update().get(pk=serializer.instance.pk)
+        resumed = enrollment.status != 'active' and serializer.validated_data.get('status') == 'active'
+        serializer.instance = enrollment
+        serializer.save()
         if resumed:
-            email_service.schedule_missing_step(enrollment.id)
+            self.resume_note = resume_steps(enrollment)
             enrollment.refresh_from_db()
 
     @staticmethod
@@ -9324,6 +9335,10 @@ class SequenceEnrollmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
                 if pending_execution.status == 'skipped':
                     return Response({'success': False, 'code': 'contact_unavailable',
                                      'error': pending_execution.error_message}, status=status.HTTP_409_CONFLICT)
+                from crm_app.services.sequence_steps import MAY_HAVE_BEEN_SENT
+                if pending_execution.error_message == MAY_HAVE_BEEN_SENT:
+                    return Response({'success': False, 'code': 'may_have_been_sent',
+                                     'error': MAY_HAVE_BEEN_SENT}, status=status.HTTP_409_CONFLICT)
                 if pending_execution.status in ('sent', 'pending'):
                     return Response({
                         'success': False, 'code': 'already_handled',
@@ -9363,8 +9378,26 @@ class SequenceStepExecutionViewSet(viewsets.ReadOnlyModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status', 'enrollment', 'step']
     search_fields = ['enrollment__contact__email', 'step__name']
-    ordering_fields = ['scheduled_for', 'sent_at']
+    ordering_fields = ['scheduled_for', 'sent_at', 'step__step_number']
     ordering = ['-scheduled_for']
+
+    @action(detail=False, methods=['get'])
+    def overdue(self, request):
+        """
+        GET /api/v1/sequence-executions/overdue/
+        Steps planned more than a week ago. The job does not send them; a person does ("send now") or pauses.
+        """
+        from crm_app.services.sequence_steps import overdue_steps
+
+        steps = overdue_steps(self.filter_queryset(self.get_queryset()))
+        return Response([{
+            'id': str(execution.pk),
+            'enrollment': str(execution.enrollment_id),
+            'sequence_name': execution.enrollment.sequence.name,
+            'step_name': execution.step.name,
+            'contact_name': execution.enrollment.contact.name,
+            'scheduled_for': execution.scheduled_for,
+        } for execution in steps])
 
     @action(detail=False, methods=['get'])
     def interrupted(self, request):
@@ -9381,6 +9414,7 @@ class SequenceStepExecutionViewSet(viewsets.ReadOnlyModelViewSet):
             'step_name': execution.step.name,
             'contact_name': execution.enrollment.contact.name,
             'interrupted_at': execution.updated_at,
+            'note': execution.error_message,
             'email_logs': list(email_logs_of(execution).values('id', 'status', 'subject', 'created_at', 'sent_at')),
         } for execution in steps])
 

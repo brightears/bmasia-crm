@@ -275,8 +275,8 @@ const SequenceDetail: React.FC = () => {
 
   const handleResumeEnrollment = async (enrollmentId: string) => {
     try {
-      await ApiService.resumeSequenceEnrollment(enrollmentId);
-      setSnackbar({ open: true, message: 'Enrollment resumed', severity: 'success' });
+      const { resume_note: note } = await ApiService.resumeSequenceEnrollment(enrollmentId);
+      setSnackbar({ open: true, message: note ? `Enrollment resumed. ${note}` : 'Enrollment resumed', severity: note ? 'warning' : 'success' });
       fetchEnrollments();
       loadSequence();
     } catch (error) {

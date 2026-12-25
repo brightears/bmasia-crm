@@ -12,6 +12,7 @@ import re
 from datetime import timedelta
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.utils import timezone
 import logging
 
@@ -28,7 +29,9 @@ from crm_app.models import (
 from crm_app.services.email_service import email_service
 from crm_app.services.ai_service import AIEmailService
 from crm_app.services.prospect_enrollment_service import ProspectEnrollmentService
+from crm_app.services.mail_watch import WatchedConnection
 from crm_app.services.recipients import CONTACT_STOPPED, automated_stop_reason
+from crm_app.services.sequence_steps import MAY_HAVE_BEEN_SENT, OVERDUE_AFTER, due_steps
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +88,15 @@ class Command(BaseCommand):
         # 1. Expire old AI drafts (24h TTL)
         expired_count = self._expire_old_drafts(now, dry_run)
 
-        # 2. Process due step executions
-        due_executions = ProspectStepExecution.objects.filter(
-            status='pending',
-            scheduled_for__lte=now,
+        # 2. Process due step executions. After a long stop, what has piled up waits for a person.
+        overdue = ProspectStepExecution.objects.filter(
+            status='pending', scheduled_for__lt=now - OVERDUE_AFTER, enrollment__status='active').count()
+        if overdue:
+            self.stdout.write(self.style.WARNING(
+                f"{overdue} prospect step{' is' if overdue == 1 else 's are'} more than {OVERDUE_AFTER.days} days "
+                f"overdue and left alone: pausing and resuming the enrolment plans it again from that moment"
+            ))
+        due_executions = due_steps(ProspectStepExecution, status='pending').filter(
             enrollment__status='active',
         ).select_related(
             'enrollment', 'enrollment__sequence', 'enrollment__opportunity',
@@ -133,21 +141,27 @@ class Command(BaseCommand):
             expires_at__lt=now,
         ).select_related('execution')
 
-        count = expired_drafts.count()
-        if count and not dry_run:
-            for draft in expired_drafts:
-                draft.status = 'expired'
-                draft.save(update_fields=['status'])
-                # Also mark the execution as expired
-                draft.execution.status = 'expired'
-                draft.execution.executed_at = now
-                draft.execution.save(update_fields=['status', 'executed_at'])
+        if dry_run:
+            return expired_drafts.count()
+        count = sum(self._expire_draft(draft, now) for draft in expired_drafts)
+        if count:
+            logger.info(f"Expired {count} AI drafts past TTL")
+        return count
+
+    def _expire_draft(self, draft, now):
+        """Expire one draft with its step, unless somebody settled it since it was read."""
+        with transaction.atomic():
+            # The step first, as an approval does: two locks in one order never wait for each other
+            waiting = ProspectStepExecution.objects.filter(pk=draft.execution_id, status='pending_approval').update(
+                status='expired', executed_at=now, updated_at=now)
+            if not AIEmailDraft.objects.filter(pk=draft.pk, status='pending_review', expires_at__lt=now).update(
+                    status='expired', updated_at=now):
+                transaction.set_rollback(True)
+                return False
+            if waiting:
                 # Schedule next step so sequence continues
                 self._schedule_next_step(draft.execution)
-
-            logger.info(f"Expired {count} AI drafts past TTL")
-
-        return count
+            return True
 
     def _process_execution(self, execution, ai_service, now):
         """Process a single step execution"""
@@ -202,6 +216,12 @@ class Command(BaseCommand):
             execution.save(update_fields=['status', 'error_message', 'executed_at'])
             return
 
+        # Claimed before it is sent, with the note that stays when this process dies on the way: a step
+        # that is not 'pending' is never sent by another run.
+        if not ProspectStepExecution.objects.filter(pk=execution.pk, status='pending').update(
+                status='failed', error_message=MAY_HAVE_BEEN_SENT, executed_at=now, updated_at=now):
+            return
+        watched = WatchedConnection()
         success, message = email_service.send_email(
             to_email=contact.email,
             subject=subject,
@@ -210,11 +230,13 @@ class Command(BaseCommand):
             company=company,
             contact=contact,
             email_type='sequence',
+            smtp_connection=watched,
         )
 
         execution.executed_at = now
         if success:
             execution.status = 'sent'
+            execution.error_message = ''
             # Link the EmailLog to this execution for reply matching
             latest_log = EmailLog.objects.filter(
                 contact=contact, company=company, email_type='sequence', status='sent'
@@ -228,7 +250,7 @@ class Command(BaseCommand):
             self._schedule_next_step(execution)
         else:
             execution.status = 'failed'
-            execution.error_message = message
+            execution.error_message = message if watched.result == WatchedConnection.NOT_SENT else MAY_HAVE_BEEN_SENT
         execution.save(update_fields=['status', 'executed_at', 'error_message', 'email_log_id'])
 
     def _create_ai_draft(self, execution, contact, opportunity, step, ai_service, now):
