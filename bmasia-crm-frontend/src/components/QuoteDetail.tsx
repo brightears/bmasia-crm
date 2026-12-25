@@ -84,6 +84,8 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   /** The open send window, a new object each time, so that a send that finishes late closes only its own window. */
   const [sendWindow, setSendWindow] = useState<object | null>(null);
   const [loadedQuote, setLoadedQuote] = useState<Quote | null>(null);
@@ -104,7 +106,9 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     if (open) setLoadedQuote(null);
     setEmailLogs([]);
     setSuccess('');
+    setWarning('');
     setError('');
+    setLoading(false);
   }, [open, quoteId]);
 
   useEffect(() => {
@@ -121,6 +125,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
 
     try {
       setLoading(true);
+      setError('');
       const detail = await ApiService.getQuote(quote.id);
       if (!isShown()) return;
       setLoadedQuote(detail);
@@ -149,13 +154,14 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     try {
       setLoading(true);
       await ApiService.acceptQuote(quoteDetail.id);
-      setSuccess('Quote accepted successfully');
       onQuoteUpdate();
+      if (shownQuote.current !== quoteDetail.id) return;
+      setSuccess('Quote accepted successfully');
       loadQuoteDetail();
     } catch (err) {
-      setError('Failed to accept quote');
+      if (shownQuote.current === quoteDetail.id) setError('Failed to accept quote');
     } finally {
-      setLoading(false);
+      if (shownQuote.current === quoteDetail.id) setLoading(false);
     }
   };
 
@@ -168,13 +174,14 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     try {
       setLoading(true);
       await ApiService.rejectQuote(quoteDetail.id, reason);
-      setSuccess('Quote rejected successfully');
       onQuoteUpdate();
+      if (shownQuote.current !== quoteDetail.id) return;
+      setSuccess('Quote rejected successfully');
       loadQuoteDetail();
     } catch (err) {
-      setError('Failed to reject quote');
+      if (shownQuote.current === quoteDetail.id) setError('Failed to reject quote');
     } finally {
-      setLoading(false);
+      if (shownQuote.current === quoteDetail.id) setLoading(false);
     }
   };
 
@@ -185,7 +192,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       const url = window.URL.createObjectURL(blob);
       window.open(url, '_blank');
     } catch (err) {
-      setError('Failed to preview PDF');
+      if (shownQuote.current === quoteDetail.id) setError('Failed to preview PDF');
     }
   };
 
@@ -203,7 +210,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setError('Failed to download PDF');
+      if (shownQuote.current === quoteDetail.id) setError('Failed to download PDF');
     }
   };
 
@@ -269,19 +276,21 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     return null;
   }
 
-  // Without a quote the message is all there is to see: closing it closes the window.
-  const closeError = () => {
-    setError('');
-    if (!quoteDetail && variant === 'dialog') onClose();
-  };
-
   const content = (
     <>
         {error && (
-          <Alert severity="error" sx={{ mb: 2 }} onClose={closeError}>
+          <Alert
+            severity="error"
+            sx={{ mb: 2 }}
+            onClose={() => setError('')}
+            // Without a quote the message is all there is to see, so it cannot be closed, only tried again.
+            action={quoteDetail ? undefined : <Button color="inherit" size="small" onClick={loadQuoteDetail} disabled={loading}>Try again</Button>}
+          >
             {error}
           </Alert>
         )}
+
+        {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
 
         {success && (
           <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess('')}>
@@ -648,7 +657,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Box>
             <Typography variant="h5" component="span">
-              {quoteDetail?.quote_number || 'Loading...'}
+              {quoteDetail?.quote_number || quote?.quote_number || 'Quote'}
             </Typography>
             {quoteDetail && (
               <Chip
@@ -724,32 +733,36 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
                 </Button>
               </>
             )}
-            <Button
-              variant="outlined"
-              startIcon={<Visibility />}
-              onClick={handlePreviewPDF}
-              sx={{ mr: 1 }}
-              disabled={loading}
-            >
-              Preview
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<GetApp />}
-              onClick={handleDownloadPDF}
-              sx={{ mr: 1 }}
-              disabled={loading}
-            >
-              PDF
-            </Button>
-            <Button
-              variant="outlined"
-              startIcon={<Print />}
-              onClick={handlePrintQuote}
-              disabled={loading}
-            >
-              Print
-            </Button>
+            {quoteDetail && (
+              <>
+                <Button
+                  variant="outlined"
+                  startIcon={<Visibility />}
+                  onClick={handlePreviewPDF}
+                  sx={{ mr: 1 }}
+                  disabled={loading}
+                >
+                  Preview
+                </Button>
+                <Button
+                  variant="outlined"
+                  startIcon={<GetApp />}
+                  onClick={handleDownloadPDF}
+                  sx={{ mr: 1 }}
+                  disabled={loading}
+                >
+                  PDF
+                </Button>
+                <Button
+                  variant="outlined"
+                  startIcon={<Print />}
+                  onClick={handlePrintQuote}
+                  disabled={loading}
+                >
+                  Print
+                </Button>
+              </>
+            )}
           </Box>
         </Box>
       </DialogTitle>
@@ -769,11 +782,12 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
           type="quote"
           document={quoteDetail}
           onClose={closeSendWindow}
-          onSent={(result) => {
+          onSent={(result, warn) => {
             closeSendWindow();
             onQuoteUpdate();
             if (shownQuote.current !== quoteDetail.id) return;
-            setSuccess(result);
+            setSuccess(warn ? '' : result);
+            setWarning(warn ? result : '');
             loadQuoteDetail();
           }}
         />

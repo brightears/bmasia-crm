@@ -20,7 +20,20 @@ import { authApi } from './authService';
 import { copyOfQuote } from '../utils/duplicateQuote';
 import { TimelinePage, TimelineQuery, timelineParams } from '../components/timeline/timelineModel';
 import { MockApiService } from './mockData';
-import { SendAnswer } from '../utils/documentEmail';
+import { isUnanswered, NoAnswerError, SendAnswer } from '../utils/documentEmail';
+
+// Making the PDF and handing the email over can take longer than the 10 seconds other requests get. The server
+// itself gives up after 30 seconds.
+const SEND_TIMEOUT = 60000;
+
+/** Every request that sends an email goes through here: without an answer it fails with NoAnswerError. */
+const postSend = async (url: string, data?: any): Promise<any> => {
+  try {
+    return (await authApi.post(url, data, { timeout: SEND_TIMEOUT })).data;
+  } catch (error) {
+    throw isUnanswered(error) ? new NoAnswerError() : error;
+  }
+};
 
 export interface ContractPdfBlocker {
   code?: string;
@@ -439,8 +452,7 @@ class ApiService {
 
   /** Records a payment once. The server answers 409 if the invoice is already Paid. */
   async markInvoicePaid(id: string, data: MarkInvoicePaidData): Promise<MarkInvoicePaidResult> {
-    const response = await authApi.post<MarkInvoicePaidResult>(`/invoices/${id}/mark_paid/`, data);
-    return response.data;
+    return postSend(`/invoices/${id}/mark_paid/`, data);
   }
 
   async getNextInvoiceNumber(entity: string): Promise<string> {
@@ -449,8 +461,7 @@ class ApiService {
   }
 
   async sendInvoice(id: string, email?: string): Promise<any> {
-    const response = await authApi.post(`/invoices/${id}/send/`, { email });
-    return response.data;
+    return postSend(`/invoices/${id}/send/`, { email });
   }
 
   async downloadInvoicePDF(id: string): Promise<Blob> {
@@ -475,7 +486,7 @@ class ApiService {
   }
 
   async sendReceiptEmail(invoiceId: string, data: EmailSendData): Promise<SendAnswer> {
-    return (await authApi.post(`/invoices/${invoiceId}/send-receipt/`, data)).data;
+    return postSend(`/invoices/${invoiceId}/send-receipt/`, data);
   }
 
   async getInvoiceStats(): Promise<any> {
@@ -532,8 +543,7 @@ class ApiService {
   }
 
   async sendQuote(id: string, email?: string): Promise<any> {
-    const response = await authApi.post(`/quotes/${id}/send/`, { email });
-    return response.data;
+    return postSend(`/quotes/${id}/send/`, { email });
   }
 
   async acceptQuote(id: string): Promise<any> {
@@ -675,7 +685,7 @@ class ApiService {
   // Email Sending
   async sendContractEmail(contractId: string, data: EmailSendData): Promise<SendAnswer> {
     try {
-      return (await authApi.post(`/contracts/${contractId}/send/`, data)).data;
+      return await postSend(`/contracts/${contractId}/send/`, data);
     } catch (error) {
       // The send endpoint performs the same PDF preflight as download. Preserve
       // its structured no-send blockers so EmailSendDialog can show the exact
@@ -685,11 +695,11 @@ class ApiService {
   }
 
   async sendQuoteEmail(quoteId: string, data: EmailSendData): Promise<SendAnswer> {
-    return (await authApi.post(`/quotes/${quoteId}/send/`, data)).data;
+    return postSend(`/quotes/${quoteId}/send/`, data);
   }
 
   async sendInvoiceEmail(invoiceId: string, data: EmailSendData): Promise<SendAnswer> {
-    return (await authApi.post(`/invoices/${invoiceId}/send/`, data)).data;
+    return postSend(`/invoices/${invoiceId}/send/`, data);
   }
 
   // Watermarked preview: does not issue or save a contract document.
@@ -788,8 +798,7 @@ class ApiService {
   }
 
   async sendCampaign(id: string, recipientIds?: string[]): Promise<any> {
-    const response = await authApi.post(`/campaigns/${id}/send/`, { recipient_ids: recipientIds });
-    return response.data;
+    return postSend(`/campaigns/${id}/send/`, { recipient_ids: recipientIds });
   }
 
   async testCampaign(id: string, testEmails: string[]): Promise<any> {
@@ -981,7 +990,7 @@ class ApiService {
   }
 
   async sendSequenceStepNow(enrollmentId: string): Promise<void> {
-    await authApi.post(`/sequence-enrollments/${enrollmentId}/trigger_send/`, {});
+    await postSend(`/sequence-enrollments/${enrollmentId}/trigger_send/`, {});
   }
 
   async releaseSequenceStep(id: string, emailLeft: boolean): Promise<void> {
@@ -1824,8 +1833,7 @@ class ApiService {
   }
 
   async approveAIEmailDraft(id: string): Promise<any> {
-    const response = await authApi.post(`/ai-email-drafts/${id}/approve/`);
-    return response.data;
+    return postSend(`/ai-email-drafts/${id}/approve/`);
   }
 
   async rejectAIEmailDraft(id: string, data?: { pause_sequence?: boolean }): Promise<any> {
@@ -1834,8 +1842,7 @@ class ApiService {
   }
 
   async editAndApproveAIEmailDraft(id: string, data: { subject: string; body_html: string }): Promise<any> {
-    const response = await authApi.post(`/ai-email-drafts/${id}/edit_and_approve/`, data);
-    return response.data;
+    return postSend(`/ai-email-drafts/${id}/edit_and_approve/`, data);
   }
 
   async getAIEmailDraftPendingCount(): Promise<{ count: number }> {
@@ -1875,8 +1882,7 @@ class ApiService {
   }
 
   async approveWinBack(id: string, data: { subject: string; body_html: string }): Promise<WinBackCandidate> {
-    const response = await authApi.post(`/winback-candidates/${id}/approve/`, data);
-    return response.data;
+    return postSend(`/winback-candidates/${id}/approve/`, data);
   }
 
   async approveWinBackForGmail(id: string, data: { subject: string; body_html: string }): Promise<WinBackCandidate> {

@@ -8,6 +8,7 @@ import InvoiceDetail from './InvoiceDetail';
 import Contracts from '../pages/Contracts';
 import Quotes from '../pages/Quotes';
 import ApiService from '../services/api';
+import { NoAnswerError } from '../utils/documentEmail';
 
 jest.mock('react-quill-new', () => ({ __esModule: true, default: () => null }));
 jest.mock('../contexts/AuthContext', () => ({
@@ -78,7 +79,8 @@ test('the contracts list offers active contacts only', async () => {
 
 test('Send Receipt offers active contacts only', async () => {
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
-  fireEvent.click(await screen.findByRole('button', { name: /Send Receipt/ }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /Send Receipt/ })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: /Send Receipt/ }));
   await expectOnlyActive();
   expect(screen.getAllByRole('checkbox', { name: /Kim Accounts/ })[0]).toBeChecked();
 });
@@ -94,12 +96,15 @@ test('Send Receipt starts empty when recording the payment found nobody to send 
   const page = (over: any) => (
     <InvoiceDetail open invoice={{ ...invoice, ...over }} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />
   );
+  api.getInvoice.mockResolvedValueOnce({ ...invoice, status: 'Sent', receipt_number: null });
   const { rerender } = render(page({ status: 'Sent', receipt_number: null }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Mark as Paid' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Mark as Paid' }));
   fireEvent.click(screen.getByRole('button', { name: 'Record without sending' }));
   expect(await screen.findByText(/The receipt was not emailed/)).toBeInTheDocument();
   rerender(page({}));
-  fireEvent.click(await screen.findByRole('button', { name: /Send Receipt/ }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /Send Receipt/ })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: /Send Receipt/ }));
   const [kim] = await screen.findAllByRole('checkbox', { name: /Kim Accounts/ });
   expect(kim).toHaveAccessibleName(/Invoice emails off/);
   screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());
@@ -138,7 +143,7 @@ const nobodyTicked = async (setting: string) => {
   const [kim] = await screen.findAllByRole('checkbox', { name: /Kim Accounts/ });
   expect(kim).toHaveAccessibleName(new RegExp(setting));
   screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());
-  expect(screen.getByText(/Nobody is ticked/)).toBeInTheDocument();
+  expect(screen.getByText(/Nobody was ticked/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Send Email/ })).toBeDisabled();
 };
 const allOff = person('kim', 'Kim Accounts', {
@@ -161,20 +166,20 @@ test('the contracts list ticks nobody whose contract emails are off', async () =
 test('Send Receipt ticks nobody whose invoice emails are off', async () => {
   api.getCompany.mockResolvedValue({ contacts: [allOff] });
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
-  fireEvent.click(await screen.findByRole('button', { name: /Send Receipt/ }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /Send Receipt/ })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: /Send Receipt/ }));
   await nobodyTicked('Invoice emails off');
 });
 
-test('the note that nobody is ticked goes when somebody is ticked, and comes back', () => {
+test('the note that nobody was ticked in advance stays in place when somebody is ticked', () => {
   render(dialog({ contacts: [allOff] }));
-  const note = () => screen.getByText(/Nobody is ticked/);
+  const note = () => screen.getByText(/Nobody was ticked/);
   const [kim] = screen.getAllByRole('checkbox', { name: /Kim Accounts/ });
   expect(note()).toBeVisible();
   fireEvent.click(kim);
-  // Hidden, but its space stays: the list must not move under a second click.
-  expect(note()).not.toBeVisible();
-  fireEvent.click(kim);
+  // It stays, so the list does not move under a second click, and it is true before and after.
   expect(note()).toBeVisible();
+  expect(note()).toHaveTextContent('in advance');
 });
 
 test('the note does not blame the settings when the user unticked everybody', () => {
@@ -247,4 +252,20 @@ test('the contracts list drops a send whose menu was closed', async () => {
   api.getContracts.mockResolvedValue({ results: [contract, { ...contract, id: 'k-2', contract_number: 'TH-TEST-2' }], count: 2 });
   render(<MemoryRouter initialEntries={['/contracts']}><Contracts /></MemoryRouter>);
   await dismissedSend(['TH-TEST-1', 'TH-TEST-2'], 'Send Email', api.getContract, contract);
+});
+
+test('when no answer came, the window says the email may have gone out and offers no second send', async () => {
+  const onSendEmail = jest.fn().mockRejectedValue(new NoAnswerError());
+  const onSendSuccess = jest.fn();
+  const onClose = jest.fn();
+  render(dialog({ onSendEmail, onSendSuccess, onClose }));
+  fireEvent.click(screen.getByRole('button', { name: /Send Email/ }));
+  const window = await screen.findByRole('dialog', { name: 'The email may have gone out' });
+  expect(window).toHaveTextContent(/No answer came from the server.*kim@lotusbay\.example\.com.*email history of this quote/);
+  expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
+  // Closing it makes the page load the document and its email history again.
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(onSendSuccess).toHaveBeenCalledWith(expect.stringMatching(/may or may not have been sent/), true);
+  expect(onClose).toHaveBeenCalled();
+  expect(onSendEmail).toHaveBeenCalledTimes(1);
 });

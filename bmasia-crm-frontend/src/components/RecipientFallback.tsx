@@ -38,7 +38,7 @@ interface RecipientFallbackProps {
   onClose: () => void;
   onSendEmail: (data: EmailSendData) => Promise<SendAnswer | void>;
   /** Gets the sentence that says who got the email. */
-  onSent: (result: string) => void;
+  onSent: (result: string, warn?: boolean) => void;
 }
 
 /**
@@ -110,7 +110,7 @@ const RecipientFallback: React.FC<RecipientFallbackProps> = ({
           companyName={companyName}
           contacts={contacts}
           onSendEmail={onSendEmail}
-          onSendSuccess={(result) => { setPickerOpen(false); onSent(result); }}
+          onSendSuccess={(result, warn) => { setPickerOpen(false); onSent(result, warn); }}
         />
       )}
     </>

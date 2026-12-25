@@ -5,7 +5,7 @@ import ApiService from '../services/api';
 
 jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-1', role: 'Admin', is_active: true } }) }));
 jest.mock('../services/authService', () => ({ __esModule: true, default: {}, authApi: {} }));
-jest.mock('../services/api', () => ({ __esModule: true, default: { getEmailLogs: jest.fn(), getCompany: jest.fn(), sendReceiptEmail: jest.fn(), sendInvoiceEmail: jest.fn(), getInvoice: jest.fn() } }));
+jest.mock('../services/api', () => ({ __esModule: true, default: { getEmailLogs: jest.fn(), getCompany: jest.fn(), sendReceiptEmail: jest.fn(), sendInvoiceEmail: jest.fn(), getInvoice: jest.fn(), previewInvoicePDF: jest.fn() } }));
 
 // Invented data.
 const api = ApiService as any;
@@ -33,7 +33,8 @@ const Page: React.FC<{ onUpdate: () => void }> = ({ onUpdate }) => {
 test('a receipt that reached only one of two addresses says so until the window is closed', async () => {
   const onUpdate = jest.fn();
   render(<Page onUpdate={onUpdate} />);
-  fireEvent.click(await screen.findByRole('button', { name: /receipt.*email|email.*receipt|send receipt/i }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send Receipt' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Send Receipt' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
   await waitFor(() => expect(api.sendReceiptEmail).toHaveBeenCalledTimes(1));
   expect(api.sendReceiptEmail.mock.calls[0][1].recipients).toEqual(['first@example.com', 'second@example.com']);
@@ -58,7 +59,10 @@ const waitForContacts = () => api.getCompany.mockReset().mockImplementation((com
   answers[company] = { resolve, reject };
 }));
 const detail = (invoice: any, open = true) => <InvoiceDetail open={open} invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />;
-const pressSendReceipt = () => fireEvent.click(screen.getByRole('button', { name: 'Send Receipt' }));
+const pressSendReceipt = async () => {
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send Receipt' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Send Receipt' }));
+};
 const cannotSendTo = (name: string) => expect(screen.queryByText(new RegExp(`${name}@example.com`))).toBeNull();
 const cannotSend = () => {
   const send = screen.queryByRole('button', { name: 'Send Email' });
@@ -73,7 +77,7 @@ test('Send Receipt never offers the contacts of the invoice that was open before
   rerender(detail(paid, false));
   waitForContacts();
   rerender(detail(second));
-  pressSendReceipt();
+  await pressSendReceipt();
   await act(async () => {});
   cannotSend();
 
@@ -88,13 +92,13 @@ test('Send Receipt never offers the contacts of the invoice that was open before
 test('contacts that arrive late do not replace those of the invoice that is open now', async () => {
   waitForContacts();
   const { rerender } = render(detail(paid));
-  pressSendReceipt();
+  await pressSendReceipt();
   rerender(detail(paid, false));
   rerender(detail(second));
   // A window asked for on the first invoice does not open by itself on the second.
   await act(async () => {});
   expect(screen.queryByRole('button', { name: 'Send Email' })).toBeNull();
-  pressSendReceipt();
+  await pressSendReceipt();
   await contactsArrive('co-2', 'second');
   await contactsArrive('co-1', 'first');
   expect((await screen.findAllByRole('checkbox', { name: /second@example.com/ }))[0]).toBeChecked();
@@ -106,7 +110,7 @@ test('when the contacts cannot be loaded, Send Receipt says so and offers nobody
   await act(async () => {});
   waitForContacts();
   rerender(detail(second));
-  pressSendReceipt();
+  await pressSendReceipt();
   await act(async () => { answers['co-2'].reject(new Error('Network Error')); });
   cannotSend();
   expect(screen.getByText(/contacts could not be loaded/)).toBeInTheDocument();
@@ -117,7 +121,7 @@ test('an email history or a message of the invoice before is not shown under thi
   api.getEmailLogs.mockReset().mockImplementation(({ invoice }: any) => new Promise((resolve) => { logs[invoice] = resolve; }));
   api.sendReceiptEmail.mockResolvedValue({ message: 'Receipt sent successfully to 2 recipient(s)' });
   const { rerender } = render(detail(paid));
-  pressSendReceipt();
+  await pressSendReceipt();
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
   expect(await screen.findByText(/^Receipt sent to first@example.com/)).toBeInTheDocument();
   rerender(detail(second));
@@ -131,9 +135,10 @@ test('an email history or a message of the invoice before is not shown under thi
 test('after a send the window shows the invoice as the server has it now', async () => {
   api.getInvoice.mockReset().mockResolvedValue({ ...paid, receipt_sent: true });
   api.sendReceiptEmail.mockResolvedValue({ message: 'Receipt sent successfully to 2 recipient(s)' });
+  api.getInvoice.mockResolvedValueOnce({ ...paid });
   render(detail(paid));
   expect(screen.getByText('Not Sent')).toBeInTheDocument();
-  pressSendReceipt();
+  await pressSendReceipt();
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
   expect(await screen.findByRole('button', { name: 'Resend Receipt' })).toBeEnabled();
   expect(screen.queryByText('Not Sent')).toBeNull();
@@ -142,12 +147,14 @@ test('after a send the window shows the invoice as the server has it now', async
 
 test('a sent draft cannot be sent again while it is being refreshed, nor when that fails', async () => {
   let fail: (error: any) => void = () => {};
-  api.getInvoice.mockReset().mockImplementation(() => new Promise((resolve, reject) => { fail = reject; }));
+  const draft = { ...paid, status: 'Draft', receipt_number: null };
+  api.getInvoice.mockReset().mockResolvedValueOnce(draft).mockImplementation(() => new Promise((resolve, reject) => { fail = reject; }));
   api.sendInvoiceEmail.mockReset().mockResolvedValue({ message: 'Invoice sent successfully to 2 recipient(s)' });
-  render(detail({ ...paid, status: 'Draft', receipt_number: null }));
+  render(detail(draft));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send via Email' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Send via Email' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
-  await waitFor(() => expect(api.getInvoice).toHaveBeenCalledWith('inv-1'));
+  await waitFor(() => expect(api.getInvoice).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Send Email' })).toBeNull());
   const again = () => screen.getByRole('button', { name: 'Send via Email' });
   expect(again()).toBeDisabled();
@@ -161,11 +168,12 @@ test('a send that finishes for the invoice before leaves the window and the mess
   let finish: (value: any) => void = () => {};
   api.sendReceiptEmail.mockReset().mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   const { rerender } = render(detail(paid));
-  pressSendReceipt();
+  await pressSendReceipt();
   fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
   await waitFor(() => expect(api.sendReceiptEmail).toHaveBeenCalledTimes(1));
   api.getCompany.mockResolvedValue({ contacts: [contact('second')] });
   rerender(detail(second));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send Receipt', hidden: true })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Send Receipt', hidden: true }));
   await screen.findAllByRole('checkbox', { name: /second@example.com/ });
   await act(async () => { finish({ message: 'Receipt sent successfully to 2 recipient(s)' }); });
@@ -177,9 +185,48 @@ test('a send that finishes for the invoice before leaves the window and the mess
 test('an invoice moved to another company offers the contacts of the new one', async () => {
   api.getCompany.mockReset().mockImplementation(async (company: string) => ({ contacts: [contact(company === 'co-1' ? 'first' : 'second')] }));
   const { rerender } = render(detail(paid));
-  pressSendReceipt();
+  await pressSendReceipt();
   expect((await screen.findAllByRole('checkbox', { name: /first@example.com/ }))[0]).toBeChecked();
   rerender(detail({ ...paid, company: 'co-2', company_name: 'Second Hotel' }));
   expect((await screen.findAllByRole('checkbox', { name: /second@example.com/ }))[0]).toBeChecked();
   cannotSendTo('first');
+});
+
+test('the window loads the invoice again when it opens: the row of the list may be old', async () => {
+  // The list still says Draft of the first hotel. It was sent, and moved to the second one.
+  api.getInvoice.mockReset().mockResolvedValue({ ...paid, company: 'co-2', company_name: 'Second Hotel' });
+  api.getCompany.mockReset().mockImplementation(async (company: string) => ({ contacts: [contact(company === 'co-1' ? 'first' : 'second')] }));
+  render(detail({ ...paid, status: 'Draft', receipt_number: null }));
+  expect(screen.getByRole('button', { name: 'Send via Email' })).toBeDisabled();
+  await pressSendReceipt();
+  expect((await screen.findAllByRole('checkbox', { name: /second@example.com/ }))[0]).toBeChecked();
+  cannotSendTo('first');
+  expect(screen.queryByRole('button', { name: 'Send via Email' })).toBeNull();
+});
+
+test('after a send whose reload failed, opening the window again never offers the old draft for sending', async () => {
+  const draft = { ...paid, status: 'Draft', receipt_number: null };
+  api.getInvoice.mockReset().mockResolvedValueOnce(draft).mockRejectedValue(new Error('Network Error'));
+  api.sendInvoiceEmail.mockReset().mockResolvedValue({ message: 'Invoice sent successfully to 2 recipient(s)' });
+  const { rerender } = render(detail(draft));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send via Email' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Send via Email' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Send Email' }));
+  expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+  rerender(detail(draft, false));
+  rerender(detail(draft));
+  expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send via Email' })).toBeDisabled();
+});
+
+test('a PDF that fails late is not reported on the next invoice', async () => {
+  let fail: (error: any) => void = () => {};
+  api.previewInvoicePDF.mockReset().mockImplementation(() => new Promise((resolve, reject) => { fail = reject; }));
+  const { rerender } = render(detail(paid));
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  await waitFor(() => expect(api.previewInvoicePDF).toHaveBeenCalled());
+  rerender(detail(second));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Preview' })).toBeEnabled());
+  await act(async () => { fail(new Error('Network Error')); });
+  expect(screen.queryByText(/Failed to preview PDF/)).toBeNull();
 });

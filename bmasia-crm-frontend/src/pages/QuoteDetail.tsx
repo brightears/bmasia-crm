@@ -45,6 +45,8 @@ const QuoteDetailPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   /** The open send window, a new object each time, so that a send that finishes late closes only its own window. */
   const [sendWindow, setSendWindow] = useState<object | null>(null);
   const closeSendWindow = () => setSendWindow((open) => (open === sendWindow ? null : open));
@@ -53,6 +55,7 @@ const QuoteDetailPage: React.FC = () => {
     setSendWindow(null);
     setLoaded(null);
     setSuccess('');
+    setWarning('');
     setError('');
     if (id) {
       loadQuote();
@@ -67,6 +70,7 @@ const QuoteDetailPage: React.FC = () => {
 
     try {
       setLoading(true);
+      setError('');
       const quoteData = await ApiService.getQuote(id);
       if (isShown()) setLoaded({ id, quote: quoteData });
     } catch (err: any) {
@@ -85,12 +89,13 @@ const QuoteDetailPage: React.FC = () => {
     try {
       setLoading(true);
       await ApiService.acceptQuote(quote.id);
+      if (shownId.current !== quote.id) return;
       setSuccess('Quote accepted successfully');
       loadQuote();
     } catch (err) {
-      setError('Failed to accept quote');
+      if (shownId.current === quote.id) setError('Failed to accept quote');
     } finally {
-      setLoading(false);
+      if (shownId.current === quote.id) setLoading(false);
     }
   };
 
@@ -103,12 +108,13 @@ const QuoteDetailPage: React.FC = () => {
     try {
       setLoading(true);
       await ApiService.rejectQuote(quote.id, reason);
+      if (shownId.current !== quote.id) return;
       setSuccess('Quote rejected successfully');
       loadQuote();
     } catch (err) {
-      setError('Failed to reject quote');
+      if (shownId.current === quote.id) setError('Failed to reject quote');
     } finally {
-      setLoading(false);
+      if (shownId.current === quote.id) setLoading(false);
     }
   };
 
@@ -126,7 +132,7 @@ const QuoteDetailPage: React.FC = () => {
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setError('Failed to download PDF');
+      if (shownId.current === quote.id) setError('Failed to download PDF');
     }
   };
 
@@ -148,7 +154,7 @@ const QuoteDetailPage: React.FC = () => {
       const blob = await ApiService.previewQuotePDF(quote.id);
       window.open(window.URL.createObjectURL(blob), '_blank');
     } catch (err) {
-      setError('Failed to preview PDF');
+      if (shownId.current === quote.id) setError('Failed to preview PDF');
     }
   };
 
@@ -163,7 +169,9 @@ const QuoteDetailPage: React.FC = () => {
   if (error && !quote) {
     return (
       <>
-        <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>
+        <Button component={RouterLink} to={listPath} startIcon={<ArrowBack />} sx={{ mb: 2 }}>Back to quotes</Button>
+        <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={loadQuote}>Try again</Button>}>{error}</Alert>
+        {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
         {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
       </>
     );
@@ -275,6 +283,7 @@ const QuoteDetailPage: React.FC = () => {
         </Alert>
       )}
 
+      {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
       {success && (
         <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess('')}>
           {success}
@@ -295,10 +304,11 @@ const QuoteDetailPage: React.FC = () => {
           type="quote"
           document={quote}
           onClose={closeSendWindow}
-          onSent={(result) => {
+          onSent={(result, warn) => {
             closeSendWindow();
             if (shownId.current !== id) return;
-            setSuccess(result);
+            setSuccess(warn ? '' : result);
+            setWarning(warn ? result : '');
             loadQuote();
           }}
         />

@@ -21,6 +21,7 @@ test('the timeline and the overdue emails are read from the route the server has
   await ApiService.getSequenceStepExecutions({ enrollment: 'e-1' });
   await ApiService.getOverdueSequenceSteps();
   expect(api.get.mock.calls.map((call: any[]) => call[0])).toEqual(['/sequence-executions/', '/sequence-executions/overdue/']);
+  api.post.mockResolvedValue({ data: {} });
   await ApiService.sendSequenceStepNow('e-1');
-  expect(api.post).toHaveBeenCalledWith('/sequence-enrollments/e-1/trigger_send/', {});
+  expect(api.post).toHaveBeenCalledWith('/sequence-enrollments/e-1/trigger_send/', {}, { timeout: 60000 });
 });

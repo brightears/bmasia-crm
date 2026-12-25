@@ -7,6 +7,7 @@ import { MoreVert, PeopleOutlined } from '@mui/icons-material';
 import { useNavigate, useParams } from 'react-router-dom';
 import { EmailCampaignDetail } from '../types';
 import ApiService from '../services/api';
+import { NoAnswerError } from '../utils/documentEmail';
 import { ConfirmDialog, DetailField, EmptyState, PageHeader, SectionCard } from '../components/ui';
 import { ROWS_PER_PAGE_OPTIONS } from '../hooks/useListState';
 import { formatDateTime, statusTone } from '../theme';
@@ -32,6 +33,8 @@ const CampaignDetail: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   const [asking, setAsking] = useState<Asking>('');
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [page, setPage] = useState(0);
@@ -157,6 +160,7 @@ const CampaignDetail: React.FC = () => {
         <MenuItem onClick={duplicate}>Duplicate</MenuItem>
         {(canEdit || status === 'scheduled') && <MenuItem onClick={() => ask('cancel')} sx={{ color: 'error.main' }}>Cancel Campaign</MenuItem>}
       </Menu>
+      {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
       {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>{error}</Alert>}
       {status === 'sent' && failed > 0 && (
         <Alert severity="error" sx={{ mb: 2 }}>
@@ -255,9 +259,14 @@ const CampaignDetail: React.FC = () => {
       </Dialog>
 
       <ConfirmDialog
+        sendKey={{ kind: 'campaign', id }}
         open={asking === 'send'} title={`Send this email to ${people(recipients.length)}?`} confirmLabel="Send Now" onClose={() => setAsking('')}
         onConfirm={async () => {
-          const result = await ApiService.sendCampaign(id);
+          const result = await ApiService.sendCampaign(id).catch((err) => {
+            if (err instanceof NoAnswerError) setWarning(`${err.message} The recipient list below shows who it was sent to.`);
+            load();
+            throw err;
+          });
           setMessage(result.failed_count ? `${result.sent_count} sent, ${result.failed_count} failed` : `Sent to ${people(result.sent_count)}`);
           await load();
         }}

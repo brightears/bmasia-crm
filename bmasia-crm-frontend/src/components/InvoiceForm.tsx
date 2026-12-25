@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { logApiError } from '../utils/logApiError';
+import { isUnanswered, maybeSavedMessage, NoAnswerError } from '../utils/documentEmail';
+import { forgetUnanswered, rememberUnanswered } from '../utils/unansweredSends';
+import { useSendAgain } from '../hooks/useSendAgain';
 import {
   Dialog,
   DialogTitle,
@@ -63,8 +66,10 @@ interface InvoiceFormProps {
   companiesLoading?: boolean;
   initialCompanyId?: string;
   initialContractId?: string;
-  /** A save or send that failed after its form was closed: the message names the invoice, for the page to show. */
+  /** A save or send that failed and is not shown in the form itself: the message names the invoice, for the page to show. */
   onLateProblem?: (message: string) => void;
+  /** A save got no answer and may have worked: load the list again. Called when the form is closed. */
+  onMaybeSaved?: () => void;
 }
 
 // Statuses an invoice can be emailed in (crm_app/services/invoice_status.py).
@@ -154,6 +159,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   initialCompanyId,
   initialContractId,
   onLateProblem,
+  onMaybeSaved,
 }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -172,6 +178,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   const [lineItems, setLineItems] = useState<InvoiceLineItem[]>([defaultLineItem]);
   const [discountAmount, setDiscountAmount] = useState(0);
   const [sendEmail, setSendEmail] = useState(false);
+  const sendAgain = useSendAgain('invoice', invoice?.id, open && mode === 'edit' && sendEmail);
   const [currency, setCurrency] = useState<string>('USD');
   const [billingEntity, setBillingEntity] = useState('');
   const currencyEdited = useRef(false);
@@ -227,8 +234,13 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
   // The form stays in place for one invoice after the other. A save that finishes after it was closed must not
   // close, block or write into the form of the next one.
   const formSession = useRef(0);
+  const maybeSaved = useRef(false);
+  const openRecord = useRef<string | undefined>();
+  openRecord.current = open && mode === 'edit' ? invoice?.id : undefined;
   useEffect(() => {
     formSession.current += 1;
+    if (maybeSaved.current) onMaybeSaved?.();
+    maybeSaved.current = false;
     setLoading(false);
     setSendFallback(null);
   }, [open, mode, invoice]);
@@ -659,6 +671,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       if (sendEmail && savedInvoice.id) {
         try {
           await ApiService.sendInvoice(savedInvoice.id);
+          forgetUnanswered('invoice', savedInvoice.id);
         } catch (emailError) {
           // The invoice is saved either way. When no contact is set to receive
           // invoices, say so and let the user choose the recipients.
@@ -671,18 +684,31 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
             return;
           }
           logApiError('Failed to send invoice email:', emailError);
-          // Don't fail the entire operation if email fails
+          if (emailError instanceof NoAnswerError) rememberUnanswered('invoice', savedInvoice.id);
+          // The invoice is saved and the form closes, so the page says what happened to the email.
+          onLateProblem?.(`Invoice ${savedInvoice.invoice_number} is saved${emailError instanceof NoAnswerError
+            ? '. No answer came from the server, so the email may or may not have gone out. Wait a minute and look at the email history of the invoice before sending it again.'
+            : ' but could not be sent. Open it to try again.'}`);
         }
       }
 
+      const closeToo = isOpenStill();
       onSave(savedInvoice);
-      if (isOpenStill()) onClose();
+      if (closeToo) onClose();
+      else if (openRecord.current === savedInvoice.id) setError('Your earlier change to this invoice has been saved by now. This form still shows the values from before it: close it and open it again.');
     } catch (err: any) {
       logApiError('Invoice save error:', err);
       // Parse DRF field-level errors (e.g. {"company": ["This field is required."]})
-      const message = documentValidationMessage(err.response?.data, 'Failed to save invoice');
-      if (isOpenStill()) setError(message);
-      else onLateProblem?.(`Invoice ${invoiceNumber} was not saved. ${message}`);
+      const unanswered = isUnanswered(err);
+      const name = invoiceNumber ? `Invoice ${invoiceNumber}` : 'The new invoice';
+      const message = unanswered ? maybeSavedMessage(name, mode === 'create') : documentValidationMessage(err.response?.data, 'Failed to save invoice');
+      if (isOpenStill()) {
+        setError(message);
+        maybeSaved.current = unanswered;
+      } else {
+        onLateProblem?.(unanswered ? message : `${name} was not saved. ${message}`);
+        if (unanswered) onMaybeSaved?.();
+      }
     } finally {
       if (isOpenStill()) setLoading(false);
     }
@@ -1186,6 +1212,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                         ? 'Resend invoice by email after saving'
                         : 'Send invoice via email after saving'}
                     />
+                    {sendAgain.notice}
                   </Grid>
                 )}
               </Grid>
@@ -1201,7 +1228,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
         <Button
           onClick={handleSubmit}
           variant="contained"
-          disabled={loading || waitingToFillIn}
+          disabled={loading || waitingToFillIn || sendAgain.blocked}
           startIcon={loading ? <Calculate /> : <Save />}
         >
           {loading ? 'Saving...' : mode === 'create' ? 'Create Invoice' : 'Update Invoice'}
@@ -1218,7 +1245,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
           companyName={sendFallback.invoice.company_name}
           onClose={() => { setSendFallback(null); onClose(); }}
           onSendEmail={(data) => ApiService.sendInvoiceEmail(sendFallback.invoice.id, data)}
-          onSent={() => { setSendFallback(null); onClose(); }}
+          onSent={(result, warn) => { if (warn) onLateProblem?.(result); setSendFallback(null); onClose(); }}
         />
       )}
     </Dialog>

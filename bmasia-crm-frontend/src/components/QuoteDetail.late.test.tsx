@@ -6,7 +6,7 @@ import QuoteDetail from './QuoteDetail';
 import ApiService from '../services/api';
 
 jest.mock('../services/authService', () => ({ __esModule: true, default: {}, authApi: {} }));
-jest.mock('../services/api', () => ({ __esModule: true, default: { getQuote: jest.fn(), getCompany: jest.fn(), getEmailLogs: jest.fn(), sendQuoteEmail: jest.fn() } }));
+jest.mock('../services/api', () => ({ __esModule: true, default: { getQuote: jest.fn(), getCompany: jest.fn(), getEmailLogs: jest.fn(), sendQuoteEmail: jest.fn(), acceptQuote: jest.fn(), rejectQuote: jest.fn() } }));
 
 const api = ApiService as any;
 const quote = (n: number): any => ({
@@ -72,12 +72,16 @@ test('a quote opened again keeps the newer answer when the older one arrives las
   expect(screen.queryByText(/co-1@example.com/)).toBeNull();
 });
 
-test('closing the message of a quote that could not be loaded closes its window', async () => {
-  const onClose = jest.fn();
-  render(<MemoryRouter><QuoteDetail open quote={quote(1)} onClose={onClose} onQuoteUpdate={jest.fn()} /></MemoryRouter>);
+test('a quote that could not be loaded says so, offers nothing that needs it, and can be tried again', async () => {
+  render(detail(1));
   await act(async () => { answers['q-1'].reject(new Error('Network Error')); });
-  fireEvent.click(within(screen.getByRole('alert')).getByRole('button'));
-  expect(onClose).toHaveBeenCalled();
+  expect(screen.queryByText(/Loading/)).toBeNull();
+  ['Preview', 'PDF', 'Print'].forEach((name) => expect(screen.queryByRole('button', { name })).toBeNull());
+  expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Try again' }));
+  await act(async () => { answers['q-1'].resolve(quote(1)); });
+  expect(screen.queryByText('Failed to load quote details')).toBeNull();
+  expect(screen.getByRole('button', { name: /Send Quote/ })).toBeEnabled();
 });
 
 test('a send that finishes for the quote before leaves the send window of this one open', async () => {
@@ -95,4 +99,28 @@ test('a send that finishes for the quote before leaves the send window of this o
   await act(async () => { finish({ message: 'Quote sent successfully to 1 recipient(s)' }); });
   expect(screen.getAllByRole('checkbox', { name: /co-2@example.com/ })[0]).toBeChecked();
   expect(screen.queryByText(/Quote sent to/)).toBeNull();
+});
+
+test.each([
+  ['accepted', 'acceptQuote', /Accept/, 'Failed to accept quote', 'Quote accepted successfully'],
+  ['rejected', 'rejectQuote', /Reject/, 'Failed to reject quote', 'Quote rejected successfully'],
+])('a quote %s late is not reported on the next one', async (_name, call, button, failed, done) => {
+  jest.spyOn(window, 'prompt').mockReturnValue('Budget');
+  for (const ending of ['resolve', 'reject'] as const) {
+    let finish: Record<string, (value?: any) => void> = {};
+    api[call].mockReset().mockImplementation(() => new Promise((resolve, reject) => { finish = { resolve, reject }; }));
+    const sent = (n: number) => ({ ...quote(n), status: 'Sent' });
+    const { rerender, unmount } = render(detail(1));
+    await act(async () => { answers['q-1'].resolve(sent(1)); });
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    await waitFor(() => expect(api[call]).toHaveBeenCalled());
+    rerender(detail(2));
+    await act(async () => { answers['q-2'].resolve(sent(2)); });
+    await act(async () => { finish[ending](new Error('Network Error')); });
+    expect(screen.queryByText(failed)).toBeNull();
+    expect(screen.queryByText(done)).toBeNull();
+    expect(screen.getByText('Q-TEST-2', { selector: 'span' })).toBeInTheDocument();
+    unmount();
+  }
+  (window.prompt as jest.Mock).mockRestore();
 });

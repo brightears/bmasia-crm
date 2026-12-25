@@ -3,6 +3,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InvoiceForm from './InvoiceForm';
 import ApiService from '../services/api';
+import { NoAnswerError } from '../utils/documentEmail';
 
 jest.mock('react-quill-new', () => ({ __esModule: true, default: () => null }));
 jest.mock('../services/api', () => {
@@ -25,12 +26,15 @@ const refusal = { response: { status: 422, data: { code: 'no_recipient', kind: '
 const onClose = jest.fn();
 const onSave = jest.fn();
 const onLateProblem = jest.fn();
+const onMaybeSaved = jest.fn();
 const form = (n: number, open = true) => (
-  <InvoiceForm open={open} mode="edit" invoice={invoice(n)} companies={[company]} onClose={onClose} onSave={onSave} onLateProblem={onLateProblem} />
+  <InvoiceForm open={open} mode="edit" invoice={invoice(n)} companies={[company]} onClose={onClose} onSave={onSave} onLateProblem={onLateProblem} onMaybeSaved={onMaybeSaved} />
 );
 beforeEach(() => {
+  sessionStorage.clear();
+  Element.prototype.scrollTo = jest.fn() as any; // jsdom has none
   jest.spyOn(console, 'error').mockImplementation(() => {});
-  [onClose, onSave, onLateProblem, api.updateInvoice, api.sendInvoice].forEach((mock) => mock.mockReset());
+  [onClose, onSave, onLateProblem, onMaybeSaved, api.updateInvoice, api.sendInvoice].forEach((mock) => mock.mockReset());
   api.updateInvoice.mockImplementation(async (id: string) => invoice(Number(id.slice(4))));
 });
 afterEach(() => jest.restoreAllMocks());
@@ -81,4 +85,40 @@ test('a save that finishes late neither closes the form of the next invoice nor 
   await act(async () => { saves[1].reject({ response: { status: 400, data: { due_date: ['Wrong date.'] } } }); });
   expect(screen.queryByText(/Wrong date/)).toBeNull();
   expect(onLateProblem).toHaveBeenCalledWith(expect.stringMatching(/^Invoice INV-TEST-2 was not saved\. .*Wrong date/));
+});
+
+test.each([
+  ['no answer', () => new NoAnswerError(), /^Invoice INV-TEST-1 is saved\. No answer came.*may or may not have gone out.*email history/],
+  ['a failure', () => ({ response: { status: 500, data: { error: 'smtp.internal.example' } } }), /^Invoice INV-TEST-1 is saved but could not be sent\./],
+])('after saving, %s to the send is told to the page', async (_name, error, text) => {
+  api.sendInvoice.mockRejectedValue(error());
+  render(form(1));
+  await saveAndSend();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(onLateProblem).toHaveBeenCalledWith(expect.stringMatching(text));
+  expect(onLateProblem.mock.calls[0][0]).not.toMatch(/smtp/);
+});
+
+test('a save without an answer says that it may have been saved, and the page loads its list on closing', async () => {
+  api.updateInvoice.mockRejectedValue({ code: 'ECONNABORTED', message: 'timeout of 10000ms exceeded' });
+  const { rerender } = render(form(1));
+  fireEvent.click(await screen.findByRole('button', { name: 'Update Invoice' }));
+  expect(await screen.findByText(/Invoice INV-TEST-1 may have been saved.*Check the list/)).toBeInTheDocument();
+  rerender(form(1, false));
+  expect(onMaybeSaved).toHaveBeenCalledTimes(1);
+});
+
+test('"save and send" after a send without an answer asks to check the email history first', async () => {
+  api.sendInvoice.mockRejectedValue(new NoAnswerError());
+  const { rerender } = render(form(1));
+  await saveAndSend();
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  rerender(form(1, false));
+  rerender(form(1));
+  const save = () => screen.getByRole('button', { name: 'Update Invoice' });
+  if (!(screen.getByLabelText('Send invoice via email after saving') as HTMLInputElement).checked) fireEvent.click(screen.getByLabelText('Send invoice via email after saving')); // eslint-disable-line
+  expect(await screen.findByText(/earlier send.*got no answer/)).toBeInTheDocument();
+  expect(save()).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /checked the email history/ }));
+  expect(save()).toBeEnabled();
 });

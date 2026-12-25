@@ -3,6 +3,8 @@ import { Alert, Box, Button, Typography } from '@mui/material';
 import ApiService from '../services/api';
 import { InterruptedSequenceStep, OverdueSequenceStep } from '../types';
 import { logApiError } from '../utils/logApiError';
+import { NoAnswerError } from '../utils/documentEmail';
+import { forgetUnanswered, rememberUnanswered, unansweredSince } from '../utils/unansweredSends';
 
 // What the email log says about whether the email left
 const logText = (step: InterruptedSequenceStep) => {
@@ -46,10 +48,19 @@ const InterruptedSteps: React.FC = () => {
       await action();
     } catch (err: any) {
       logApiError(failed, err);
-      setError(err.response?.data?.error || failed);
+      setError(err instanceof NoAnswerError ? err.message : err.response?.data?.error || failed);
     }
     await load();
     setBusy(false);
+  };
+  const sendNow = async (enrollment: string) => {
+    try {
+      await ApiService.sendSequenceStepNow(enrollment);
+      forgetUnanswered('step', enrollment);
+    } catch (err) {
+      if (err instanceof NoAnswerError) rememberUnanswered('step', enrollment);
+      throw err;
+    }
   };
   const release = (step: InterruptedSequenceStep, emailLeft: boolean) =>
     act(() => ApiService.releaseSequenceStep(step.id, emailLeft), 'The step could not be released.');
@@ -88,8 +99,8 @@ const InterruptedSteps: React.FC = () => {
                 {asking === step.id ? (
                   <>
                     <Button size="small" color="warning" variant="contained" disabled={busy}
-                      onClick={() => act(() => ApiService.sendSequenceStepNow(step.enrollment), 'The email could not be sent.')}>
-                      Yes, email {step.contact_name} now
+                      onClick={() => act(() => sendNow(step.enrollment), 'The email could not be sent.')}>
+                      {unansweredSince('step', step.enrollment) ? 'I have checked the email history, send anyway' : `Yes, email ${step.contact_name} now`}
                     </Button>
                     <Button size="small" onClick={() => setAsking('')}>Cancel</Button>
                   </>

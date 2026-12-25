@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
 import { hideOnLaptop, hideOnPhone, phoneOnly } from '../utils/tableColumns';
 import { useSearchParams } from 'react-router-dom';
@@ -102,6 +102,8 @@ const Invoices: React.FC = () => {
   const [companiesLoading, setCompaniesLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   const [success, setSuccess] = useState('');
   const [totalCount, setTotalCount] = useState(0);
 
@@ -293,9 +295,30 @@ const Invoices: React.FC = () => {
   // A send that finishes late closes only its own window.
   const closeSendWindow = () => setInvoiceToSend((open) => (open === invoiceToSend ? null : open));
 
-  const handleSendInvoice = (invoice: Invoice) => {
+  // The row may be old: the invoice may have been sent, or moved to another company, since the list was loaded.
+  // As in the quotes list, the window opens only while the menu it was chosen from is still open.
+  const lastSend = useRef(0);
+  const [loadingToSend, setLoadingToSend] = useState(false);
+  useEffect(() => { lastSend.current += 1; setLoadingToSend(false); }, [actionMenuAnchor]);
+  const handleSendInvoice = async (invoice: Invoice) => {
+    if (loadingToSend) return;
+    const thisSend = ++lastSend.current;
+    setLoadingToSend(true);
+    try {
+      const now = await ApiService.getInvoice(invoice.id);
+      if (thisSend !== lastSend.current) return;
+      if (now.status === invoice.status) {
+        setInvoiceToSend(now);
+      } else {
+        setWarning(`Invoice ${now.invoice_number} is ${now.status} by now, so nothing was sent. The list has been loaded again.`);
+        loadInvoices();
+      }
+    } catch (err) {
+      if (thisSend !== lastSend.current) return;
+      logApiError('Failed to load the invoice to send:', err);
+      setError('Could not load that invoice, so nothing was sent. Please try again.');
+    }
     setActionMenuAnchor(null);
-    setInvoiceToSend(invoice);
   };
 
   const handleMarkAsSent = async (invoice: Invoice) => {
@@ -478,6 +501,7 @@ const Invoices: React.FC = () => {
         }
       />
 
+      {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
       {error && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
           {error}
@@ -703,11 +727,11 @@ const Invoices: React.FC = () => {
           <ListItemText>Download PDF</ListItemText>
         </MenuItem>
         {actionMenuInvoice?.status === 'Draft' && (
-          <MenuItem onClick={() => handleSendInvoice(actionMenuInvoice!)}>
+          <MenuItem onClick={() => handleSendInvoice(actionMenuInvoice!)} disabled={loadingToSend}>
             <ListItemIcon>
               <Send fontSize="small" />
             </ListItemIcon>
-            <ListItemText>Send via Email</ListItemText>
+            <ListItemText>{loadingToSend ? 'Loading…' : 'Send via Email'}</ListItemText>
           </MenuItem>
         )}
         {actionMenuInvoice?.status === 'Draft' && (
@@ -785,7 +809,8 @@ const Invoices: React.FC = () => {
         companiesLoading={companiesLoading}
         initialCompanyId={initialCompanyId}
         initialContractId={initialContractId}
-        onLateProblem={setError}
+        onLateProblem={setWarning}
+        onMaybeSaved={loadInvoices}
       />
 
       {/* Invoice Detail */}
@@ -802,9 +827,9 @@ const Invoices: React.FC = () => {
           type="invoice"
           document={invoiceToSend}
           onClose={closeSendWindow}
-          onSent={(result) => {
+          onSent={(result, warn) => {
             closeSendWindow();
-            setSuccess(result);
+            (warn ? setWarning : setSuccess)(result);
             loadInvoices();
           }}
         />

@@ -43,7 +43,7 @@ test('when only some addresses worked, the window says which one did not', async
   expect(await screen.findByText(text)).toBeInTheDocument();
   expect(onClose).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  expect(onSent).toHaveBeenCalledWith(text);
+  expect(onSent).toHaveBeenCalledWith(text, true);
   expect(api.sendQuoteEmail).toHaveBeenCalledTimes(1);
 });
 

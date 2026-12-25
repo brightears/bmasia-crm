@@ -172,6 +172,8 @@ it('"Mark as Paid" opens the record-payment dialog, which offers to record witho
 it('"Send via Email" shows the recipients and text first, and sends only after that', async () => {
   api.sendInvoice = jest.fn();
   api.sendInvoiceEmail = jest.fn().mockResolvedValue(undefined);
+  // The row says the first company; the invoice was moved since.
+  api.getInvoice = jest.fn().mockResolvedValue(invoice({ company: 'co-new', company_name: 'New Owner' }));
   api.getCompany = jest.fn().mockResolvedValue({ contacts: [
     { id: 'ct-1', name: 'Test Payer', email: 'payer@example.com', receives_invoice_emails: true }] });
   renderAt('/invoices');
@@ -179,12 +181,25 @@ it('"Send via Email" shows the recipients and text first, and sends only after t
   fireEvent.click(within(await screen.findByRole('menu')).getByText('Send via Email'));
   const dialog = await screen.findByRole('dialog', { name: /Send Invoice/ });
   expect(within(dialog).getAllByText(/payer@example.com/).length).toBeGreaterThan(0);
+  expect(api.getCompany).toHaveBeenCalledWith('co-new');
   expect(api.sendInvoiceEmail).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: /^Send/ }));
   await waitFor(() => expect(api.sendInvoiceEmail).toHaveBeenCalledTimes(1));
   expect(api.sendInvoiceEmail.mock.calls[0][1]).toMatchObject({ recipients: ['payer@example.com'] });
   expect(api.sendInvoice).not.toHaveBeenCalled();
-  ['sendInvoice', 'sendInvoiceEmail', 'getCompany'].forEach(name => delete api[name]);
+  ['sendInvoice', 'sendInvoiceEmail', 'getCompany', 'getInvoice'].forEach(name => delete api[name]);
+});
+
+it('an old row of an invoice that was sent since opens no send window', async () => {
+  api.getInvoice = jest.fn().mockResolvedValue(invoice({ status: 'Sent' }));
+  renderAt('/invoices');
+  fireEvent.click(await screen.findByRole('button', { name: /more actions for invoice INV-TEST-1/i }));
+  const before = api.getInvoices.mock.calls.length;
+  fireEvent.click(within(await screen.findByRole('menu')).getByText('Send via Email'));
+  expect(await screen.findByText(/INV-TEST-1 is Sent by now, so nothing was sent/)).toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: /Send Invoice/ })).toBeNull();
+  await waitFor(() => expect(api.getInvoices.mock.calls.length).toBeGreaterThan(before));
+  delete api.getInvoice;
 });
 
 it('a paid invoice without a receipt offers "Issue Receipt"', async () => {

@@ -7,8 +7,8 @@ import { Contact, Invoice, Quote } from '../types';
 
 type SendDocumentDialogProps = {
   onClose: () => void;
-  /** Gets the sentence that says who got the email. */
-  onSent: (result: string) => void;
+  /** Gets the sentence that says who got the email. `warn`: show it as a warning until it is dismissed. */
+  onSent: (result: string, warn?: boolean) => void;
   /** Opened because the server refused to choose the recipients: nobody is ticked. */
   chooseRecipients?: boolean;
 } & ({ type: 'quote'; document: Quote } | { type: 'invoice' | 'receipt'; document: Invoice });

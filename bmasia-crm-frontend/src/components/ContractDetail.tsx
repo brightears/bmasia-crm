@@ -72,7 +72,6 @@ interface ContractDetailProps {
   open: boolean;
   onClose: () => void;
   onEdit: (contract: Contract) => void;
-  onContractUpdated?: (contract: Contract) => void;
   contractId: string | null;
   /** 'page' renders the contract as a full record page (no pop-up). Default: 'dialog'. */
   variant?: 'dialog' | 'page';
@@ -99,7 +98,6 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
   open,
   onClose,
   onEdit,
-  onContractUpdated,
   contractId, variant = 'dialog'}) => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -348,7 +346,6 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
                 await ApiService.updateContract(contract.id, { status: 'Sent' });
                 const updated = await ApiService.getContract(contract.id);
                 setContract(updated);
-                onContractUpdated?.(updated);
               } catch (err) {
                 logApiError('Failed to send contract:', err);
               }
@@ -367,7 +364,6 @@ const ContractDetail: React.FC<ContractDetailProps> = ({
                 await ApiService.updateContract(contract.id, { status: 'Active' });
                 const updated = await ApiService.getContract(contract.id);
                 setContract(updated);
-                onContractUpdated?.(updated);
               } catch (err) {
                 logApiError('Failed to mark as signed:', err);
               }

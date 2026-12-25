@@ -6,6 +6,7 @@ import {
 import { MarkEmailReadOutlined } from '@mui/icons-material';
 import { AIEmailDraft } from '../types';
 import ApiService from '../services/api';
+import { NoAnswerError } from '../utils/documentEmail';
 import { EmailFrame } from '../components/EmailTemplatePreview';
 import RichTextEditor from '../components/RichTextEditor';
 import { ConfirmDialog, DetailField, EmptyState, FilterSelect, PageHeader } from '../components/ui';
@@ -40,6 +41,8 @@ const AIEmailDrafts: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
 
   const [draft, setDraft] = useState<AIEmailDraft | null>(null);
   const [open, setOpen] = useState(false);
@@ -93,6 +96,10 @@ const AIEmailDrafts: React.FC = () => {
       else await ApiService.approveAIEmailDraft(draft.id);
     } catch (err) {
       load(); // someone else may have handled this draft
+      if (err instanceof NoAnswerError) { // it may have gone out: no second Send from here
+        setOpen(false);
+        setWarning(`The email to ${draft.contact_email} may have gone out: no answer came from the server. Check its status here before sending it again.`);
+      }
       throw err;
     }
     setOpen(false);
@@ -111,6 +118,7 @@ const AIEmailDrafts: React.FC = () => {
   return (
     <Box>
       <PageHeader title="AI email drafts" subtitle="Emails to prospects, written by AI. None is sent until someone approves it." />
+      {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
       {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
       <Paper sx={{ overflow: 'hidden' }}>
         <Box sx={{ p: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', borderBottom: 1, borderColor: 'divider' }}>
@@ -204,6 +212,7 @@ const AIEmailDrafts: React.FC = () => {
       </Dialog>
 
       <ConfirmDialog
+        sendKey={asking.kind === 'send' ? { kind: 'draft', id: draft?.id } : undefined}
         open={asking.open} destructive={asking.kind === 'reject'} onClose={() => setAsking((prev) => ({ ...prev, open: false }))}
         title={asking.kind === 'send' ? `Send this email to ${draft?.contact_email || 'the contact'}?` : 'Reject this email?'}
         confirmLabel={asking.kind === 'send' ? 'Approve and Send' : 'Reject'} onConfirm={asking.kind === 'send' ? send : reject}
