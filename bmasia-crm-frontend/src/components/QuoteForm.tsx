@@ -48,6 +48,7 @@ import { useDiscardGuard } from '../hooks/useDiscardGuard';
 import CompanyRecordSelect from './CompanyRecordSelect';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentValidationMessage } from '../utils/documentTailoring';
+import { isUnanswered, maybeSavedMessage } from '../utils/documentEmail';
 import { formatMoney } from '../theme';
 import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
@@ -135,6 +136,10 @@ interface QuoteFormProps {
   open: boolean;
   onClose: () => void;
   onSave: (quote: Quote) => void;
+  /** A save that failed after its form was closed: the message names the quote, for the page to show. */
+  onLateProblem?: (message: string) => void;
+  /** A save got no answer and may have worked: load the list again. Called when the form is closed. */
+  onMaybeSaved?: () => void;
   quote?: Quote | null;
   mode: 'create' | 'edit';
   companies: Company[];
@@ -144,6 +149,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   open,
   onClose,
   onSave,
+  onLateProblem,
+  onMaybeSaved,
   quote,
   mode,
   companies,
@@ -195,6 +202,19 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
     { label: '2 years', months: 24 },
     { label: '3 years', months: 36 },
   ];
+
+  // The form stays in place for one quote after the other. A save that finishes after it was closed must not
+  // close, block or write into the form of the next one.
+  const formSession = useRef(0);
+  const maybeSaved = useRef(false);
+  const openRecord = useRef<string | undefined>();
+  openRecord.current = open && mode === 'edit' ? quote?.id : undefined;
+  useEffect(() => {
+    formSession.current += 1;
+    if (maybeSaved.current) onMaybeSaved?.();
+    maybeSaved.current = false;
+    setLoading(false);
+  }, [open, mode, quote]);
 
   useEffect(() => {
     if (open) {
@@ -377,6 +397,8 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
   };
 
   const handleSubmit = async () => {
+    const session = formSession.current;
+    const isOpenStill = () => session === formSession.current;
     try {
       setLoading(true);
       setError('');
@@ -437,12 +459,23 @@ const QuoteForm: React.FC<QuoteFormProps> = ({
         savedQuote = await ApiService.createQuote(quoteData);
       }
 
+      const closeToo = isOpenStill();
       onSave(savedQuote);
-      handleClose();
+      if (closeToo) handleClose();
+      else if (openRecord.current === savedQuote.id) setError('Your earlier change to this quote has been saved by now. This form still shows the values from before it: close it and open it again.');
     } catch (err: any) {
-      setError(documentValidationMessage(err.response?.data, 'Failed to save quote'));
+      const unanswered = isUnanswered(err);
+      const name = formData.quote_number ? `Quote ${formData.quote_number}` : 'The new quote';
+      const message = unanswered ? maybeSavedMessage(name, mode === 'create') : documentValidationMessage(err.response?.data, 'Failed to save quote');
+      if (isOpenStill()) {
+        setError(message);
+        maybeSaved.current = unanswered;
+      } else {
+        onLateProblem?.(unanswered ? message : `${name} was not saved. ${message}`);
+        if (unanswered) onMaybeSaved?.();
+      }
     } finally {
-      setLoading(false);
+      if (isOpenStill()) setLoading(false);
     }
   };
 

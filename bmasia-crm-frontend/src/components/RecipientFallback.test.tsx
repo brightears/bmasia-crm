@@ -15,6 +15,7 @@ jest.mock('../services/api', () => {
   const calls: Record<string, any> = {
     getEmailLogs: () => Promise.resolve([]),
     getCompany: jest.fn(),
+    getInvoice: jest.fn(),
     sendInvoice: jest.fn(),
     sendInvoiceEmail: jest.fn(),
     getQuote: jest.fn(),
@@ -56,10 +57,16 @@ const invoice: any = {
 beforeEach(() => {
   api.getCompany.mockReset();
   api.getCompany.mockResolvedValue({ contacts: [] });
+  api.getInvoice.mockReset().mockImplementation(async () => invoice);
   api.sendInvoice.mockReset();
   api.sendInvoiceEmail.mockReset();
 });
 
+/** The window loads the invoice first; until then its buttons are off. */
+const press = async (name: string) => {
+  await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name }));
+};
 const renderNotice = (onSent = jest.fn()) => render(
   <RecipientFallback
     open message={MESSAGE} documentType="invoice" documentId="inv-1" documentNumber="INV-TEST-0001"
@@ -137,7 +144,7 @@ test('with no active contact the notice says so and offers no empty picker', asy
 test('Send via Email ticks nobody when no contact has the setting on, and marks them', async () => {
   api.getCompany.mockResolvedValue({ contacts: [contacts[0], contacts[2]] });
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: /Send via Email/i }));
+  await press('Send via Email');
   const [kim] = await screen.findAllByRole('checkbox', { name: /Kim Accounts/ });
   expect(kim).toHaveAccessibleName(/Invoice emails off/);
   expect(kim).not.toBeChecked();
@@ -162,7 +169,7 @@ test('any other failed invoice send shows the fixed message, not the server text
   api.getCompany.mockResolvedValue({ contacts });
   api.sendInvoiceEmail.mockRejectedValue(serverError(500, 'Failed to generate PDF: /srv/app/secret_path.py line 42'));
   render(<InvoiceDetail open invoice={invoice} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: /Send via Email/i }));
+  await press('Send via Email');
   // Kim, the billing contact, has invoice emails off. As on the server, nobody else is ticked instead.
   const [pat] = await screen.findAllByRole('checkbox', { name: /Pat Front/ });
   screen.getAllByRole('checkbox').forEach(box => expect(box).not.toBeChecked());

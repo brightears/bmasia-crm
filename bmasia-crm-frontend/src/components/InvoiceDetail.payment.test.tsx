@@ -12,6 +12,7 @@ jest.mock('../services/api', () => {
     getCompany: () => Promise.resolve({ contacts: [] }),
     markInvoicePaid: jest.fn(),
     updateInvoice: jest.fn(),
+    getInvoice: jest.fn(),
   };
   return {
     __esModule: true,
@@ -23,7 +24,7 @@ jest.mock('../services/api', () => {
 
 const api = ApiService as any;
 
-const invoice = (over: any = {}): any => ({
+const fixture = (over: any = {}): any => ({
   id: 'inv-1',
   invoice_number: 'INV-TEST-0001',
   company: 'co-1',
@@ -42,6 +43,16 @@ const invoice = (over: any = {}): any => ({
   days_overdue: 0,
   ...over,
 });
+/** The invoice of the list; the server has the same one. */
+const invoice = (over: any = {}): any => {
+  api.getInvoice.mockResolvedValue(fixture(over));
+  return fixture(over);
+};
+/** The window loads the invoice first; until then its buttons are off. */
+const press = async (name: string) => {
+  await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name }));
+};
 
 test('the broken "Add Payment" button and empty payment history are gone', () => {
   render(<InvoiceDetail open invoice={invoice()} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
@@ -58,7 +69,7 @@ test('"Mark as Paid" opens the record-payment dialog instead of posting at once'
   });
   render(<InvoiceDetail open invoice={invoice()} onClose={jest.fn()} onInvoiceUpdate={onInvoiceUpdate} />);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Mark as Paid' }));
+  await press('Mark as Paid');
   expect(api.markInvoicePaid).not.toHaveBeenCalled();
   expect(screen.getByRole('dialog', { name: 'Record payment' })).toBeInTheDocument();
 
@@ -82,12 +93,12 @@ test('a paid invoice shows its payment reference', () => {
   expect(screen.queryByRole('button', { name: 'Mark as Paid' })).not.toBeInTheDocument();
 });
 
-test('a paid invoice without a receipt offers "Issue Receipt"', () => {
+test('a paid invoice without a receipt offers "Issue Receipt"', async () => {
   render(
     <InvoiceDetail open invoice={invoice({ status: 'Paid', paid_date: '2026-11-10', receipt_number: null })}
       onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Issue Receipt' }));
+  await press('Issue Receipt');
   expect(screen.getByRole('dialog', { name: 'Issue receipt' })).toBeInTheDocument();
 });
 
@@ -95,7 +106,7 @@ test('a refused "Mark as Sent" shows the server\'s reason', async () => {
   const reason = 'A paid invoice cannot be set to Sent by an edit.';
   api.updateInvoice.mockRejectedValue({ response: { status: 400, data: { status: [reason] } } });
   render(<InvoiceDetail open invoice={invoice({ status: 'Draft' })} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Mark as Sent' }));
+  await press('Mark as Sent');
   expect(await screen.findByText(reason)).toBeInTheDocument();
 });
 

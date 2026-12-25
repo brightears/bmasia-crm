@@ -17,6 +17,8 @@ import {
 import { Invoice } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import { formatMoney } from '../theme';
+import { NoAnswerError } from '../utils/documentEmail';
+import { trackSend } from '../utils/unansweredSends';
 
 export const PAYMENT_METHODS = ['Bank Transfer', 'Cash', 'Check', 'Credit Card', 'Online Payment', 'Other'];
 
@@ -63,7 +65,7 @@ interface MarkPaidDialogProps {
   invoice: Invoice | null;
   onClose: () => void;
   onRecorded: (result: MarkInvoicePaidResult) => void;
-  /** Called after a 409 (already paid elsewhere), so the page can reload the invoice. */
+  /** Called after a 409 (already paid elsewhere) or without an answer, so the page can reload the invoice. */
   onConflict?: () => void;
 }
 
@@ -74,6 +76,8 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  /** No answer, or recorded by somebody else: there is nothing more to record in this window. */
+  const [over, setOver] = useState(false);
   const inFlight = useRef(false); // a second click before the re-render must not post again
 
   useEffect(() => {
@@ -83,8 +87,11 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
       setTransactionId('');
       setNotes('');
       setError('');
+      setOver(false);
     }
-  }, [open, invoice]);
+    // Only another invoice empties the fields. The page loads the same one again after a problem, and the message must stay.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, invoice?.id]);
 
   if (!invoice) return null;
 
@@ -109,17 +116,25 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
     setSubmitting(true);
     setError('');
     try {
-      const result = await ApiService.markInvoicePaid(invoice.id, {
+      const post = () => ApiService.markInvoicePaid(invoice.id, {
         paid_date: keepsOwnDate ? undefined : paidDate,
         send_receipt: sendReceipt,
         payment_method: paymentMethod || undefined,
         transaction_id: transactionId.trim() || undefined,
         notes: notes.trim() || undefined,
       });
+      const result = await (sendReceipt ? trackSend('receipt', invoice.id, post) : post());
       onRecorded(result);
     } catch (err: any) {
       const data = err?.response?.data;
+      if (err instanceof NoAnswerError) {
+        setOver(true);
+        setError('No answer came from the server. The payment may be recorded and the receipt sent. Close this window and look at the invoice before trying again.');
+        onConflict?.();
+        return;
+      }
       if (err?.response?.status === 409) {
+        setOver(true);
         const receipt = data?.receipt_number ? ` (receipt ${data.receipt_number})` : '';
         setError(`${data?.error || 'This invoice is already marked as paid.'}${receipt} Nothing was changed or sent.`);
         onConflict?.();
@@ -196,24 +211,24 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
             fullWidth
           />
 
-          <Alert severity="info">
+          {!over && <Alert severity="info">
             {receiptOnly
               ? 'This invoice is already marked paid but has no receipt number. This gives it one; the status stays Paid.'
               : 'Recording the payment marks the invoice Paid and gives it a receipt number.'}
             {' '}<strong>Record and email receipt</strong> also emails the receipt to the
             customer&apos;s billing contacts. <strong>Record without sending</strong> sends nothing;
             you can send the receipt later.
-          </Alert>
+          </Alert>}
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
-        <Button onClick={close} disabled={submitting}>Cancel</Button>
-        <Button variant="outlined" onClick={() => record(false)} disabled={submitting || Boolean(dateProblem)}>
+        <Button onClick={close} disabled={submitting}>{over ? 'Close' : 'Cancel'}</Button>
+        {!over && <><Button variant="outlined" onClick={() => record(false)} disabled={submitting || Boolean(dateProblem)}>
           Record without sending
         </Button>
         <Button variant="contained" onClick={() => record(true)} disabled={submitting || Boolean(dateProblem)}>
           Record and email receipt
-        </Button>
+        </Button></>}
       </DialogActions>
     </Dialog>
   );

@@ -94,6 +94,8 @@ const Quotes: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   // Search, filters, sort and page live in the address, so Back returns to the same view.
   const list = useListState(
     { q: '', status: '', company: '', sort: '-created_at', page: 0, size: 25 },
@@ -272,9 +274,12 @@ const Quotes: React.FC = () => {
   // The window opens only while the menu it was chosen from is still open: once that menu is closed, or another
   // quote is chosen, the answer is dropped.
   const lastSend = useRef(0);
-  useEffect(() => { lastSend.current += 1; }, [actionMenuAnchor]);
+  const [loadingToSend, setLoadingToSend] = useState(false);
+  useEffect(() => { lastSend.current += 1; setLoadingToSend(false); }, [actionMenuAnchor]);
   const handleSendQuote = async (quote: Quote) => {
+    if (loadingToSend) return;
     const thisSend = ++lastSend.current;
+    setLoadingToSend(true);
     try {
       // Fetch full quote details with company contacts
       const fullQuote = await ApiService.getQuote(quote.id);
@@ -287,6 +292,7 @@ const Quotes: React.FC = () => {
       setActionMenuAnchor(null);
     } catch (err) {
       if (thisSend !== lastSend.current) return;
+      setLoadingToSend(false);
       setError('Failed to load quote details');
       logApiError('Error loading quote details:', err);
     }
@@ -298,9 +304,13 @@ const Quotes: React.FC = () => {
     return ApiService.sendQuoteEmail(emailQuote.id, data);
   };
 
-  const handleEmailSuccess = (result: string) => {
-    setSuccess(result);
+  const handleEmailSuccess = (result: string, warn?: boolean) => {
     loadQuotes();
+    if (warn) {
+      setWarning(result);
+      return;
+    }
+    setSuccess(result);
     // Auto-dismiss success message after 4 seconds
     setTimeout(() => setSuccess(''), 4000);
   };
@@ -399,6 +409,8 @@ const Quotes: React.FC = () => {
           </Button>
         }
       />
+
+      {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
 
       {error && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
@@ -599,11 +611,11 @@ const Quotes: React.FC = () => {
           </ListItemIcon>
           <ListItemText>Download PDF</ListItemText>
         </MenuItem>
-        <MenuItem onClick={() => handleSendQuote(actionMenuQuote!)}>
+        <MenuItem onClick={() => handleSendQuote(actionMenuQuote!)} disabled={loadingToSend}>
           <ListItemIcon>
             <Send fontSize="small" />
           </ListItemIcon>
-          <ListItemText>Send Quote</ListItemText>
+          <ListItemText>{loadingToSend ? 'Loading…' : 'Send Quote'}</ListItemText>
         </MenuItem>
         <MenuItem onClick={() => handleDuplicateQuote(actionMenuQuote!)}>
           <ListItemIcon>
@@ -639,6 +651,8 @@ const Quotes: React.FC = () => {
         quote={selectedQuote}
         mode={formMode}
         companies={companies}
+        onLateProblem={setWarning}
+        onMaybeSaved={loadQuotes}
       />
 
       {/* Quote Detail */}

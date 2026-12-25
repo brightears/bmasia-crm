@@ -58,6 +58,7 @@ import ApiService from '../services/api';
 import { useDiscardGuard } from '../hooks/useDiscardGuard';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentLineTax, documentValidationMessage } from '../utils/documentTailoring';
+import { isUnanswered, maybeSavedMessage } from '../utils/documentEmail';
 import { formatMoney } from '../theme';
 import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
@@ -65,6 +66,10 @@ interface ContractFormProps {
   open: boolean;
   onClose: () => void;
   onSave: (contract: Contract) => void;
+  /** A save that failed after its form was closed: the message names the contract, for the page to show. */
+  onLateProblem?: (message: string) => void;
+  /** A save got no answer and may have worked: load the list again. Called when the form is closed. */
+  onMaybeSaved?: () => void;
   contract: Contract | null;
   mode: 'create' | 'edit';
   initialCompanyId?: string;
@@ -186,6 +191,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
   open,
   onClose,
   onSave,
+  onLateProblem,
+  onMaybeSaved,
   contract,
   mode,
   initialCompanyId,
@@ -278,6 +285,19 @@ const ContractForm: React.FC<ContractFormProps> = ({
     { label: '3 years', months: 36 },
   ];
 
+  // The form stays in place for one contract after the other. A save that finishes after it was closed must not
+  // close, block or write into the form of the next one.
+  const formSession = useRef(0);
+  const maybeSaved = useRef(false);
+  const openRecord = useRef<string | undefined>();
+  openRecord.current = open && mode === 'edit' ? contract?.id : undefined;
+  useEffect(() => {
+    formSession.current += 1;
+    if (maybeSaved.current) onMaybeSaved?.();
+    maybeSaved.current = false;
+    setLoading(false);
+  }, [open, mode, contract]);
+
   useEffect(() => {
     if (open) {
       loadCompanies();
@@ -296,10 +316,11 @@ const ContractForm: React.FC<ContractFormProps> = ({
     if (open && mode === 'create' && initialCompanyId && companies.length > 0) {
       const company = companies.find(c => c.id === initialCompanyId);
       if (company) {
+        const session = formSession.current;
         handleCompanyChange(company).then(() => {
           if (initialQuoteId) {
             // Wait for quotes to load, then auto-select
-            setTimeout(() => handleQuoteChange(initialQuoteId), 500);
+            setTimeout(() => { if (session === formSession.current) handleQuoteChange(initialQuoteId); }, 500);
           }
         });
       }
@@ -502,6 +523,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
   };
 
   const handleCompanyChange = async (company: Company | null) => {
+    const session = formSession.current;
     lineItemsEdited.current = true;
     setFormData(prev => ({
       ...prev,
@@ -520,9 +542,11 @@ const ContractForm: React.FC<ContractFormProps> = ({
           status: 'Accepted',
           page_size: 1000,
         });
+        if (session !== formSession.current) return; // the form is open for another contract by now
         setQuotes(response.results || []);
       } catch (err) {
         logApiError('Failed to load quotes:', err);
+        if (session !== formSession.current) return;
         setQuotes([]);
       }
     } else {
@@ -672,12 +696,15 @@ const ContractForm: React.FC<ContractFormProps> = ({
 
     if (!quoteId) return;
 
+    const session = formSession.current;
     let loadedQuote = quotes.find(q => q.id === quoteId);
     // URL conversion can arrive before the company-filtered quote state updates.
     if (!loadedQuote) {
       try {
         loadedQuote = await ApiService.getQuote(quoteId);
+        if (session !== formSession.current) return;
       } catch {
+        if (session !== formSession.current) return;
         setError('Unable to load the source quotation. Please select it again.');
         return;
       }
@@ -745,6 +772,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
   };
 
   const handleSubmit = async () => {
+    const session = formSession.current;
+    const isOpenStill = () => session === formSession.current;
     try {
       setLoading(true);
       setError('');
@@ -839,13 +868,24 @@ const ContractForm: React.FC<ContractFormProps> = ({
         }
       }
 
+      const closeToo = isOpenStill();
       onSave(savedContract);
-      onClose();
+      if (closeToo) onClose();
+      else if (openRecord.current === savedContract.id) setError('Your earlier change to this contract has been saved by now. This form still shows the values from before it: close it and open it again.');
     } catch (err: any) {
       // Parse DRF field-level errors (e.g., { field_name: ['error'] })
-      setError(documentValidationMessage(err.response?.data, err.message || 'Failed to save contract'));
+      const unanswered = isUnanswered(err);
+      const name = formData.contract_number ? `Contract ${formData.contract_number}` : 'The new contract';
+      const message = unanswered ? maybeSavedMessage(name, mode === 'create') : documentValidationMessage(err.response?.data, err.message || 'Failed to save contract');
+      if (isOpenStill()) {
+        setError(message);
+        maybeSaved.current = unanswered;
+      } else {
+        onLateProblem?.(unanswered ? message : `${name} was not saved. ${message}`);
+        if (unanswered) onMaybeSaved?.();
+      }
     } finally {
-      setLoading(false);
+      if (isOpenStill()) setLoading(false);
     }
   };
 

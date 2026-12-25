@@ -14,6 +14,7 @@ jest.mock('../services/api', () => {
     getCompany: jest.fn(),
     sendQuote: jest.fn(),
     sendQuoteEmail: jest.fn(),
+    acceptQuote: jest.fn(),
   };
   return {
     __esModule: true,
@@ -199,4 +200,28 @@ test('when the quote cannot be loaded again after a send, the page still says wh
   await act(async () => { requests.forEach((request) => request.reject(new Error('Network Error'))); });
   expect(screen.getByText('Quote sent to co-1@example.com')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /^Send/ })).toBeNull();
+});
+
+test('a quote page that could not be loaded offers a way back and another try', async () => {
+  const requests = visit();
+  await act(async () => { requests.forEach((request) => request.reject(new Error('Network Error'))); });
+  expect(screen.getByRole('link', { name: 'Back to quotes' })).toHaveAttribute('href', '/quotes');
+  const before = requests.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await act(async () => { requests.slice(before).forEach((request) => request.resolve(draft)); });
+  expect(screen.queryByText('Failed to load quote details')).toBeNull();
+  expect(screen.getAllByRole('button', { name: /^Send/ }).length).toBeGreaterThan(0);
+});
+
+test('a quote accepted late is not reported on the page of the next one', async () => {
+  let accept: (value?: any) => void = () => {};
+  const requests = visit();
+  api.acceptQuote.mockReset().mockImplementation(() => new Promise((resolve) => { accept = resolve; }));
+  await act(async () => { requests[0].resolve({ ...draft, status: 'Sent' }); });
+  fireEvent.click(screen.getAllByRole('button', { name: /Accept/ })[0]);
+  await waitFor(() => expect(api.acceptQuote).toHaveBeenCalled());
+  fireEvent.click(screen.getByText('go to q-2'));
+  await act(async () => { requests.filter((request) => request.id === 'q-2').forEach((request) => request.resolve({ ...draft, id: 'q-2', status: 'Sent' })); });
+  await act(async () => { accept(); });
+  expect(screen.queryByText('Quote accepted successfully')).toBeNull();
 });

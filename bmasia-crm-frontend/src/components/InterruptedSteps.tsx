@@ -3,6 +3,9 @@ import { Alert, Box, Button, Typography } from '@mui/material';
 import ApiService from '../services/api';
 import { InterruptedSequenceStep, OverdueSequenceStep } from '../types';
 import { logApiError } from '../utils/logApiError';
+import { NoAnswerError } from '../utils/documentEmail';
+import { trackSend } from '../utils/unansweredSends';
+import { useSendAgain } from '../hooks/useSendAgain';
 
 // What the email log says about whether the email left
 const logText = (step: InterruptedSequenceStep) => {
@@ -15,6 +18,20 @@ const logText = (step: InterruptedSequenceStep) => {
 };
 const certainlyLeft = (step: InterruptedSequenceStep) =>
   step.email_logs.some(log => ['sent', 'opened', 'clicked', 'bounced'].includes(log.status));
+
+/** The second yes for one overdue email. */
+const SendStepNow: React.FC<{ step: OverdueSequenceStep; busy: boolean; onSend: () => void; onCancel: () => void }> = ({ step, busy, onSend, onCancel }) => {
+  const sendAgain = useSendAgain('step', step.id, true);
+  return (
+    <>
+      <Button size="small" color="warning" variant="contained" disabled={busy || sendAgain.blocked} onClick={onSend}>
+        {sendAgain.label(`Yes, email ${step.contact_name} now`)}
+      </Button>
+      <Button size="small" onClick={onCancel}>Cancel</Button>
+      {sendAgain.notice && <Box sx={{ flexBasis: '100%' }}>{sendAgain.notice}</Box>}
+    </>
+  );
+};
 
 /**
  * Emails the job does not send on its own. Interrupted: they were being sent when the process or the
@@ -46,7 +63,7 @@ const InterruptedSteps: React.FC = () => {
       await action();
     } catch (err: any) {
       logApiError(failed, err);
-      setError(err.response?.data?.error || failed);
+      setError(err instanceof NoAnswerError ? err.message : err.response?.data?.error || failed);
     }
     await load();
     setBusy(false);
@@ -86,13 +103,12 @@ const InterruptedSteps: React.FC = () => {
                   {new Date(step.scheduled_for).toLocaleDateString()}
                 </Typography>
                 {asking === step.id ? (
-                  <>
-                    <Button size="small" color="warning" variant="contained" disabled={busy}
-                      onClick={() => act(() => ApiService.sendSequenceStepNow(step.enrollment), 'The email could not be sent.')}>
-                      Yes, email {step.contact_name} now
-                    </Button>
-                    <Button size="small" onClick={() => setAsking('')}>Cancel</Button>
-                  </>
+                  <SendStepNow
+                    step={step}
+                    busy={busy}
+                    onCancel={() => setAsking('')}
+                    onSend={() => act(() => trackSend('step', step.id, () => ApiService.sendSequenceStepNow(step.enrollment)), 'The email could not be sent.')}
+                  />
                 ) : (
                   <>
                     <Button size="small" disabled={busy} onClick={() => setAsking(step.id)}>Send now</Button>

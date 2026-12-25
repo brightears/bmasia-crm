@@ -23,7 +23,9 @@ import {
 } from '@mui/icons-material';
 import { Contact } from '../types';
 import { defaultRecipients, DocumentKind, EMAIL_SETTING } from '../utils/defaultRecipients';
-import { canBeEmailed, describeSend, SendAnswer } from '../utils/documentEmail';
+import { canBeEmailed, describeSend, NoAnswerError, SendAnswer } from '../utils/documentEmail';
+import { trackSend } from '../utils/unansweredSends';
+import { useSendAgain } from '../hooks/useSendAgain';
 
 export interface EmailSendData {
   recipients: string[];
@@ -42,8 +44,8 @@ interface EmailSendDialogProps {
   companyName: string;
   /** All contacts of the company; the dialog itself leaves out inactive ones and those without an address. */
   contacts: Contact[];
-  /** Called once the email went out, with a sentence that says who got it. */
-  onSendSuccess: (result: string) => void;
+  /** Called with a sentence that says who got it. `warn`: not everyone did, or no answer came; show it until it is dismissed. */
+  onSendSuccess: (result: string, warn?: boolean) => void;
   onSendEmail: (data: EmailSendData) => Promise<SendAnswer | void>;
   documentDetails?: {
     currency?: string;
@@ -93,6 +95,8 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   const [error, setError] = useState('');
   /** Set when some of the addresses did not get the email; the window then stays open to say so. */
   const [partial, setPartial] = useState('');
+  const [unanswered, setUnanswered] = useState(false);
+  const sendAgain = useSendAgain(documentType, documentId, open);
 
   // Initialize default values when dialog opens or document changes
   useEffect(() => {
@@ -114,6 +118,7 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
       // Reset error
       setError('');
       setPartial('');
+      setUnanswered(false);
     }
   }, [open, documentType, documentNumber, companyName, preselected]);
 
@@ -256,9 +261,9 @@ BMAsia Music Team`;
       setError('');
 
       // In standard mode no subject or message is posted: the server uses its standard ones.
-      const answer = await onSendEmail(standardEmail
+      const answer = await trackSend(documentType, documentId, () => onSendEmail(standardEmail
         ? { recipients: selectedContacts, cc: allCc }
-        : { recipients: selectedContacts, cc: allCc, subject: subject.trim(), body: body.trim() });
+        : { recipients: selectedContacts, cc: allCc, subject: subject.trim(), body: body.trim() }));
 
       const name = documentType.charAt(0).toUpperCase() + documentType.slice(1);
       const result = describeSend(name, selectedContacts, answer);
@@ -269,6 +274,13 @@ BMAsia Music Team`;
       onSendSuccess(result.text);
       handleClose();
     } catch (err: any) {
+      if (err instanceof NoAnswerError) {
+        // Not "failed": the server may have sent it. No second Send here, only the way to find out.
+        const kind = documentType === 'receipt' ? 'invoice' : documentType;
+        setUnanswered(true);
+        setPartial(`No answer came from the server. ${documentNumber} may or may not have been sent to ${[...selectedContacts, ...allCc].join(', ')}. Wait a minute and look at the email history of this ${kind} before sending it again.`);
+        return;
+      }
       if (standardEmail || err.response?.status >= 500) {
         // Never the server's raw text (a mail server's reply); the fixed message instead.
         setError(`Failed to send ${documentType}`);
@@ -282,7 +294,7 @@ BMAsia Music Team`;
 
   const handleClose = () => {
     if (!loading) {
-      if (partial) onSendSuccess(partial);
+      if (partial) onSendSuccess(partial, true);
       onClose();
     }
   };
@@ -290,7 +302,7 @@ BMAsia Music Team`;
   if (partial) {
     return (
       <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth aria-labelledby="partly-sent-title">
-        <DialogTitle id="partly-sent-title">Not everyone got the email</DialogTitle>
+        <DialogTitle id="partly-sent-title">{unanswered ? 'The email may have gone out' : 'Not everyone got the email'}</DialogTitle>
         <DialogContent><Alert severity="warning" sx={{ overflowWrap: 'anywhere' }}>{partial}</Alert></DialogContent>
         <DialogActions><Button variant="contained" onClick={handleClose}>Close</Button></DialogActions>
       </Dialog>
@@ -336,6 +348,8 @@ BMAsia Music Team`;
           </Alert>
         )}
 
+        {sendAgain.notice}
+
         {/* Company Info */}
         <Box sx={{ mb: 3, p: 2, bgcolor: 'grey.50', borderRadius: 1 }}>
           <Typography variant="body2" color="text.secondary">
@@ -356,10 +370,10 @@ BMAsia Music Team`;
               This company has no active contact with an email address. Activate or add one before sending emails.
             </Alert>
           ) : (<>
-            {/* Hidden, not removed, once somebody is ticked: the list must not move under a second click. */}
+            {/* It stays when somebody is ticked: the list must not move under a second click. */}
             {preselected.length === 0 && (
-              <Alert severity="info" sx={{ mb: 1, visibility: selectedContacts.length === 0 ? 'visible' : 'hidden' }}>
-                Nobody is ticked: the contacts this {documentType} would go to have these emails switched off, or no address. Choose who gets it.
+              <Alert severity="info" sx={{ mb: 1 }}>
+                Nobody was ticked in advance: the contacts this {documentType} would go to have these emails switched off, or no address. Choose who gets it.
               </Alert>
             )}
             <FormGroup>
@@ -508,7 +522,7 @@ BMAsia Music Team`;
         <Button
           onClick={handleSend}
           variant="contained"
-          disabled={loading || selectedContacts.length === 0}
+          disabled={loading || selectedContacts.length === 0 || sendAgain.blocked}
           startIcon={loading ? <CircularProgress size={20} /> : <SendIcon />}
           sx={{
             bgcolor: 'primary.main',
@@ -517,7 +531,7 @@ BMAsia Music Team`;
             },
           }}
         >
-          {loading ? 'Sending...' : 'Send Email'}
+          {loading ? 'Sending...' : sendAgain.label('Send Email')}
         </Button>
       </DialogActions>
     </Dialog>

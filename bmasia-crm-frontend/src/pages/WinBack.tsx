@@ -30,6 +30,9 @@ import {
 } from '@mui/material';
 import { AutoAwesome, Insights, MarkEmailRead, Search, Send } from '@mui/icons-material';
 import ApiService from '../services/api';
+import { NoAnswerError } from '../utils/documentEmail';
+import { trackSend } from '../utils/unansweredSends';
+import { useSendAgain } from '../hooks/useSendAgain';
 import { ChurnInsightReport, WinBackCandidate, WinBackStatus, WinBackSummary } from '../types';
 
 type TabKey = 'review' | 'new' | 'sent' | 'closed' | 'insights';
@@ -80,6 +83,8 @@ const WinBack: React.FC = () => {
   const [summary, setSummary] = useState<WinBackSummary | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
 
   const [draftFor, setDraftFor] = useState<WinBackCandidate | null>(null);
@@ -88,6 +93,7 @@ const WinBack: React.FC = () => {
   const [freshResearch, setFreshResearch] = useState(false);
 
   const [reviewFor, setReviewFor] = useState<WinBackCandidate | null>(null);
+  const sendAgain = useSendAgain('winback', reviewFor?.id, Boolean(reviewFor));
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
 
@@ -185,11 +191,22 @@ const WinBack: React.FC = () => {
 
   const send = async () => {
     if (!reviewFor) return;
+    const { id, contact_email: address } = reviewFor;
+    let unanswered = false;
     const done = await run(
-      () => ApiService.approveWinBack(reviewFor.id, { subject, body_html: body }),
+      () => trackSend('winback', id, () => ApiService.approveWinBack(id, { subject, body_html: body })).catch((err) => {
+        unanswered = err instanceof NoAnswerError;
+        throw err;
+      }),
       `Sent to ${reviewFor.contact_email}`,
     );
-    if (done) setReviewFor(null);
+    // The email may have gone out: no second Send here, the list shows how it stands now.
+    if (unanswered) {
+      setToast(null);
+      setWarning(`The email to ${address} may have gone out: no answer came from the server. Check the email history before sending it again.`);
+      load();
+    }
+    if (done || unanswered) setReviewFor(null);
   };
 
   const approveForGmail = async () => {
@@ -230,6 +247,7 @@ const WinBack: React.FC = () => {
           ? ' Drafting runs in a scheduled Claude session on the Mac. Approved emails go to your Gmail drafts and you send them from Gmail; the session then logs the send and any reply here.'
           : ' Replies are picked up by the reply checker and Claude sorts out why they left.'}
       </Typography>
+      {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
 
       <Paper sx={{ p: 2, mb: 2 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
@@ -468,6 +486,7 @@ const WinBack: React.FC = () => {
               )}
             </Box>
           )}
+          {sendAgain.notice}
           {reviewFor?.send_error && <Alert severity="error" sx={{ mb: 2 }}>{reviewFor.send_error}</Alert>}
           <TextField label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)} fullWidth
             margin="dense" />
@@ -484,18 +503,18 @@ const WinBack: React.FC = () => {
           <Button onClick={() => setReviewFor(null)} disabled={busy}>Close</Button>
           {sessionMode ? (
             <>
-              <Button onClick={send} disabled={busy || !subject.trim() || !body.trim()} startIcon={<Send />}>
-                Send now from the CRM
+              <Button onClick={send} disabled={busy || sendAgain.blocked || !subject.trim() || !body.trim()} startIcon={<Send />}>
+                {sendAgain.label('Send now from the CRM')}
               </Button>
-              <Button variant="contained" onClick={approveForGmail} disabled={busy || !subject.trim() || !body.trim()}
+              <Button variant="contained" onClick={approveForGmail} disabled={busy || sendAgain.blocked || !subject.trim() || !body.trim()}
                 startIcon={busy ? <CircularProgress size={16} /> : <MarkEmailRead />}>
                 Approve for Gmail draft
               </Button>
             </>
           ) : (
-            <Button variant="contained" onClick={send} disabled={busy || !subject.trim() || !body.trim()}
+            <Button variant="contained" onClick={send} disabled={busy || sendAgain.blocked || !subject.trim() || !body.trim()}
               startIcon={busy ? <CircularProgress size={16} /> : <Send />}>
-              Approve and send
+              {sendAgain.label('Approve and send')}
             </Button>
           )}
         </DialogActions>

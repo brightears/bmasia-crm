@@ -32,3 +32,21 @@ export const describeSend = (documentName: string, recipients: string[], answer?
   }
   return { partial: false, text: `${documentName} sent to ${recipients.join(', ')}` };
 };
+
+/** A request that sends an email got no answer: the email may have gone out all the same, so it is never "not sent". */
+export class NoAnswerError extends Error {
+  constructor() {
+    super('No answer came from the server. The email may have gone out all the same: check before sending it again.');
+    this.name = 'NoAnswerError';
+    Object.setPrototypeOf(this, NoAnswerError.prototype);
+  }
+}
+
+/** Timed out, connection lost, or the web host gave up waiting for the server (502 and 504). */
+export const isUnanswered = (error: any): boolean => (error?.response
+  ? error.response.status === 502 || error.response.status === 504
+  : ['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'].includes(error?.code));
+
+/** A save without an answer: never "was not saved". Saving a new record again could make it exist twice. */
+export const maybeSavedMessage = (name: string, isNew: boolean): string => `No answer came from the server. ${name} may have been saved all the same. `
+  + `Check the list before you save again${isNew ? ', or it could exist twice' : ''}.`;

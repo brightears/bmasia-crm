@@ -64,6 +64,8 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  /** About one document or email; it stays until it is dismissed, also when the list is loaded again. */
+  const [warning, setWarning] = useState('');
   /** Which email the send window is open for. It loads the contacts itself, for this invoice's company only. */
   // A new object each time, so that a send that finishes late closes only its own window.
   const [sendWindow, setSendWindow] = useState<{ type: 'invoice' | 'receipt' } | null>(null);
@@ -80,23 +82,26 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
 
   // This window stays in place while one invoice after the other is shown in it: nothing of the invoice before stays.
   const invoiceId = givenInvoice?.id;
-  // The page hands over a row of its list. After a change here, the invoice is loaded again and shown as it is now.
+  // The page hands over a row of its list, which may be old. The invoice is loaded again when the window opens and
+  // after a change here, and shown as it is now.
   const [freshInvoice, setFreshInvoice] = useState<Invoice | null>(null);
   const invoice = freshInvoice && freshInvoice.id === invoiceId ? freshInvoice : givenInvoice;
-  const [refresh, setRefresh] = useState<'done' | 'running' | 'failed'>('done');
+  const [refresh, setRefresh] = useState<'done' | 'running' | 'failed'>('running');
   const lastRefresh = useRef(0);
-  // Until the change shows, the buttons that send or record something would invite doing it twice.
+  // Until then the buttons that send or record something stay off: they could do it twice, or for another company.
   const mayBeOutdated = loading || refresh !== 'done';
   useEffect(() => { setFreshInvoice(null); }, [givenInvoice]);
   useEffect(() => {
     lastRefresh.current += 1;
     setFreshInvoice(null);
-    setRefresh('done');
     setMarkPaidOpen(false);
     setSendWindow(null);
     setEmailLogs([]);
     setSuccess('');
+    setWarning('');
     setError('');
+    setLoading(false);
+    if (open && invoiceId) reloadInvoice(invoiceId);
   }, [open, invoiceId]);
 
   const shownInvoice = useRef(invoiceId);
@@ -110,14 +115,20 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
   }, [open, givenInvoice]);
 
   /** After invoice `id` was changed or sent. The message is shown only while that invoice is still the open one. */
-  const showChange = async (id: string, message: string) => {
+  const showChange = async (id: string, message: string, warn = false) => {
     onInvoiceUpdate();
     if (shownInvoice.current !== id) return;
-    setSuccess(message);
+    setSuccess(warn ? '' : message);
+    setWarning(warn ? message : '');
     loadEmailLogs(id);
+    return reloadInvoice(id);
+  };
+
+  const reloadInvoice = async (id: string) => {
     const request = ++lastRefresh.current;
     const isCurrent = () => request === lastRefresh.current && shownInvoice.current === id;
     setRefresh('running');
+    setError('');
     try {
       const now = await ApiService.getInvoice(id);
       if (!isCurrent()) return;
@@ -126,7 +137,6 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
     } catch {
       if (!isCurrent()) return;
       setRefresh('failed');
-      setError('This invoice could not be refreshed, so it may still show the state from before. Close it and open it again.');
     }
   };
 
@@ -143,7 +153,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
       const reason = Array.isArray(data?.status) ? data.status.join(' ') : data?.status || data?.error;
       setError(typeof reason === 'string' && reason ? reason : 'Failed to update invoice status');
     } finally {
-      setLoading(false);
+      if (shownInvoice.current === invoice.id) setLoading(false);
     }
   };
 
@@ -163,9 +173,9 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
       const url = window.URL.createObjectURL(blob);
       window.open(url, '_blank');
     } catch (err) {
-      setError('Failed to preview PDF');
+      if (shownInvoice.current === invoice.id) setError('Failed to preview PDF');
     } finally {
-      setLoading(false);
+      if (shownInvoice.current === invoice.id) setLoading(false);
     }
   };
 
@@ -184,9 +194,9 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setError('Failed to download PDF');
+      if (shownInvoice.current === invoice.id) setError('Failed to download PDF');
     } finally {
-      setLoading(false);
+      if (shownInvoice.current === invoice.id) setLoading(false);
     }
   };
 
@@ -205,9 +215,9 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      setError('Failed to download receipt PDF');
+      if (shownInvoice.current === invoice.id) setError('Failed to download receipt PDF');
     } finally {
-      setLoading(false);
+      if (shownInvoice.current === invoice.id) setLoading(false);
     }
   };
 
@@ -220,9 +230,9 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
       const url = window.URL.createObjectURL(blob);
       window.open(url, '_blank');
     } catch (err) {
-      setError('Failed to preview receipt PDF');
+      if (shownInvoice.current === invoice.id) setError('Failed to preview receipt PDF');
     } finally {
-      setLoading(false);
+      if (shownInvoice.current === invoice.id) setLoading(false);
     }
   };
 
@@ -268,11 +278,19 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
 
       <DialogContent>
         <Box sx={{ mt: 2 }}>
+          {refresh === 'failed' && (
+            <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => reloadInvoice(invoice.id)}>Try again</Button>}>
+              This invoice could not be refreshed, so it may still show the state from before. Until it is, it cannot be sent or marked from here.
+            </Alert>
+          )}
+
           {error && (
             <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError('')}>
               {error}
             </Alert>
           )}
+
+          {warning && <Alert severity="warning" sx={{ mb: 2, overflowWrap: 'anywhere' }} onClose={() => setWarning('')}>{warning}</Alert>}
 
           {success && (
             <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess('')}>
@@ -654,7 +672,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
         invoice={invoice}
         onClose={() => setMarkPaidOpen(false)}
         onRecorded={handlePaymentRecorded}
-        onConflict={onInvoiceUpdate}
+        onConflict={() => { onInvoiceUpdate(); reloadInvoice(invoice.id); }}
       />
 
       {sendWindow && (
@@ -663,10 +681,10 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
           document={invoice}
           chooseRecipients={sendWindow.type === 'receipt' && receiptRefusedFor === invoice.id}
           onClose={closeSendWindow}
-          onSent={(result) => {
+          onSent={(result, warn) => {
             if (sendWindow.type === 'receipt') setReceiptRefusedFor(null);
             closeSendWindow();
-            showChange(invoice.id, result);
+            showChange(invoice.id, result, warn);
           }}
         />
       )}
