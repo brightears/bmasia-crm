@@ -22,16 +22,15 @@ logger = logging.getLogger(__name__)
 
 
 def enrolment_contact(company, named=None):
-    """The contact a prospect sequence is enrolled with; only an active contact is chosen.
+    """The contact a prospect sequence is enrolled with (crm_app.services.recipients.prospect_contact).
 
-    The named contact (a quote's own) if active, else the active primary contact,
-    else the first active contact with an email address.
+    The named contact (a quote's own) if active, else the active primary contact, else
+    the first active contact with an email address. Nobody when that contact has its
+    master email switch off or is unsubscribed: another contact is not enrolled instead.
     """
-    if named is not None and named.is_active:
-        return named
-    active = Contact.objects.filter(company=company, is_active=True)
-    return (active.filter(is_primary=True).first()
-            or active.filter(email__isnull=False).exclude(email='').first())
+    from crm_app.services.recipients import prospect_contact
+
+    return prospect_contact(Contact.objects.filter(company=company), named)
 
 
 class ProspectEnrollmentService:

@@ -419,7 +419,8 @@ def test_existing_quarterly_sequence_held_without_changing_formal_renewals(
 
     execution = SimpleNamespace(
         enrollment=SimpleNamespace(
-            sequence=SimpleNamespace(sequence_type=sequence_type)
+            sequence=SimpleNamespace(sequence_type=sequence_type),
+            contact=SimpleNamespace(is_active=True, unsubscribed=False, receives_notifications=True),
         ),
         attempt_count=0,
         save=Mock(side_effect=StopBeforeBusinessIO),

@@ -42,6 +42,7 @@ import {
 } from '@mui/icons-material';
 import { Invoice, EmailLogEntry, Contact } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
+import RecipientFallback, { noRecipientMessage } from './RecipientFallback';
 import EmailSendDialog, { EmailSendData } from './EmailSendDialog';
 import MarkPaidDialog, { describeMarkPaidResult } from './MarkPaidDialog';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
@@ -64,11 +65,14 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [sendFallback, setSendFallback] = useState<string | null>(null);
   const [emailLogs, setEmailLogs] = useState<EmailLogEntry[]>([]);
 
   // Receipt email
   const [receiptEmailDialogOpen, setReceiptEmailDialogOpen] = useState(false);
   const [companyContacts, setCompanyContacts] = useState<Contact[]>([]);
+  // The invoice whose receipt found nobody to go to when the payment was recorded.
+  const [receiptRefusedFor, setReceiptRefusedFor] = useState<string | null>(null);
 
   // Record payment ("Mark as Paid"): the dialog asks whether to email the receipt.
   const [markPaidOpen, setMarkPaidOpen] = useState(false);
@@ -108,7 +112,12 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
         .then(setEmailLogs)
         .catch(() => {});
     } catch (err) {
-      setError('Failed to send invoice');
+      const noRecipient = noRecipientMessage(err);
+      if (noRecipient) {
+        setSendFallback(noRecipient);
+      } else {
+        setError('Failed to send invoice');
+      }
     } finally {
       setLoading(false);
     }
@@ -135,6 +144,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
     if (!invoice) return;
     setMarkPaidOpen(false);
     setSuccess(describeMarkPaidResult(result));
+    setReceiptRefusedFor(result.receipt_email_refusal?.code === 'no_recipient' ? invoice.id : null);
     onInvoiceUpdate();
     // Reload email logs to show a receipt email, if one was sent
     ApiService.getEmailLogs({ invoice: invoice.id })
@@ -658,6 +668,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
       {/* Receipt Email Dialog */}
       {invoice && invoice.status === 'Paid' && invoice.receipt_number && (
         <EmailSendDialog
+          chooseRecipients={receiptRefusedFor === invoice.id}
           open={receiptEmailDialogOpen}
           onClose={() => setReceiptEmailDialogOpen(false)}
           documentType="receipt"
@@ -667,6 +678,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
           contacts={companyContacts}
           onSendSuccess={() => {
             setReceiptEmailDialogOpen(false);
+            setReceiptRefusedFor(null);
             setSuccess('Receipt email sent successfully');
             onInvoiceUpdate();
             ApiService.getEmailLogs({ invoice: invoice.id })
@@ -677,6 +689,25 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
           documentDetails={{
             currency: invoice.currency,
             totalValue: invoice.total_amount,
+          }}
+        />
+      )}
+      {invoice && sendFallback && (
+        <RecipientFallback
+          open
+          message={sendFallback}
+          documentType="invoice"
+          documentId={invoice.id}
+          documentNumber={invoice.invoice_number}
+          companyId={invoice.company}
+          companyName={invoice.company_name}
+          onClose={() => setSendFallback(null)}
+          onSendEmail={(data) => ApiService.sendInvoiceEmail(invoice.id, data)}
+          onSent={() => {
+            setSendFallback(null);
+            setSuccess('Invoice sent');
+            onInvoiceUpdate();
+            ApiService.getEmailLogs({ invoice: invoice.id }).then(setEmailLogs).catch(() => {});
           }}
         />
       )}
