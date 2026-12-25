@@ -194,12 +194,12 @@ def test_send_now_after_a_pause_never_fails_with_a_server_error(company, owner, 
         SequenceEnrollment.objects.filter(pk=enrollment.pk).update(status='active')
     with mock.patch.object(EmailService, 'send_email', return_value=(True, 'sent')) as send:
         response = client.post(f'/api/v1/sequence-enrollments/{enrollment.pk}/trigger_send/')
-        assert response.status_code == (200 if resumed else 400), response.content
-        # Still paused: the step skipped by the pause is not sent. (Only skipped steps; one still planned would be.)
+        assert response.status_code == (200 if resumed else 409), response.content
         assert send.call_count == (1 if resumed else 0)
         assert SequenceStepExecution.objects.filter(enrollment=enrollment).count() == 1
-        # The step is sent now: asking again finds nothing to do.
-        assert client.post(f'/api/v1/sequence-enrollments/{enrollment.pk}/trigger_send/').status_code == 400
+        # Sent now, or still paused: asking again sends nothing.
+        response = client.post(f'/api/v1/sequence-enrollments/{enrollment.pk}/trigger_send/')
+        assert response.status_code == 409
         assert send.call_count == (1 if resumed else 0)
 
 

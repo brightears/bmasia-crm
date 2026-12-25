@@ -1018,6 +1018,16 @@ export interface SequenceStepExecution {
   updated_at: string;
 }
 
+/** A step whose email was being sent when the process stopped. */
+export interface InterruptedSequenceStep {
+  id: string;
+  sequence_name: string;
+  step_name: string;
+  contact_name: string;
+  interrupted_at: string;
+  email_logs: { id: string; status: string; subject: string; created_at: string; sent_at: string | null }[];
+}
+
 export interface SequenceEnrollment {
   id: string;
   sequence: string;

@@ -418,24 +418,35 @@ def test_existing_quarterly_sequence_held_without_changing_formal_renewals(
         pass
 
     execution = SimpleNamespace(
+        status="scheduled",
         enrollment=SimpleNamespace(
+            status="active",
             sequence=SimpleNamespace(sequence_type=sequence_type),
             contact=SimpleNamespace(is_active=True, unsubscribed=False, receives_notifications=True),
         ),
         attempt_count=0,
         save=Mock(side_effect=StopBeforeBusinessIO),
     )
-    model = SimpleNamespace(objects=Mock(), DoesNotExist=LookupError)
-    model.objects.select_related.return_value.get.return_value = execution
-    execute = _source_method(
-        "email_service.py", "execute_sequence_step", {"SequenceStepExecution": model}
+    def model(row):
+        objects = Mock()
+        objects.select_for_update.return_value.filter.return_value.first.return_value = row
+        return SimpleNamespace(objects=objects)
+
+    # The step is claimed here before anything is sent; without a claim execute_sequence_step stops.
+    claim = _source_method(
+        "email_service.py",
+        "_claim_sequence_step",
+        {
+            "SequenceEnrollment": model(execution.enrollment),
+            "SequenceStepExecution": model(execution),
+        },
     )
     with override_settings(CARA_QUARTERLY_OWNER=owner):
         if held:
-            assert execute(object(), "synthetic-id") is False
-            assert execution.attempt_count == 0
+            assert claim(object(), "synthetic-id") is None
+            assert (execution.status, execution.attempt_count) == ("scheduled", 0)
             execution.save.assert_not_called()
         else:
             with pytest.raises(StopBeforeBusinessIO):
-                execute(object(), "synthetic-id")
+                claim(object(), "synthetic-id")
             assert execution.attempt_count == 1
