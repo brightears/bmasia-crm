@@ -115,6 +115,10 @@ from .serializers import (
     ProspectStepExecutionSerializer, ProspectReplySerializer, AIEmailDraftSerializer,
     ResearchLeadSerializer, LeadResearchRunSerializer,
 )
+from .password_rules import password_problem
+from .services.ai_draft_sending import (
+    MAY_HAVE_BEEN_SENT, WatchedConnection, claim_review, claim_sending, close_step, offer_again,
+)
 from .services.delete_guards import GuardedDestroyMixin
 from .request_policy import (
     AdminOnWebsite, FinanceOrAdminOnWebsite, PersonForConfigurationWrites, SalesOrAdminOnWebsite,
@@ -570,11 +574,10 @@ class UserViewSet(BaseModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if len(new_password) < 8:
-            return Response(
-                {'error': 'Password must be at least 8 characters'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        problem = password_problem(new_password, user)
+        if problem:
+            # 'error' is what the profile page shows; the field name is for other callers.
+            return Response({'error': problem, 'new_password': [problem]}, status=status.HTTP_400_BAD_REQUEST)
 
         user.set_password(new_password)
         user.save()
@@ -9645,7 +9648,8 @@ class TicketViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=['post'])
     def assign(self, request, pk=None):
         """
-        Assign or unassign a ticket to a user.
+        Assign or unassign a ticket to a user. A new ticket becomes 'assigned', an 'assigned' one
+        without a person becomes 'new' again; any later status (in progress to closed) is kept.
 
         Request body:
         {
@@ -9661,12 +9665,14 @@ class TicketViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
                 user = User.objects.get(pk=user_id)
                 ticket.assigned_to = user
                 ticket.assigned_team = user.role
-                ticket.status = 'assigned'
+                if ticket.status == 'new':
+                    ticket.status = 'assigned'
             else:
                 # Unassign ticket
                 ticket.assigned_to = None
                 ticket.assigned_team = ''
-                ticket.status = 'new'
+                if ticket.status == 'assigned':
+                    ticket.status = 'new'
 
             ticket.save()
 
@@ -10782,60 +10788,7 @@ class AIEmailDraftViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         if draft.status != 'pending_review':
             return Response({'error': 'Only pending drafts can be approved'}, status=status.HTTP_400_BAD_REQUEST)
 
-        draft.status = 'approved'
-        draft.reviewer = request.user
-        draft.reviewed_at = timezone.now()
-        draft.save()
-
-        # Send the email
-        execution = draft.execution
-        enrollment = execution.enrollment
-        try:
-            from .services.email_service import EmailService
-            email_service = EmailService()
-            subject = draft.get_final_subject()
-            body = draft.get_final_body()
-
-            success, message = email_service.send_email(
-                to_email=enrollment.contact.email,
-                subject=subject,
-                body_html=body,
-                body_text=re.sub(r'<[^>]+>', '', body),
-                company=enrollment.opportunity.company,
-                contact=enrollment.contact,
-                email_type='sequence',
-            )
-
-            if success:
-                execution.status = 'sent'
-                execution.executed_at = timezone.now()
-                # Link EmailLog for reply matching
-                from .models import EmailLog
-                latest_log = EmailLog.objects.filter(
-                    contact=enrollment.contact,
-                    company=enrollment.opportunity.company,
-                    email_type='sequence',
-                    status='sent',
-                ).order_by('-created_at').first()
-                if latest_log:
-                    execution.email_log = latest_log
-                execution.save()
-
-                # Schedule next step
-                self._schedule_next_step(enrollment, execution.step)
-            else:
-                execution.status = 'failed'
-                execution.error_message = message
-                execution.save()
-                return Response({'error': f'Failed to send: {message}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-        except Exception as e:
-            execution.status = 'failed'
-            execution.error_message = str(e)
-            execution.save()
-            return Response({'error': internal_error_text(request, e, 'Failed to send')}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-        return Response(AIEmailDraftSerializer(draft).data)
+        return self._send_once(request, draft, 'approved')
 
     @action(detail=True, methods=['post'])
     def reject(self, request, pk=None):
@@ -10844,27 +10797,20 @@ class AIEmailDraftViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         if draft.status != 'pending_review':
             return Response({'error': 'Only pending drafts can be rejected'}, status=status.HTTP_400_BAD_REQUEST)
 
-        draft.status = 'rejected'
-        draft.reviewer = request.user
-        draft.reviewed_at = timezone.now()
-        draft.save()
+        if not claim_review(draft, 'rejected', request.user):
+            return Response({'error': 'Only pending drafts can be rejected'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Mark execution as skipped
+        # Skip the step and go on, unless the step was already closed (its enrolment was cancelled)
         execution = draft.execution
-        execution.status = 'skipped'
-        execution.save()
-
-        # Check if we should pause the sequence
-        pause_sequence = request.data.get('pause_sequence', False)
-        if pause_sequence:
-            enrollment = execution.enrollment
-            enrollment.status = 'paused'
-            enrollment.paused_at = timezone.now()
-            enrollment.pause_reason = 'manual'
-            enrollment.save()
-        else:
-            # Schedule next step
-            self._schedule_next_step(execution.enrollment, execution.step)
+        if close_step(draft):
+            if request.data.get('pause_sequence', False):
+                enrollment = execution.enrollment
+                enrollment.status = 'paused'
+                enrollment.paused_at = timezone.now()
+                enrollment.pause_reason = 'manual'
+                enrollment.save()
+            else:
+                self._schedule_next_step(execution.enrollment, execution.step)
 
         return Response(AIEmailDraftSerializer(draft).data)
 
@@ -10875,49 +10821,72 @@ class AIEmailDraftViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         if draft.status != 'pending_review':
             return Response({'error': 'Only pending drafts can be edited'}, status=status.HTTP_400_BAD_REQUEST)
 
-        draft.edited_subject = request.data.get('subject', '')
-        draft.edited_body_html = request.data.get('body_html', '')
-        draft.status = 'edited'
-        draft.reviewer = request.user
-        draft.reviewed_at = timezone.now()
-        draft.save()
+        return self._send_once(request, draft, 'edited', edited_subject=request.data.get('subject') or '',
+                               edited_body_html=request.data.get('body_html') or '')
 
-        # Send the email (same as approve, but uses edited content)
+    def _send_once(self, request, draft, new_status, **changes):
+        """Claim the draft, send it, and offer it again only if it certainly was not sent.
+
+        See crm_app/services/ai_draft_sending.py. Sending again goes through approve or
+        edit_and_approve like the first time, so their checks apply to it too.
+        """
+        from .services.email_service import EmailService
+
         execution = draft.execution
         enrollment = execution.enrollment
-        try:
-            from .services.email_service import EmailService
-            email_service = EmailService()
-            subject = draft.get_final_subject()
-            body = draft.get_final_body()
+        if execution.status == 'sent':
+            return Response({'error': 'This email has already been sent.'}, status=status.HTTP_400_BAD_REQUEST)
+        if execution.status != 'pending_approval':
+            return Response({'error': f'This step of the sequence is not waiting for approval (it is '
+                                      f'{execution.get_status_display().lower()}), so its email is not sent.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not enrollment.contact.email:
+            return Response({'error': 'This contact has no email address. Add one, then send the draft.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not claim_sending(draft, new_status, request.user, **changes):
+            return Response({'error': 'This draft has already been handled.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            success, message = email_service.send_email(
+        connection = WatchedConnection()
+        body = draft.get_final_body()
+        try:
+            reported_sent, detail = EmailService().send_email(
                 to_email=enrollment.contact.email,
-                subject=subject,
+                subject=draft.get_final_subject(),
                 body_html=body,
                 body_text=re.sub(r'<[^>]+>', '', body),
                 company=enrollment.opportunity.company,
                 contact=enrollment.contact,
                 email_type='sequence',
+                smtp_connection=connection,
             )
-
-            if success:
-                execution.status = 'sent'
-                execution.executed_at = timezone.now()
-                execution.save()
-
-                self._schedule_next_step(enrollment, execution.step)
-            else:
-                execution.status = 'failed'
-                execution.error_message = message
-                execution.save()
-                return Response({'error': f'Failed to send: {message}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
         except Exception as e:
-            execution.status = 'failed'
-            execution.error_message = str(e)
-            execution.save()
-            return Response({'error': internal_error_text(request, e, 'Failed to send')}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            reported_sent, detail = False, internal_error_text(request, e, 'Failed to send email')
+
+        # Sent when either of the two says so: a wrong 'sent' costs a follow-up, a wrong 'not sent' a second email.
+        result = connection.SENT if reported_sent else connection.result
+        if result == connection.NOT_SENT:
+            message = f'The email was not sent. The draft is back in the review list, so you can send it again. {detail}'
+            try:
+                offer_again(draft, message)
+            except Exception as e:
+                message = internal_error_text(
+                    request, e, 'The email was not sent, but the draft could not be put back in the review list')
+            return Response({'error': message}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        if result == connection.UNKNOWN:
+            # The claim already left this note on the step.
+            return Response({'error': f'{MAY_HAVE_BEEN_SENT} {detail}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        try:
+            execution.status = 'sent'
+            execution.executed_at = timezone.now()
+            execution.error_message = ''
+            execution.email_log_id = connection.email_log_id  # for reply matching
+            execution.save(update_fields=['status', 'executed_at', 'error_message', 'email_log', 'updated_at'])
+            self._schedule_next_step(enrollment, execution.step)
+        except Exception as e:
+            return Response({'error': internal_error_text(
+                request, e, 'The email was sent, but the next step of the sequence could not be prepared')},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         return Response(AIEmailDraftSerializer(draft).data)
 

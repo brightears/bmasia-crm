@@ -58,7 +58,7 @@ def test_a_staff_person_on_the_website_manages_users(person):
     admin.save()
     client = jwt_client(admin)
     created = client.post('/api/v1/users/', {'username': 'new-colleague', 'email': 'new@example.test',
-                                             'password': 'pw-colleague-123', 'role': 'Sales'}, format='json')
+                                             'password': 'pw-harbour-4521', 'role': 'Sales'}, format='json')
     assert created.status_code == 201, created.content
     assert client.patch(f"/api/v1/users/{created.json()['id']}/", {'is_active': False},
                         format='json').status_code == 200

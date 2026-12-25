@@ -3795,8 +3795,18 @@ class KBCategory(TimestampedModel):
     def save(self, *args, **kwargs):
         """Auto-generate slug from name"""
         if not self.slug:
-            self.slug = slugify(self.name)
+            self.slug = self.free_slug()
         super().save(*args, **kwargs)
+
+    def free_slug(self):
+        """The name as a slug, numbered when taken; a name without Latin letters gives none, so use a plain word."""
+        base = slugify(self.name) or 'category'
+        slug, number = base, 1
+        while KBCategory.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+            number += 1
+            suffix = f'-{number}'
+            slug = base[:100 - len(suffix)] + suffix
+        return slug
 
     def get_full_path(self):
         """Return full category path: 'Parent > Child'"""
