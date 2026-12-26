@@ -1,11 +1,14 @@
 # Claude Code Instructions for BMAsia CRM
 
-## 🚨 CRITICAL RULES
+## Rules that always apply
 
-1. **NEVER suggest local testing** - This project runs on Render.com, not localhost
-2. **ALWAYS deploy to Render** and test on production URLs
-3. **ALWAYS use sub-agents** for specialized tasks (see `.claude/rules/subagents.md`)
-4. **Keep documentation updated** in `.claude/rules/` files
+1. Work on a branch and open a pull request. Norbert approves every merge, and merging to `main` deploys.
+   See `.claude/rules/deployment.md`.
+2. Finance and staff use this system every day. A change to money, dates or documents needs a test that
+   fails without it.
+3. This repository is public: no passwords, keys or customer data in files, commits or pull requests.
+4. The topic files in `.claude/rules/` load when you open a matching file. For a question or a plan, read
+   the matching one first (table below).
 
 ## Quick Reference
 
@@ -17,6 +20,10 @@
 | Implementation history | `.claude/rules/implementation-history.md` |
 | Finance plan | `.claude/plans/memoized-churning-bird.md` |
 | Win-back agent | `.claude/rules/winback-agent.md` |
+| Lead research | `.claude/rules/lead-research.md` |
+| Cara, customer care access | `.claude/rules/cara-quarterly-care.md` |
+| Music designers' assistants | `.claude/rules/music-assistant-read.md` |
+| Numbered renewal PDFs | `.claude/rules/renewal-review-numbering.md` |
 
 ## Production URLs
 
@@ -44,14 +51,14 @@ BMAsia CRM is a comprehensive Customer Relationship Management system:
 
 | Command | Purpose |
 |---------|---------|
-| `/deploy-backend` | Deploy Django to Render |
-| `/deploy-frontend` | Deploy React to Render |
-| `/deploy-all` | Deploy both services |
+| `/deploy-backend` | Deploy Django by hand (needs Norbert's yes) |
+| `/deploy-frontend` | Deploy React by hand (needs Norbert's yes) |
+| `/deploy-all` | Deploy both by hand (needs Norbert's yes) |
 | `/test-api` | Test API endpoints |
-| `/commit-push` | Git commit and push |
+| `/commit-push` | Commit, push the branch, open a pull request |
 | `/save-checkpoint` | Create session checkpoint |
 
-## Current Work (January 2026)
+## Finance and contract templates
 
 ### Finance & Accounting Module
 | Phase | Status | Route |
@@ -91,13 +98,6 @@ Key variables in `.env`:
 - `EMAIL_HOST_USER/PASSWORD` - Gmail SMTP
 - `RENDER_API_KEY` - Render deployment API
 - `SOUNDTRACK_API_TOKEN` - Soundtrack API
-
-## Best Practices
-
-1. **Use sub-agents** for specialized tasks
-2. **Deploy and test** on Render after changes
-3. **Update `.claude/rules/`** when making architectural changes
-4. **Save checkpoints** before context limit with `/save-checkpoint`
 
 ## Multi-Entity Support
 

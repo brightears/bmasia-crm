@@ -1,11 +1,15 @@
 # Deployment Rules for BMAsia CRM
 
-## CRITICAL: THIS PROJECT RUNS ON RENDER.COM - NOT LOCALHOST
+## How a change goes live
 
-### Deployment Requirements
-- **NEVER suggest local testing** (no `python manage.py runserver`, no `npm start`)
-- **ALWAYS deploy to Render** using MCP access
-- **ALWAYS test on production URLs** after deployment
+1. Work on a branch in its own worktree and open a pull request against `main`.
+2. The checks run by themselves: backend tests, then frontend type check, tests and build.
+3. Norbert approves each merge. **Merging to `main` deploys both services**, so never push to `main`
+   and never merge without his yes for that pull request.
+4. After the deploy, check the changed page or endpoint on the production URL.
+
+No local servers are needed. This repository is public: no passwords, keys or customer data in files,
+commits or pull requests.
 
 ### Production Infrastructure
 | Service | URL/ID |
@@ -30,15 +34,6 @@
 - CRITICAL: Do NOT upgrade to 3.13+ — psycopg2-binary 2.9.9 ABI incompatible with 3.13
 - Render crons use `.python-version` to determine Python version
 
-### Standard Deployment Workflow
-1. Make code changes
-2. Commit to Git: `git add . && git commit -m "message"`
-3. Push to GitHub: `git push origin main`
-4. Deploy backend: `curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" https://api.render.com/v1/services/srv-d13ukt8gjchc73fjat0g/deploys`
-5. Deploy frontend: `curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" https://api.render.com/v1/services/srv-d3clctt6ubrc73etb580/deploys`
-6. Wait for deployments to complete (check status via Render API)
-7. Test on production URLs
-
-### Render API Key
-- Value: `rnd_REDACTED_revoked_set_in_render_dashboard`
-- Available via MCP access for deployment automation
+### Deploying by hand
+Only when an automatic deploy failed or an environment variable changed, and only on Norbert's yes: the
+`/deploy-backend` and `/deploy-frontend` commands. `RENDER_API_KEY` comes from the environment.

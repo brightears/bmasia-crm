@@ -1,3 +1,8 @@
+---
+paths:
+  - "crm_app/**/*music_assistant*"
+---
+
 # Read access for the music designers' assistants (Leia, Aria)
 
 Leia (Scott's assistant) and Aria (Kuk's assistant) may look up customers, contacts

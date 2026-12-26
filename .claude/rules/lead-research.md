@@ -1,3 +1,11 @@
+---
+paths:
+  - "crm_app/**/*lead_research*"
+  - "crm_app/**/*outreach_brief*"
+  - "crm_app/**/*research_new_venues*"
+  - "bmasia-crm-frontend/src/**/ResearchLeads*"
+---
+
 # AI lead research (weekly research bot)
 
 A weekly routine where Claude searches the web for new hotel openings, retail

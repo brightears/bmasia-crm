@@ -1,5 +1,8 @@
 # Deploy All Services
 
+> Merging to `main` already deploys. Use this only when that failed or an environment variable changed,
+> and only on Norbert's yes for this deploy.
+
 Deploy both backend and frontend to Render in parallel.
 
 ## Pre-flight Checks

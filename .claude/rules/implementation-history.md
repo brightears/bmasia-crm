@@ -1,3 +1,8 @@
+---
+paths:
+  - "docs/IMPLEMENTATION_ARCHIVE.md"
+---
+
 # Implementation History - BMAsia CRM
 
 > **Full history**: See `docs/IMPLEMENTATION_ARCHIVE.md` for detailed implementation records.

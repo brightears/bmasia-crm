@@ -1,6 +1,11 @@
+---
+paths:
+  - ".claude/agents/**"
+---
+
 # Sub-Agent Usage Guide for BMAsia CRM
 
-**ALWAYS** use the appropriate specialized sub-agent for the task at hand.
+These helpers are optional. Use one when it saves work on a large or separate piece; do small changes directly.
 
 ## Available Sub-Agents
 

@@ -1,5 +1,8 @@
 # Deploy Frontend to Render
 
+> Merging to `main` already deploys. Use this only when that failed or an environment variable changed,
+> and only on Norbert's yes for this deploy.
+
 Deploy the React frontend to Render and wait for completion.
 
 ## Pre-flight Checks
