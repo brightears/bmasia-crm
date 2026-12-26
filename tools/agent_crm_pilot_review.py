@@ -24,7 +24,7 @@ AUTHENTICATION = "operator_import_not_process_attestation"
 MAX_RECORDS = 10
 MAX_INPUT_BYTES = 1024 * 1024
 MAX_SOURCE_AGE = timedelta(hours=24)
-COVERAGE_SOURCES = ("theo", "lyra", "riff", "nina", "cara", "bmasia_sales")
+COVERAGE_SOURCES = ("theo", "lyra", "nina", "cara", "bmasia_sales")
 FIELDS = {
     "contacts": ("title", "department", "last_contacted"),
     "opportunities": ("stage", "last_contact_date", "follow_up_date"),

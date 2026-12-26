@@ -17,7 +17,6 @@ FIXTURE_NAMESPACE = uuid.UUID("902169ca-053f-5137-819f-76237078839c")
 SPECS = (
     ("theo", "opportunities", "follow_up_date", None),
     ("lyra", "contacts", "title", ""),
-    ("riff", "tickets", "priority", "medium"),
     ("nina", "zones", "notes", ""),
 )
 
@@ -32,7 +31,6 @@ def _after_values(agent, now):
     return {
         "theo": (now.date().isoformat(), (now + dt.timedelta(days=1)).date().isoformat()),
         "lyra": ("Synthetic manager", "Synthetic alternate manager"),
-        "riff": ("high", "urgent"),
         "nina": ("Synthetic relaxed evening", "Synthetic alternate evening"),
     }[agent]
 
@@ -69,7 +67,7 @@ def _report(agent, collection, field, before, after, event_id, observed_at, evid
 
 
 def generate_bundle(now=None):
-    """Return four valid, four collision, and four unverified fake reports."""
+    """Return three valid, three collision, and three unverified fake reports."""
     now = _utc(now or dt.datetime.now(dt.timezone.utc))
     generated_at = now.isoformat()
     observed_at = (now - dt.timedelta(minutes=5)).isoformat()

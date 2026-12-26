@@ -88,8 +88,11 @@ Initial reviewable field scope is deliberately narrow:
 - Theo: opportunity stage, contact/follow-up/expected-close dates, pain points
   and decision criteria; contact title, department and last-contact timestamp.
 - Lyra: contact title, department and last-contact timestamp.
-- Riff: ticket status and priority.
 - Nina: zone programme notes, not zone identity or technical online status.
+
+Riff (ticket status and priority) was retired on 2 December 2026 and has no
+account or client. The core still accepts its name because stored test history
+uses it, and the synthetic exercise below still includes it.
 
 These are proposal-routing scopes, **not CRM write permissions**. Unknown fields
 go to manual review; malformed envelopes are rejected. Contract, invoice,
@@ -129,7 +132,7 @@ Review access, retention and backup before collecting real customer reports.
 ## Live-customer activation gates (still closed)
 
 The live Cira inspection found that the existing shared intake accepts an
-asserted sender name; Riff/Nina lack an active report route. Do not reuse that
+asserted sender name; Nina lacks an active report route. Do not reuse that
 channel as authenticated report ingestion and do not widen the CRM write
 allowlist just to carry reports. Current Cira dispatch may invoke a model.
 
@@ -140,7 +143,7 @@ separate approvals, and no producer workflow automatically submits live data:
 1. A separate Vera-owned local report-only Unix socket, with kernel peer-UID
    identity, bounded payloads and server-constructed context. Revalidate actual
    runtime UIDs at activation. No shared relay that erases the original UID.
-2. Per-source clients for Theo, Lyra, Riff and Nina, without changing their CRM
+2. Per-source clients for Theo, Lyra and Nina, without changing their CRM
    mutation authority or customer-send rules. No Cira queue/model fallback.
 3. A small approved read-only account scope, retention and evidence resolver;
    unresolved email/ticket references must remain unverified.
