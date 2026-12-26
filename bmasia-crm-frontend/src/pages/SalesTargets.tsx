@@ -37,7 +37,7 @@ import ApiService from '../services/api';
 import {
   EntityFilter, ServiceFilter, DEFAULT_ENTITY,
   ENTITY_OPTIONS, SERVICE_OPTIONS,
-  formatCurrency as formatCurrencyFn, getServiceLabel,
+  currencyForEntity, formatCurrency as formatCurrencyFn, getServiceLabel,
 } from '../constants/entities';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
@@ -50,8 +50,8 @@ interface PeriodData {
   avgValue: number;
 }
 
-/** The day a deal counts for: when it was closed, or its last change when no closing date was entered. */
-const countedOn = (opp: Opportunity): Date => parseCalendarDate(opp.actual_close_date) ?? new Date(opp.updated_at);
+/** The day a deal was closed. Only deals with a closing date are counted here, so the other date is never reached. */
+const closedOn = (opp: Opportunity): Date => parseCalendarDate(opp.actual_close_date) ?? new Date(opp.updated_at);
 
 const SalesPerformance: React.FC = () => {
   const navigate = useNavigate();
@@ -74,17 +74,22 @@ const SalesPerformance: React.FC = () => {
       setLoading(true);
       setError('');
 
-      const yearStart = `${selectedYear}-01-01`;
-
       const baseParams: any = {
-        page_size: 500,
-        created_after: yearStart,
+        page_size: 1000,
+        is_active: true,
+        is_duplicate: false,
         company__billing_entity: entityFilter,
       };
 
       if (serviceFilter !== 'all') {
         baseParams.service_type = serviceFilter;
       }
+
+      // New business closed in the year, in the entity's currency: the page adds everything into one total.
+      const counts = (opp: Opportunity) =>
+        opp.deal_kind !== 'renewal' && opp.deal_kind !== 'prospecting'
+        && !!opp.actual_close_date?.startsWith(`${selectedYear}-`)
+        && (opp.effective_currency ?? currencyForEntity(entityFilter)) === currencyForEntity(entityFilter);
 
       // Load Won opportunities
       const wonResponse: ApiResponse<Opportunity> = await ApiService.getOpportunities({
@@ -103,10 +108,8 @@ const SalesPerformance: React.FC = () => {
       });
 
       if (!isCurrent()) return;
-      // The server gives everything created since the start of the year, later years included.
-      const inYear = (opp: Opportunity) => countedOn(opp).getFullYear() === selectedYear;
-      setWonOpportunities(wonResponse.results.filter(inYear));
-      setLostOpportunities(lostResponse.results.filter(inYear));
+      setWonOpportunities(wonResponse.results.filter(counts));
+      setLostOpportunities(lostResponse.results.filter(counts));
     } catch (err: any) {
       if (!isCurrent()) return;
       setWonOpportunities([]);
@@ -183,7 +186,7 @@ const SalesPerformance: React.FC = () => {
 
   // Get month/quarter from opportunity date
   const getOpportunityPeriod = (opp: Opportunity): string => {
-    const date = countedOn(opp);
+    const date = closedOn(opp);
     const month = date.getMonth(); // 0-11
 
     if (periodType === 'monthly') {
@@ -346,7 +349,7 @@ const SalesPerformance: React.FC = () => {
           </Typography>
           {renderFilters()}
         </Box>
-        <Alert severity="info">No won deals found for {selectedYear} ({entityFilter})</Alert>
+        <Alert severity="info">No won deals with a closing date in {selectedYear} ({entityFilter})</Alert>
       </Box>
     );
   }
@@ -360,6 +363,11 @@ const SalesPerformance: React.FC = () => {
         </Typography>
         {renderFilters()}
       </Box>
+
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
+        New business closed in {selectedYear} with a closing date, in {currencyForEntity(entityFilter)}. Renewals,
+        prospecting leads and duplicates are left out.
+      </Typography>
 
       {/* KPI Cards */}
       <Grid container spacing={3} sx={{ mb: 4 }}>

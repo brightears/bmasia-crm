@@ -100,6 +100,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'crm_app.read_only_role.ReadOnlyOwnerMiddleware',  # the Owner role has no admin pages
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'crm_app.agent_gate_middleware.AgentGateRestObserverMiddleware',  # Phase 1 Stage A (observe only)
@@ -208,9 +209,10 @@ AUTH_USER_MODEL = 'crm_app.User'
 # Django REST Framework
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
-        'rest_framework.authentication.SessionAuthentication',
-        'rest_framework.authentication.TokenAuthentication',
+        # The standard three; they also refuse changes from the read-only Owner role.
+        'crm_app.read_only_role.CrmJWTAuthentication',
+        'crm_app.read_only_role.CrmSessionAuthentication',
+        'crm_app.read_only_role.CrmTokenAuthentication',
     ],
     # Every DRF view requires a logged-in user unless it opts out explicitly.
     # Login and token-obtain views set their own AllowAny / empty permissions;

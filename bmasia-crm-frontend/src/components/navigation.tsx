@@ -35,6 +35,7 @@ import {
   CalendarMonthOutlined,
   FactCheckOutlined,
   AutorenewOutlined,
+  InsightsOutlined,
 } from '@mui/icons-material';
 
 export interface NavItem {
@@ -83,6 +84,7 @@ export const buildNavGroups = (
     id: 'sales',
     title: 'Sales',
     items: [
+      { text: 'Sales overview', icon: <InsightsOutlined />, path: '/sales' },
       { text: 'Opportunities', icon: <TrendingUp />, path: '/opportunities' },
       { text: 'AI lead research', icon: <TravelExploreOutlined />, path: '/research-leads' },
       { text: 'Quotes', icon: <RequestQuoteOutlined />, path: '/quotes' },

@@ -43,6 +43,7 @@ import MobileBottomNav from './MobileBottomNav';
 import GlobalSearch from './GlobalSearch';
 import { buildNavGroups, filterNavForRole, findNavLocation, isActivePath, NavGroup } from './navigation';
 import { layout } from '../theme';
+import { homePath, isOwner } from '../utils/access';
 import { useReviewNavStatus } from '../pages/review/useReviewStatus';
 import { logApiError } from '../utils/logApiError';
 
@@ -204,6 +205,8 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout } = useAuth();
+  // Search, drafts and suggestions are refused to an owner, so they are neither shown nor asked for.
+  const totalsOnly = isOwner(user);
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [drawerCollapsed, setDrawerCollapsed] = useState(isTablet);
@@ -224,6 +227,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
 
   // Fetch AI drafts pending count on mount and every 60 seconds
   React.useEffect(() => {
+    if (totalsOnly) return undefined;
     const fetchPendingCount = async () => {
       try {
         const data = await ApiService.getAIEmailDraftPendingCount();
@@ -235,7 +239,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
     fetchPendingCount();
     const interval = setInterval(fetchPendingCount, 60000);
     return () => clearInterval(interval);
-  }, []);
+  }, [totalsOnly]);
 
   const handleAvatarUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -251,7 +255,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
 
   // The menu shows what the user's role needs (display only; permissions are unchanged).
-  const reviewNav = useReviewNavStatus();
+  const reviewNav = useReviewNavStatus(!totalsOnly);
   const navGroups = filterNavForRole(buildNavGroups(aiDraftsPendingCount, reviewNav), user?.role);
   const { group: currentGroup, item: currentItem } = findNavLocation(navGroups, location.pathname);
 
@@ -318,7 +322,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
         }}
       >
         <ButtonBase
-          onClick={() => handleNavigate('/today')}
+          onClick={() => handleNavigate(homePath(user))}
           aria-label="BMAsia CRM home"
           sx={{ borderRadius: 1, display: 'flex', alignItems: 'center', gap: 1.25 }}
         >
@@ -436,7 +440,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           </Box>
 
           {/* Search the whole CRM */}
-          <GlobalSearch />
+          {!totalsOnly && <GlobalSearch />}
 
           {/* Header actions */}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>

@@ -164,15 +164,16 @@ def _condition_reasons(condition, collection, record_id, values, authorization_c
         return _terminal_reasons('ticket', 'status', policy.TICKET_TERMINAL,
                                  collection, record_id, values)
     if condition == 'terminal_needs_explicit_authorization':
-        if 'stage' not in values:
-            return []
-        if values.get('stage') in policy.OPPORTUNITY_TERMINAL:
+        from crm_app.mcp import _guarded_commercial_authorization, takes_deal_out_of_new_business
+        if takes_deal_out_of_new_business(values):
             # Reuse the CRM's own guard so observe verdicts match enforcement
             # (exact kind, source thread, record and patch binding).
-            from crm_app.mcp import _guarded_commercial_authorization
             error = _guarded_commercial_authorization(
                 collection, record_id, values, authorization_context or '{}')
-            return [f'Won/Lost without valid explicit-user authorization: {error}'] if error else []
+            return [f'Won/Lost, duplicate, renewal or prospecting without valid explicit-user authorization: '
+                    f'{error}'] if error else []
+        if 'stage' not in values:
+            return []
         current = _current_value(collection, record_id, 'stage')
         if current in policy.OPPORTUNITY_TERMINAL:
             return [f'reopening a {current} opportunity is Cira-only']

@@ -61,7 +61,7 @@ interface CompanyFormData {
 
 // BMAsia's target industries - must match backend Company.INDUSTRY_CHOICES exactly
 // Format: { value: database_value, label: display_name }
-const INDUSTRIES = [
+export const INDUSTRIES = [
   { value: 'Hotels', label: 'Hotels & Resorts' },
   { value: 'Restaurants', label: 'Restaurants' },
   { value: 'Bars', label: 'Bars & Nightlife' },

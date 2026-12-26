@@ -9,6 +9,9 @@ The Admin, Sales and Finance bodies in golden/dashboard_stats_roles/ were produc
 code before this fix, from the dataset below, read at a fixed moment, and are compared byte
 for byte. Regenerate them (REGENERATE_DASHBOARD_ROLE_GOLDENS=1, PostgreSQL first, then
 SQLite) only from the code before an intended, reviewed change to these answers.
+
+24 Dec 2026: the two open-pipeline figures no longer count Won and Lost deals, and
+opportunities_value_by_currency was added. Nothing else in the four bodies changed.
 """
 import json
 import os

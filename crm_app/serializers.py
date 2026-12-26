@@ -1,10 +1,12 @@
 import re
+from copy import copy
 
 from rest_framework import serializers
 from django.contrib.auth import authenticate
 from django.utils import timezone
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
+from .dates import business_today
 from .models import (
     User, Company, Contact, Note, Task, TaskComment, AuditLog,
     Opportunity, OpportunityActivity, Contract, ContractLineItem, Invoice, InvoiceLineItem, Zone, ContractZone,
@@ -360,9 +362,9 @@ class CompanySerializer(serializers.ModelSerializer):
 
     def get_opportunities_count(self, obj):
         try:
-            if hasattr(obj, '_list_active_opportunities_count'):  # annotated by the company list
-                return obj._list_active_opportunities_count
-            return obj.opportunities.filter(is_active=True).count()
+            if hasattr(obj, '_list_open_opportunities_count'):  # annotated by the company list
+                return obj._list_open_opportunities_count
+            return obj.opportunities.open().count()
         except Exception:
             return 0
 
@@ -519,6 +521,12 @@ class OpportunitySerializer(serializers.ModelSerializer):
     weighted_value = serializers.ReadOnlyField()
     days_in_stage = serializers.ReadOnlyField()
     is_overdue = serializers.ReadOnlyField()
+    # What counts when currency or market is left blank on the deal.
+    effective_currency = serializers.ReadOnlyField()
+    effective_market = serializers.ReadOnlyField()
+    partner_company_name = serializers.CharField(source='partner_company.name', read_only=True, default=None)
+    is_duplicate = serializers.ReadOnlyField()
+    duplicate_of_name = serializers.CharField(source='duplicate_of.name', read_only=True, default=None)
     activities = OpportunityActivitySerializer(many=True, read_only=True)
     recent_activities = serializers.SerializerMethodField()
 
@@ -526,14 +534,41 @@ class OpportunitySerializer(serializers.ModelSerializer):
         model = Opportunity
         fields = [
             'id', 'company', 'company_name', 'company_billing_entity', 'name', 'service_type', 'stage', 'expected_value',
+            'currency', 'effective_currency', 'deal_kind', 'market', 'effective_market', 'zone_count',
+            'is_partner', 'partner_company', 'partner_company_name',
             'probability', 'owner', 'owner_name', 'lead_source', 'contact_method',
-            'last_contact_date', 'follow_up_date', 'expected_close_date',
-            'actual_close_date', 'notes', 'is_active', 'competitors',
+            'last_contact_date', 'follow_up_date', 'next_step', 'expected_close_date',
+            'actual_close_date', 'lost_reason', 'duplicate_of', 'duplicate_of_name', 'is_duplicate',
+            'notes', 'is_active', 'competitors',
             'pain_points', 'decision_criteria', 'stage_changed_at', 'weighted_value', 'days_in_stage',
             'is_overdue', 'activities', 'recent_activities', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
     
+    def validate(self, attrs):
+        """The parts of a duplicate mark fit together, and a deal added as closed has a closing date."""
+        deal = copy(self.instance) if self.instance else Opportunity()
+        touched = {'stage', 'lost_reason', 'duplicate_of', 'is_active'} & set(attrs)
+        for name in touched:
+            setattr(deal, name, attrs[name])
+        if touched:
+            marks = attrs.get('duplicate_of') or attrs.get('lost_reason') == Opportunity.DUPLICATE
+            if marks and deal.stage != 'Lost' and 'stage' not in attrs:
+                raise serializers.ValidationError(
+                    {'stage': 'Set the stage to Lost in the same change that marks a deal as a duplicate.'})
+            problem = deal.duplicate_problem()
+            if problem:
+                raise serializers.ValidationError(problem)
+        if (self.instance is None and deal.stage in Opportunity.CLOSED_STAGES
+                and not attrs.get('actual_close_date')):
+            from crm_app.auth_observability import JWT, SESSION, auth_method
+            if auth_method(self.context.get('request')) not in (JWT, SESSION):
+                # An agent may be recording a deal that closed long ago; today would be a guess.
+                raise serializers.ValidationError(
+                    {'actual_close_date': f'Give the date this deal was {deal.stage.lower()}.'})
+            attrs['actual_close_date'] = business_today()
+        return attrs
+
     def get_recent_activities(self, obj):
         recent = obj.activities.all()[:5]
         return OpportunityActivitySerializer(recent, many=True).data
@@ -1396,7 +1431,8 @@ class DashboardStatsSerializer(serializers.Serializer):
     """Serializer for dashboard statistics"""
     total_companies = serializers.IntegerField()
     active_opportunities = serializers.IntegerField()
-    opportunities_value = serializers.DecimalField(max_digits=12, decimal_places=2)
+    # Null when open deals are in more than one currency: read opportunities_value_by_currency.
+    opportunities_value = serializers.DecimalField(max_digits=12, decimal_places=2, allow_null=True)
     active_contracts = serializers.IntegerField()
     contracts_value = serializers.DecimalField(max_digits=12, decimal_places=2)
     overdue_tasks = serializers.IntegerField()
@@ -1433,6 +1469,7 @@ class DashboardStatsSerializer(serializers.Serializer):
 
     # The money totals above, per currency: [{'currency': 'THB', 'total': '108000.00'}, ...].
     # The fields above add every currency together and are kept as they are for existing readers.
+    opportunities_value_by_currency = serializers.ListField(default=list)
     contracts_value_by_currency = serializers.ListField(default=list)
     monthly_revenue_by_currency = serializers.ListField(default=list)
     previous_month_revenue_by_currency = serializers.ListField(default=list)

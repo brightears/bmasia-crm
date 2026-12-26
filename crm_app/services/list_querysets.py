@@ -18,10 +18,10 @@ from django.db.models import Count, F, IntegerField, OuterRef, Prefetch, Subquer
 from django.db.models.functions import Coalesce, DenseRank
 
 
-def count_of(model, fk, **filters):
-    """Number of `model` rows pointing at the outer row through `fk`, 0 when there are none."""
+def count_of(rows, fk, **filters):
+    """Number of `rows` (a model or a queryset) pointing at the outer row through `fk`, 0 when there are none."""
     rows = (
-        model.objects.filter(**{fk: OuterRef('pk')}, **filters)
+        getattr(rows, 'objects', rows).filter(**{fk: OuterRef('pk')}, **filters)
         .order_by()
         .values(fk)
         .annotate(n=Count('pk'))
@@ -124,7 +124,7 @@ def company_list_queryset(queryset):
             'child_companies',
         )
         .annotate(
-            _list_active_opportunities_count=count_of(Opportunity, 'company', is_active=True),
+            _list_open_opportunities_count=count_of(Opportunity.objects.open(), 'company'),
             _list_total_contract_value=sum_of(Contract, 'company', 'value', is_active=True),
         )
     )

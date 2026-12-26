@@ -12,21 +12,31 @@ import {
   HistoryEduOutlined,
   TaskAltOutlined,
   Menu as MenuIcon,
+  InsightsOutlined,
+  PersonOutline,
 } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { isActivePath } from './navigation';
+import { useAuth } from '../contexts/AuthContext';
+import { isOwner } from '../utils/access';
 
 interface MobileBottomNavProps {
   /** Opens the full menu (the sidebar drawer). */
   onOpenMenu?: () => void;
 }
 
-// The same four shortcuts for everyone; everything else is one tap away under "Menu".
+// The same four shortcuts for everyone on the team; everything else is one tap away under "Menu".
 const ITEMS = [
   { label: 'Today', value: '/today', icon: <TodayOutlined /> },
   { label: 'Companies', value: '/companies', icon: <BusinessOutlined /> },
   { label: 'Contracts', value: '/contracts', icon: <HistoryEduOutlined /> },
   { label: 'Tasks', value: '/tasks', icon: <TaskAltOutlined /> },
+];
+
+// An owner's two pages.
+const OWNER_ITEMS = [
+  { label: 'Sales', value: '/sales', icon: <InsightsOutlined /> },
+  { label: 'My profile', value: '/profile', icon: <PersonOutline /> },
 ];
 
 const MENU = '__menu__';
@@ -37,7 +47,10 @@ const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMenu }) => {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const current = ITEMS.find((item) => isActivePath(item.value, location.pathname))?.value ?? false;
+  const { user } = useAuth();
+  const items = isOwner(user) ? OWNER_ITEMS : ITEMS;
+
+  const current = items.find((item) => isActivePath(item.value, location.pathname))?.value ?? false;
 
   const handleChange = (_event: React.SyntheticEvent, newValue: string) => {
     if (newValue === MENU) {
@@ -86,7 +99,7 @@ const MobileBottomNav: React.FC<MobileBottomNavProps> = ({ onOpenMenu }) => {
           },
         }}
       >
-        {ITEMS.map((item) => (
+        {items.map((item) => (
           <BottomNavigationAction key={item.value} label={item.label} value={item.value} icon={item.icon} />
         ))}
         <BottomNavigationAction label="Menu" value={MENU} icon={<MenuIcon />} />

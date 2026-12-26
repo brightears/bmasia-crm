@@ -6,6 +6,8 @@ import { formatDate, formatDateTime } from '../theme';
 import { User, UserRole, USER_ROLE_LABELS } from '../types';
 import ApiService from '../services/api';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { useAuth } from '../contexts/AuthContext';
+import { isOwner } from '../utils/access';
 
 const PasswordField: React.FC<Omit<TextFieldProps, 'type'>> = (props) => {
   const [shown, setShown] = useState(false);
@@ -36,6 +38,7 @@ const profileOf = (user: User): ProfileData => ({
 const NO_PASSWORDS = { old: '', next: '', again: '' };
 
 const MyProfile: React.FC = () => {
+  const { user: account } = useAuth();
   const [user, setUser] = useState<User | null>(null);
   const [loadError, setLoadError] = useState('');
   const [message, setMessage] = useState('');
@@ -135,7 +138,9 @@ const MyProfile: React.FC = () => {
     }
   };
 
-  const header = <PageHeader title="My profile" subtitle="Your details, password and the mailbox your emails go out from." />;
+  // An owner sends nothing from the CRM, so this page leaves the mailbox out for that role.
+  const hasMailbox = !isOwner(account);
+  const header = <PageHeader title="My profile" subtitle={hasMailbox ? 'Your details, password and the mailbox your emails go out from.' : 'Your details and password.'} />;
   if (loadError) return <Box>{header}<Alert severity="error" action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{loadError}</Alert></Box>;
   if (!user || !profile) return <Box>{header}<Skeleton variant="rounded" height={320} /></Box>;
 
@@ -176,7 +181,7 @@ const MyProfile: React.FC = () => {
           </Box>
         </SectionCard>
 
-        <SectionCard
+        {hasMailbox && <SectionCard
           title="Your mailbox"
           subtitle="With this set, emails from the CRM go out from your own address and replies come to you."
           action={<Chip size="small" label={user.smtp_configured ? 'Connected' : 'Not connected'} color={user.smtp_configured ? 'success' : 'default'} />}
@@ -199,7 +204,7 @@ const MyProfile: React.FC = () => {
             )}
             <Button variant="outlined" onClick={saveMailbox} disabled={busy === 'mail' || !mail.smtp_email || !mail.smtp_password}>{busy === 'mail' ? 'Saving…' : 'Save Mailbox'}</Button>
           </Box>
-        </SectionCard>
+        </SectionCard>}
       </Box>
 
       <ConfirmDialog

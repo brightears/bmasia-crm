@@ -873,24 +873,27 @@ class OpportunityActivityInline(admin.TabularInline):
 @admin.register(Opportunity)
 class OpportunityAdmin(admin.ModelAdmin):
     list_display = ['name', 'company', 'stage', 'service_type', 'expected_value', 'probability', 'owner', 'expected_close_date']
-    list_filter = ['stage', 'service_type', 'lead_source', 'is_active', 'created_at']
+    list_filter = ['stage', 'service_type', 'deal_kind', 'market', 'is_partner', 'lead_source', 'is_active',
+                   'created_at']
     list_select_related = ['company', 'owner']
     search_fields = ['name', 'company__name', 'notes']
     readonly_fields = ['created_at', 'updated_at', 'weighted_value', 'days_in_stage']
+    raw_id_fields = ['partner_company', 'duplicate_of']
     inlines = [OpportunityActivityInline]
-    
+
     fieldsets = (
         ('Basic Information', {
-            'fields': ('company', 'name', 'service_type', 'stage', 'owner', 'is_active')
+            'fields': ('company', 'name', 'service_type', 'deal_kind', 'market', 'stage', 'lost_reason',
+                       'duplicate_of', 'owner', 'is_active')
         }),
         ('Financial', {
-            'fields': ('expected_value', 'probability', 'weighted_value')
+            'fields': ('expected_value', 'currency', 'zone_count', 'probability', 'weighted_value')
         }),
         ('Source & Method', {
-            'fields': ('lead_source', 'contact_method')
+            'fields': ('lead_source', 'contact_method', 'is_partner', 'partner_company')
         }),
         ('Dates', {
-            'fields': ('last_contact_date', 'follow_up_date', 'expected_close_date', 'actual_close_date')
+            'fields': ('last_contact_date', 'follow_up_date', 'next_step', 'expected_close_date', 'actual_close_date')
         }),
         ('Details', {
             'fields': ('competitors', 'pain_points', 'decision_criteria', 'notes')
