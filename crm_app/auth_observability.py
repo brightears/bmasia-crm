@@ -33,10 +33,12 @@ SESSION = 'session'
 RENE_BEARER = 'rene_bearer'
 RENE_MCP = 'rene_mcp'
 CARA_BEARER = 'cara_bearer'
+MUSIC_ASSISTANT_BEARER = 'music_assistant_bearer'
 ANONYMOUS = 'anonymous'
 OTHER = 'other'
 
-TOKEN_STYLE_METHODS = frozenset({TOKEN_HEADER, TOKEN_QUERY, RENE_BEARER, RENE_MCP, CARA_BEARER})
+TOKEN_STYLE_METHODS = frozenset({TOKEN_HEADER, TOKEN_QUERY, RENE_BEARER, RENE_MCP, CARA_BEARER,
+                                 MUSIC_ASSISTANT_BEARER})
 
 # Protocol gap recorded on agent-gate rows when the credential came in the URL.
 CREDENTIAL_IN_URL = 'credential_in_url'
@@ -84,6 +86,9 @@ def auth_method(request) -> str:
         from crm_app.cara_api import CaraPrincipal
         if isinstance(user, CaraPrincipal):
             return CARA_BEARER
+        from crm_app.music_assistant_api import MusicAssistantPrincipal
+        if isinstance(user, MusicAssistantPrincipal):
+            return MUSIC_ASSISTANT_BEARER
         if auth is None:
             return SESSION
         return OTHER
