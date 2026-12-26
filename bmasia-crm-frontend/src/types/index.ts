@@ -1,6 +1,6 @@
 // User Management Types
 // New role types for User Management system
-export type UserRole = 'Sales' | 'Finance' | 'Tech' | 'Music' | 'Admin';
+export type UserRole = 'Sales' | 'Finance' | 'Tech' | 'Music' | 'Admin' | 'Owner';
 
 
 export interface User {
@@ -62,6 +62,7 @@ export const USER_ROLE_LABELS: Record<UserRole, string> = {
   Tech: 'Tech Support',
   Music: 'Music Design',
   Admin: 'Administrator',
+  Owner: 'Owner (read only)',
 };
 
 export const USER_ROLE_COLORS: Record<UserRole, string> = {
@@ -70,6 +71,7 @@ export const USER_ROLE_COLORS: Record<UserRole, string> = {
   Tech: '#FF9800',       // Orange
   Music: '#9C27B0',      // Purple
   Admin: '#F44336',      // Red
+  Owner: '#8F560A',      // Amber
 };
 
 export interface SubscriptionPlan {
@@ -274,7 +276,26 @@ export interface Opportunity {
   company_name: string;
   company_billing_entity?: string;
   name: string;
-  service_type?: 'soundtrack' | 'beatbreeze' | null;
+  /** Blank = nobody has said yet ("Not set"); 'undecided' = the customer is looking at both. */
+  service_type?: 'soundtrack' | 'beatbreeze' | 'undecided' | null;
+  deal_kind?: 'new' | 'expansion' | 'renewal' | 'prospecting' | '';
+  /** Blank = follows the company's country; effective_market is the market it counts in. */
+  market?: 'thailand' | 'international' | '';
+  effective_market?: 'thailand' | 'international';
+  zone_count?: number | null;
+  /** The company is, or wants to be, a reseller or partner. */
+  is_partner?: boolean;
+  /** The partner who brought this customer. */
+  partner_company?: string | null;
+  partner_company_name?: string | null;
+  /** Blank = the billing entity's currency; effective_currency is what the amounts are in. */
+  currency?: string;
+  effective_currency?: string;
+  lost_reason?: string;
+  duplicate_of?: string | null;
+  duplicate_of_name?: string | null;
+  is_duplicate?: boolean;
+  next_step?: string;
   stage: 'Contacted' | 'Quotation Sent' | 'Contract Sent' | 'Won' | 'Lost';
   expected_value?: number;
   probability: number;
@@ -285,7 +306,7 @@ export interface Opportunity {
   last_contact_date?: string;
   follow_up_date?: string;
   expected_close_date?: string;
-  actual_close_date?: string;
+  actual_close_date?: string | null;
   notes?: string;
   is_active: boolean;
   competitors?: string;
@@ -523,7 +544,9 @@ export interface Invoice {
 
 export interface PipelineStage {
   count: number;
-  value: number;
+  /** Null when the stage holds more than one currency: use value_by_currency. */
+  value: number | null;
+  value_by_currency?: CurrencyTotal[];
 }
 
 export interface RevenueTrendPoint {
@@ -547,7 +570,9 @@ export interface RevenueTrendPoint {
 export interface DashboardStats {
   total_companies: number;
   active_opportunities: number;
-  opportunities_value: number;
+  /** Open deals. Null when they are in more than one currency: use opportunities_value_by_currency. */
+  opportunities_value: number | null;
+  opportunities_value_by_currency?: CurrencyTotal[];
   active_contracts: number;
   contracts_value: number;
   overdue_tasks: number;

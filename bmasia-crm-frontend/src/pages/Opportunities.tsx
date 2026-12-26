@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Typography,
@@ -54,10 +54,12 @@ import OpportunityForm from '../components/OpportunityForm';
 import OpportunityPipeline from '../components/OpportunityPipeline';
 import {
   EntityFilter, ServiceFilter, DEFAULT_ENTITY,
-  ENTITY_OPTIONS, SERVICE_OPTIONS,
-  currencyForEntity,
+  ENTITY_OPTIONS, SERVICE_OPTIONS, MARKET_OPTIONS, DEAL_KIND_OPTIONS,
+  dealMoney,
 } from '../constants/entities';
-import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
+import { formatDate as formatDisplayDate, statusTone, visuallyHidden } from '../theme';
+import { useAuth } from '../contexts/AuthContext';
+import { canDo } from '../utils/access';
 import { useListState, optionValues, idFromList } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { withListView } from '../hooks/listReturn';
@@ -107,6 +109,30 @@ const sortOptions = [
   { value: '-last_contact_date', label: 'Last Contacted' },
 ];
 
+const ALL_ENTITIES = 'all';
+const entityOptions = [...ENTITY_OPTIONS, { value: ALL_ENTITIES, label: 'Both entities' }];
+const NO_OWNER = 'none';
+const marketOptions = [{ value: '', label: 'All Markets' }, ...MARKET_OPTIONS];
+const kindOptions = [{ value: '', label: 'All Kinds' }, ...DEAL_KIND_OPTIONS, { value: 'not_set', label: 'Kind not set' }];
+const partnerOptions = [{ value: '', label: 'Partners and Customers' }, { value: 'yes', label: 'Partners Only' }];
+
+/** A filter with fixed choices; the choice with a blank value shows everything. */
+const FilterSelect: React.FC<{
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  minWidth?: number;
+  onChange: (value: string) => void;
+}> = ({ label, value, options, minWidth = 150, onChange }) => (
+  <FormControl size="small" sx={{ minWidth }}>
+    <Select value={value} onChange={(e) => onChange(e.target.value)} displayEmpty inputProps={{ 'aria-label': label }}>
+      {options.map((opt) => (
+        <MenuItem key={opt.value} value={opt.value}>{opt.label}</MenuItem>
+      ))}
+    </Select>
+  </FormControl>
+);
+
 /** The most the server returns in one page (its page_size cap). */
 const PIPELINE_LIMIT = 1000;
 
@@ -114,6 +140,8 @@ const Opportunities: React.FC = () => {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const navigate = useNavigate();
+  const { user: signedIn } = useAuth();
+  const canEdit = canDo(signedIn, 'opportunity-edit');
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
@@ -123,12 +151,15 @@ const Opportunities: React.FC = () => {
   const [error, setError] = useState('');
   // Search, filters, sort and page live in the address, so Back returns to the same view.
   const list = useListState(
-    { q: '', page: 0, size: 25, stage: '', owner: '', entity: DEFAULT_ENTITY as EntityFilter, service: 'all' as ServiceFilter, sort: '-created_at' },
+    { q: '', page: 0, size: 25, stage: '', owner: '', entity: DEFAULT_ENTITY as EntityFilter | typeof ALL_ENTITIES, service: 'all' as ServiceFilter, market: '', kind: '', partner: '', sort: '-created_at' },
     {
       stage: optionValues(stageOptions),
-      owner: idFromList(users),
-      entity: optionValues(ENTITY_OPTIONS),
+      owner: idFromList(users, NO_OWNER),
+      entity: optionValues(entityOptions),
       service: optionValues(SERVICE_OPTIONS),
+      market: optionValues(marketOptions),
+      kind: optionValues(kindOptions),
+      partner: optionValues(partnerOptions),
       sort: optionValues(sortOptions),
     },
     users.length
@@ -156,7 +187,26 @@ const Opportunities: React.FC = () => {
   const [ownerFilter, setOwnerFilter] = list.bind('owner');
   const [entityFilter, setEntityFilter] = list.bind('entity');
   const [serviceFilter, setServiceFilter] = list.bind('service');
+  const [marketFilter, setMarketFilter] = list.bind('market');
+  const [kindFilter, setKindFilter] = list.bind('kind');
+  const [partnerFilter, setPartnerFilter] = list.bind('partner');
   const [sortBy, setSortBy] = list.bind('sort');
+  const filtered = Boolean(
+    search || stageFilter || ownerFilter || serviceFilter !== 'all' || marketFilter || kindFilter || partnerFilter
+  );
+
+  /** The filters as the API takes them, the same for the list, the board and the PDF. As text, so that two
+      choices can be compared; the order is not in it, it changes no figure. */
+  const filters = JSON.stringify({
+    ...(search && { search }),
+    ...(stageFilter && { stage: stageFilter }),
+    ...(ownerFilter === NO_OWNER ? { no_owner: 'true' } : ownerFilter && { owner: ownerFilter }),
+    ...(entityFilter !== ALL_ENTITIES && { company__billing_entity: entityFilter }),
+    ...(serviceFilter !== 'all' && { service_type: serviceFilter }),
+    ...(marketFilter && { market: marketFilter }),
+    ...(kindFilter && { deal_kind: kindFilter }),
+    ...(partnerFilter && { is_partner: 'true' }),
+  });
 
   // Form state
   const [formOpen, setFormOpen] = useState(false);
@@ -175,11 +225,11 @@ const Opportunities: React.FC = () => {
     if (searchParams.get('new') === 'true') {
       setSelectedOpportunity(null);
       setFormMode('create');
-      setFormOpen(true);
+      setFormOpen(canEdit);
       searchParams.delete('new');
       setSearchParams(searchParams, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [searchParams, setSearchParams, canEdit]);
 
   const showPageBefore = useMissingPage(totalCount, rowsPerPage, (previous) => list.set('page', previous));
   const load = useCallback(async (isCurrent: () => boolean) => {
@@ -191,13 +241,8 @@ const Opportunities: React.FC = () => {
         page: page + 1,
         page_size: rowsPerPage,
         ordering: sortBy,
+        ...JSON.parse(filters),
       };
-
-      if (search) params.search = search;
-      if (stageFilter) params.stage = stageFilter;
-      if (ownerFilter) params.owner = ownerFilter;
-      params.company__billing_entity = entityFilter;
-      if (serviceFilter !== 'all') params.service_type = serviceFilter;
 
       const response: ApiResponse<Opportunity> = await ApiService.getOpportunities(params);
       if (!isCurrent()) return;
@@ -213,38 +258,29 @@ const Opportunities: React.FC = () => {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [page, rowsPerPage, search, stageFilter, ownerFilter, entityFilter, serviceFilter, sortBy, showPageBefore]);
+  }, [page, rowsPerPage, filters, sortBy, showPageBefore]);
   const loadOpportunities = useCurrentLoad(load);
 
   useEffect(() => { loadUsers(); }, []);
 
-  // What the board's figures depend on, as sent to the server; the order changes no figure.
-  const pipelineFilters = useMemo(() => {
-    const params: any = { company__billing_entity: entityFilter };
-    if (search) params.search = search;
-    if (stageFilter) params.stage = stageFilter;
-    if (ownerFilter) params.owner = ownerFilter;
-    if (serviceFilter !== 'all') params.service_type = serviceFilter;
-    return JSON.stringify(params);
-  }, [search, stageFilter, ownerFilter, entityFilter, serviceFilter]);
-  const shownPipeline = pipeline?.filters === pipelineFilters ? pipeline : null;
+  const shownPipeline = pipeline?.filters === filters ? pipeline : null;
 
   useEffect(() => {
     if (currentTab !== 1) return;
     const request = ++pipelineRequest.current;
     setPipelineFailedFor(null);
     setError('');
-    ApiService.getOpportunities({ page: 1, page_size: PIPELINE_LIMIT, ordering: sortBy, ...JSON.parse(pipelineFilters) })
+    ApiService.getOpportunities({ page: 1, page_size: PIPELINE_LIMIT, ordering: sortBy, ...JSON.parse(filters) })
       .then((response: ApiResponse<Opportunity>) => {
-        if (request === pipelineRequest.current) setPipeline({ filters: pipelineFilters, items: response.results, count: response.count });
+        if (request === pipelineRequest.current) setPipeline({ filters, items: response.results, count: response.count });
       })
       .catch((err) => {
         logApiError('Pipeline error:', err);
         if (request !== pipelineRequest.current) return;
-        setPipelineFailedFor(pipelineFilters);
+        setPipelineFailedFor(filters);
         setError('Failed to load the pipeline');
       });
-  }, [currentTab, pipelineFilters, sortBy, pipelineVersion]);
+  }, [currentTab, filters, sortBy, pipelineVersion]);
 
   const loadUsers = async () => {
     try {
@@ -271,7 +307,7 @@ const Opportunities: React.FC = () => {
   }, []);
 
   const handleEntityChange = useCallback((event: any) => {
-    setEntityFilter(event.target.value as EntityFilter);
+    setEntityFilter(event.target.value);
     setPage(0);
   }, []);
 
@@ -321,14 +357,7 @@ const Opportunities: React.FC = () => {
     try {
       const token = localStorage.getItem('bmasia_access_token') || sessionStorage.getItem('bmasia_access_token');
       const baseUrl = process.env.REACT_APP_API_URL || '';
-      const params = new URLSearchParams();
-
-      if (search) params.append('search', search);
-      if (stageFilter) params.append('stage', stageFilter);
-      if (ownerFilter) params.append('owner', ownerFilter);
-      params.append('company__billing_entity', entityFilter);
-      if (serviceFilter !== 'all') params.append('service_type', serviceFilter);
-      params.append('ordering', sortBy);
+      const params = new URLSearchParams({ ordering: sortBy, ...JSON.parse(filters) });
 
       const response = await fetch(
         `${baseUrl}/api/v1/opportunities/export/pdf/?${params.toString()}`,
@@ -461,11 +490,13 @@ const Opportunities: React.FC = () => {
             displayEmpty
             renderValue={(value) => {
               if (!value) return 'All Owners';
+              if (value === NO_OWNER) return 'No Owner';
               const user = users.find(u => u.id === value);
               return user ? `${user.first_name} ${user.last_name}` : 'All Owners';
             }}
           >
             <MenuItem value="">All Owners</MenuItem>
+            <MenuItem value={NO_OWNER}>No Owner</MenuItem>
             {users.map((user) => (
               <MenuItem key={user.id} value={user.id}>
                 {user.first_name} {user.last_name}
@@ -479,11 +510,11 @@ const Opportunities: React.FC = () => {
             value={entityFilter}
             onChange={handleEntityChange}
             renderValue={(value) => {
-              const opt = ENTITY_OPTIONS.find(e => e.value === value);
+              const opt = entityOptions.find(e => e.value === value);
               return opt?.label || value;
             }}
           >
-            {ENTITY_OPTIONS.map((opt) => (
+            {entityOptions.map((opt) => (
               <MenuItem key={opt.value} value={opt.value}>{opt.label}</MenuItem>
             ))}
           </Select>
@@ -503,6 +534,10 @@ const Opportunities: React.FC = () => {
             ))}
           </Select>
         </FormControl>
+
+        <FilterSelect label="Market" value={marketFilter} options={marketOptions} onChange={(v) => { setMarketFilter(v); setPage(0); }} />
+        <FilterSelect label="Kind of deal" value={kindFilter} options={kindOptions} onChange={(v) => { setKindFilter(v); setPage(0); }} />
+        <FilterSelect label="Partners" value={partnerFilter} options={partnerOptions} minWidth={190} onChange={(v) => { setPartnerFilter(v); setPage(0); }} />
 
         <FormControl size="small" sx={{ minWidth: 170 }}>
           <Select
@@ -565,8 +600,8 @@ const Opportunities: React.FC = () => {
                 <TableCell colSpan={9}>
                   <EmptyState
                     icon={<Handshake />}
-                    title={search || stageFilter || ownerFilter || serviceFilter !== 'all' ? 'No opportunities match these filters' : 'No opportunities yet'}
-                    description={search || stageFilter || ownerFilter || serviceFilter !== 'all' ? 'Try a different search or clear the filters.' : 'Create the first opportunity to start tracking a deal.'}
+                    title={filtered ? 'No opportunities match these filters' : 'No opportunities yet'}
+                    description={filtered ? 'Try a different search or clear the filters.' : 'Create the first opportunity to start tracking a deal.'}
                   />
                 </TableCell>
               </TableRow>
@@ -585,14 +620,14 @@ const Opportunities: React.FC = () => {
                     {opportunity.service_type ? (
                       <ProductChip value={opportunity.service_type} />
                     ) : (
-                      <Typography variant="body2" color="text.disabled">—</Typography>
+                      <Typography variant="body2" color="text.secondary">Not set</Typography>
                     )}
                   </TableCell>
                   <TableCell>
-                    <Chip label={opportunity.stage} size="small" color={statusTone(opportunity.stage)} />
+                    <Chip label={opportunity.is_duplicate ? 'Duplicate' : opportunity.stage} size="small" color={opportunity.is_duplicate ? 'default' : statusTone(opportunity.stage)} />
                   </TableCell>
                   <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                    {formatMoney(opportunity.expected_value || 0, currencyForEntity(opportunity.company_billing_entity))}
+                    {dealMoney(opportunity.expected_value, opportunity)}
                   </TableCell>
                   <TableCell align="right" sx={{ display: { xs: 'none', md: 'table-cell' }, fontVariantNumeric: 'tabular-nums' }}>
                     {opportunity.probability}%
@@ -653,9 +688,11 @@ const Opportunities: React.FC = () => {
             >
               Export PDF
             </Button>
-            <Button variant="contained" startIcon={<Add />} onClick={handleCreateOpportunity}>
-              New Opportunity
-            </Button>
+            {canEdit && (
+              <Button variant="contained" startIcon={<Add />} onClick={handleCreateOpportunity}>
+                New Opportunity
+              </Button>
+            )}
           </>
         }
       />
@@ -686,16 +723,17 @@ const Opportunities: React.FC = () => {
 
         <TabPanel value={currentTab} index={1}>
           <Box sx={{ p: 2 }}>
-            {!shownPipeline && pipelineFailedFor === pipelineFilters ? (
+            {!shownPipeline && pipelineFailedFor === filters ? (
               <EmptyState icon={<Handshake />} title="The pipeline could not be loaded" action={<Button variant="outlined" onClick={() => setPipelineVersion((v) => v + 1)}>Try Again</Button>} />
             ) : (
               <OpportunityPipeline
                 opportunities={shownPipeline?.items ?? []}
                 totalCount={shownPipeline?.count}
+                kind={kindFilter}
                 onOpportunityUpdate={handleOpportunityUpdate}
                 onOpportunityEdit={handleEditOpportunity}
                 loading={!shownPipeline}
-                entityFilter={entityFilter}
+                readOnly={!canEdit}
               />
             )}
           </Box>
@@ -717,20 +755,22 @@ const Opportunities: React.FC = () => {
         open={Boolean(actionMenuAnchor)}
         onClose={handleActionMenuClose}
       >
-        <MenuItem onClick={() => handleEditOpportunity(actionMenuOpportunity!)}>
-          <ListItemIcon>
-            <Edit fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Edit</ListItemText>
-        </MenuItem>
+        {canEdit && (
+          <MenuItem onClick={() => handleEditOpportunity(actionMenuOpportunity!)}>
+            <ListItemIcon>
+              <Edit fontSize="small" />
+            </ListItemIcon>
+            <ListItemText>Edit</ListItemText>
+          </MenuItem>
+        )}
         <MenuItem onClick={() => handleViewOpportunity(actionMenuOpportunity!)}>
           <ListItemIcon>
             <Visibility fontSize="small" />
           </ListItemIcon>
           <ListItemText>View Details</ListItemText>
         </MenuItem>
-        <Divider />
-        <MenuItem
+        {canEdit && <Divider />}
+        {canEdit && <MenuItem
           onClick={() => handleDeleteOpportunity(actionMenuOpportunity!)}
           sx={{ color: 'error.main' }}
         >
@@ -738,7 +778,7 @@ const Opportunities: React.FC = () => {
             <Delete fontSize="small" sx={{ color: 'error.main' }} />
           </ListItemIcon>
           <ListItemText>Delete</ListItemText>
-        </MenuItem>
+        </MenuItem>}
       </Menu>
     </Box>
   );

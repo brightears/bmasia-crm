@@ -47,9 +47,13 @@ import { Opportunity, Quote, Contract, Task, ProspectEnrollment, ProspectStepExe
 import OpportunityForm from '../components/OpportunityForm';
 import CompanyTimeline from '../components/timeline/CompanyTimeline';
 import ActivityForm from '../components/ActivityForm';
-import { formatCurrency, getServiceLabel } from '../constants/entities';
+import {
+  DEAL_KIND_OPTIONS, LOST_REASON_OPTIONS, MARKET_OPTIONS, dealMoney, formatCurrency, getServiceLabel, optionLabel,
+} from '../constants/entities';
+import { useAuth } from '../contexts/AuthContext';
+import { canDo, canOpenModule } from '../utils/access';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
-import { PageHeader, ProductChip } from '../components/ui';
+import { DetailField, PageHeader, ProductChip } from '../components/ui';
 import { useListReturnPath } from '../hooks/listReturn';
 import { statusTone, status } from '../theme';
 import { logApiError } from '../utils/logApiError';
@@ -62,9 +66,49 @@ const stageConfig = [
   { id: 'Lost', label: 'Lost', color: '#f44336' },
 ];
 
+/** Where the deal belongs on the Sales page: product, market, zones, partner, and why it was lost. */
+const DealCard: React.FC<{ deal: Opportunity }> = ({ deal }) => (
+  <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, mb: 3 }}>
+    <Typography variant="h6" gutterBottom>Deal</Typography>
+    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 }}>
+      <DetailField label="Product">{getServiceLabel(deal.service_type)}</DetailField>
+      <DetailField label="Kind of deal">{optionLabel(DEAL_KIND_OPTIONS, deal.deal_kind)}</DetailField>
+      <DetailField label="Market">
+        {optionLabel(MARKET_OPTIONS, deal.effective_market)}
+        {!deal.market && (
+          <Typography component="span" variant="body2" color="text.secondary"> (from the company)</Typography>
+        )}
+      </DetailField>
+      <DetailField label="Zones">{deal.zone_count ?? 'Not known'}</DetailField>
+      <DetailField label="Reseller or partner">{deal.is_partner ? 'Yes' : 'No'}</DetailField>
+      <DetailField label="Brought in by partner">{deal.partner_company_name}</DetailField>
+      <DetailField label="Next step">{deal.next_step}</DetailField>
+      {(deal.stage === 'Won' || deal.stage === 'Lost') && (
+        <DetailField label={deal.stage === 'Won' ? 'Won on' : 'Lost on'} empty="No date: not counted in any year">
+          {deal.actual_close_date && formatDisplayDate(deal.actual_close_date)}
+        </DetailField>
+      )}
+      {deal.stage === 'Lost' && (
+        <DetailField label="Why it was lost">{optionLabel(LOST_REASON_OPTIONS, deal.lost_reason)}</DetailField>
+      )}
+      {deal.duplicate_of && (
+        <DetailField label="Duplicate of">
+          <Link component={RouterLink} to={`/opportunities/${deal.duplicate_of}`}>{deal.duplicate_of_name}</Link>
+        </DetailField>
+      )}
+    </Box>
+  </Paper>
+);
+
 const OpportunityDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canEdit = canDo(user, 'opportunity-edit');
+  const opensCompany = canOpenModule(user, 'companies');
+  /** Row click for a page this role may open; nothing otherwise. */
+  const goTo = (module: string, path: string) =>
+    canOpenModule(user, module) ? { hover: true, sx: { cursor: 'pointer' }, onClick: () => navigate(path) } : {};
   // The list view the user came from (search, filters, page), for the breadcrumb and after delete.
   const listPath = useListReturnPath('/opportunities');
 
@@ -194,9 +238,13 @@ const OpportunityDetail: React.FC = () => {
         title={opportunity.name}
         subtitle={
           <Box component="span" sx={{ display: 'inline-flex', flexWrap: 'wrap', gap: 1.5, alignItems: 'center' }}>
-            <Link component={RouterLink} to={`/companies/${opportunity.company}`} underline="hover" sx={{ fontWeight: 600 }}>
-              {opportunity.company_name}
-            </Link>
+            {opensCompany ? (
+              <Link component={RouterLink} to={`/companies/${opportunity.company}`} underline="hover" sx={{ fontWeight: 600 }}>
+                {opportunity.company_name}
+              </Link>
+            ) : (
+              <Box component="span" sx={{ fontWeight: 600 }}>{opportunity.company_name}</Box>
+            )}
             {opportunity.owner_name && (
               <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
                 <Person sx={{ fontSize: 16 }} />
@@ -209,9 +257,10 @@ const OpportunityDetail: React.FC = () => {
           <>
             <Chip label={opportunity.stage} size="small" color={statusTone(opportunity.stage)} />
             {opportunity.service_type && <ProductChip value={opportunity.service_type} />}
+            {opportunity.is_duplicate && <Chip label="Duplicate, not counted" size="small" />}
           </>
         }
-        actions={
+        actions={canEdit &&
           <>
             <Button variant="outlined" color="error" startIcon={<Delete />} onClick={() => setDeleteDialogOpen(true)}>
               Delete
@@ -226,8 +275,8 @@ const OpportunityDetail: React.FC = () => {
       {/* Key facts */}
       <Paper sx={{ mb: 3, display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(4, 1fr)' } }}>
         {[
-          { label: 'Expected value', value: formatCurrency(opportunity.expected_value || 0, opportunity?.company_billing_entity) },
-          { label: 'Weighted value', value: formatCurrency(opportunity.weighted_value || 0, opportunity?.company_billing_entity) },
+          { label: 'Expected value', value: dealMoney(opportunity.expected_value, opportunity) },
+          { label: 'Weighted value', value: dealMoney(opportunity.weighted_value, opportunity) },
           { label: 'Probability', value: `${opportunity.probability}%` },
           { label: 'Days in stage', value: `${opportunity.days_in_stage} days` },
         ].map((fact, i) => (
@@ -299,20 +348,16 @@ const OpportunityDetail: React.FC = () => {
                       <Typography variant="body2" color="text.secondary">Company</Typography>
                       <Typography
                         variant="body1"
-                        color="primary"
-                        sx={{ cursor: 'pointer' }}
-                        onClick={() => navigate(`/companies/${opportunity.company}`)}
+                        color={opensCompany ? 'primary' : undefined}
+                        sx={{ cursor: opensCompany ? 'pointer' : undefined }}
+                        onClick={opensCompany ? () => navigate(`/companies/${opportunity.company}`) : undefined}
                       >
                         {opportunity.company_name}
                       </Typography>
                     </Grid>
                     <Grid item xs={6}>
                       <Typography variant="body2" color="text.secondary">Owner</Typography>
-                      <Typography variant="body1">{opportunity.owner_name}</Typography>
-                    </Grid>
-                    <Grid item xs={6}>
-                      <Typography variant="body2" color="text.secondary">Service</Typography>
-                      <Typography variant="body1">{getServiceLabel(opportunity.service_type)}</Typography>
+                      <Typography variant="body1">{opportunity.owner_name || 'No owner'}</Typography>
                     </Grid>
                     {opportunity.lead_source && (
                       <Grid item xs={6}>
@@ -355,16 +400,17 @@ const OpportunityDetail: React.FC = () => {
               </Grid>
 
               <Grid item xs={12} md={6}>
+                <DealCard deal={opportunity} />
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, mb: 3 }}>
                   <Typography variant="h6" gutterBottom>Financial Details</Typography>
                   <Grid container spacing={2}>
                     <Grid item xs={6}>
                       <Typography variant="body2" color="text.secondary">Expected Value</Typography>
-                      <Typography variant="body1">{formatCurrency(opportunity.expected_value || 0, opportunity?.company_billing_entity)}</Typography>
+                      <Typography variant="body1">{dealMoney(opportunity.expected_value, opportunity)}</Typography>
                     </Grid>
                     <Grid item xs={6}>
                       <Typography variant="body2" color="text.secondary">Weighted Value</Typography>
-                      <Typography variant="body1">{formatCurrency(opportunity.weighted_value || 0, opportunity?.company_billing_entity)}</Typography>
+                      <Typography variant="body1">{dealMoney(opportunity.weighted_value, opportunity)}</Typography>
                     </Grid>
                     <Grid item xs={6}>
                       <Typography variant="body2" color="text.secondary">Probability</Typography>
@@ -411,11 +457,13 @@ const OpportunityDetail: React.FC = () => {
           {/* Activities Tab */}
           {currentTab === 1 && (
             <Box>
-              <Box display="flex" justifyContent="flex-end" mb={2}>
-                <Button variant="contained" startIcon={<Add />} onClick={() => setActivityDialogOpen(true)}>
-                  Log Activity
-                </Button>
-              </Box>
+              {canEdit && (
+                <Box display="flex" justifyContent="flex-end" mb={2}>
+                  <Button variant="contained" startIcon={<Add />} onClick={() => setActivityDialogOpen(true)}>
+                    Log Activity
+                  </Button>
+                </Box>
+              )}
               <CompanyTimeline
                 companyId={opportunity.company}
                 record={{ type: 'opportunity', id: opportunity.id }}
@@ -429,15 +477,17 @@ const OpportunityDetail: React.FC = () => {
           {/* Quotes Tab */}
           {currentTab === 2 && (
             <Box>
-              <Box display="flex" justifyContent="flex-end" mb={2}>
-                <Button
-                  variant="contained"
-                  startIcon={<Add />}
-                  onClick={() => navigate(`/quotes?new=true&opportunity=${id}&company=${opportunity.company}`)}
-                >
-                  Create Quote
-                </Button>
-              </Box>
+              {canEdit && (
+                <Box display="flex" justifyContent="flex-end" mb={2}>
+                  <Button
+                    variant="contained"
+                    startIcon={<Add />}
+                    onClick={() => navigate(`/quotes?new=true&opportunity=${id}&company=${opportunity.company}`)}
+                  >
+                    Create Quote
+                  </Button>
+                </Box>
+              )}
               {quotes.length > 0 ? (
                 <TableContainer>
                   <Table>
@@ -454,9 +504,7 @@ const OpportunityDetail: React.FC = () => {
                       {quotes.map((quote) => (
                         <TableRow
                           key={quote.id}
-                          hover
-                          sx={{ cursor: 'pointer' }}
-                          onClick={() => navigate(`/quotes/${quote.id}`)}
+                          {...goTo('quotes', `/quotes/${quote.id}`)}
                         >
                           <TableCell>{quote.quote_number}</TableCell>
                           <TableCell>
@@ -506,9 +554,7 @@ const OpportunityDetail: React.FC = () => {
                       {contracts.map((contract) => (
                         <TableRow
                           key={contract.id}
-                          hover
-                          sx={{ cursor: 'pointer' }}
-                          onClick={() => navigate(`/contracts/${contract.id}`)}
+                          {...goTo('contracts', `/contracts/${contract.id}`)}
                         >
                           <TableCell>{contract.contract_number}</TableCell>
                           <TableCell>
@@ -542,15 +588,17 @@ const OpportunityDetail: React.FC = () => {
           {/* Tasks Tab */}
           {currentTab === 4 && (
             <Box>
-              <Box display="flex" justifyContent="flex-end" mb={2}>
-                <Button
-                  variant="contained"
-                  startIcon={<Add />}
-                  onClick={() => navigate(`/tasks?new=true&opportunity=${id}&company=${opportunity.company}`)}
-                >
-                  Create Task
-                </Button>
-              </Box>
+              {canEdit && (
+                <Box display="flex" justifyContent="flex-end" mb={2}>
+                  <Button
+                    variant="contained"
+                    startIcon={<Add />}
+                    onClick={() => navigate(`/tasks?new=true&opportunity=${id}&company=${opportunity.company}`)}
+                  >
+                    Create Task
+                  </Button>
+                </Box>
+              )}
               {tasks.length > 0 ? (
                 <TableContainer>
                   <Table>
@@ -568,9 +616,7 @@ const OpportunityDetail: React.FC = () => {
                       {tasks.map((task) => (
                         <TableRow
                           key={task.id}
-                          hover
-                          sx={{ cursor: 'pointer' }}
-                          onClick={() => navigate(`/tasks`)}
+                          {...goTo('tasks', '/tasks')}
                         >
                           <TableCell>{task.title}</TableCell>
                           <TableCell>{task.task_type || 'N/A'}</TableCell>
@@ -647,7 +693,7 @@ const OpportunityDetail: React.FC = () => {
                             />
                           )}
                         </Box>
-                        <Box>
+                        <Box sx={{ display: canEdit ? undefined : 'none' }}>
                           {enrollment.status === 'active' && (
                             <Button
                               size="small"

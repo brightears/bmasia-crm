@@ -3,8 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
 from rest_framework.parsers import MultiPartParser, FormParser
-from rest_framework.authentication import SessionAuthentication, TokenAuthentication
-from rest_framework_simplejwt.authentication import JWTAuthentication
+from crm_app.read_only_role import CrmJWTAuthentication, CrmSessionAuthentication, CrmTokenAuthentication
 from django_filters.rest_framework import DjangoFilterBackend
 from django.db.models import Q, Sum, Count, Avg
 from django.utils import timezone
@@ -27,6 +26,7 @@ import os
 import re
 import uuid
 from decimal import Decimal
+from crm_app.opportunity_filters import OpportunityFilter
 from crm_app.services.document_context import customer_legal_entity_name, effective_billing_entity
 from crm_app.services.document_entity_filters import filter_document_entity
 from crm_app.services.recipients import NoRecipient, contact_stopped_reply, no_recipient_response
@@ -796,7 +796,8 @@ class CompanyViewSet(BaseModelViewSet):
         company = self.get_object()
         
         # Get related statistics
-        opportunities = company.opportunities.filter(is_active=True)
+        opportunities = company.opportunities.open()
+        open_values = opportunities.value_by_currency()
         contracts = company.contracts.filter(is_active=True)
         tasks = company.tasks.all()
         
@@ -804,7 +805,8 @@ class CompanyViewSet(BaseModelViewSet):
             'company': self.get_serializer(company).data,
             'stats': {
                 'opportunities_count': opportunities.count(),
-                'opportunities_value': opportunities.aggregate(Sum('expected_value'))['expected_value__sum'] or 0,
+                'opportunities_value': _single_total(open_values),
+                'opportunities_value_by_currency': open_values,
                 'contracts_count': contracts.count(),
                 'contracts_value': contracts.aggregate(Sum('value'))['value__sum'] or 0,
                 'open_tasks': tasks.open().count(),
@@ -1053,25 +1055,37 @@ class TaskViewSet(BaseModelViewSet):
 
 class OpportunityViewSet(BaseModelViewSet):
     """ViewSet for Opportunity management"""
-    queryset = Opportunity.objects.select_related('company', 'owner').prefetch_related(
+    queryset = Opportunity.objects.select_related(
+        'company', 'owner', 'partner_company', 'duplicate_of',
+    ).prefetch_related(
         'activities__user', 'activities__contact',
     ).all()
     serializer_class = OpportunitySerializer
     search_fields = ['name', 'company__name', 'notes']
     ordering_fields = ['created_at', 'expected_value', 'expected_close_date', 'stage']
     ordering = ['-expected_value', 'expected_close_date']
-    filterset_fields = ['company', 'company__billing_entity', 'stage', 'owner', 'lead_source', 'is_active', 'service_type']
-    
+    filterset_class = OpportunityFilter
+
     def get_queryset(self):
-        """Filter opportunities based on user role"""
-        queryset = super().get_queryset()
-        user = self.request.user
-        
-        if user.role == 'Sales':
-            # Sales users only see their own opportunities
-            return queryset.filter(owner=user)
-        
-        return queryset
+        """Sales users only see their own opportunities"""
+        return super().get_queryset().visible_to(self.request.user)
+
+    def perform_update(self, serializer):
+        """Date a deal when a person closes it on the website, and undate it when they reopen it.
+
+        An agent's write is left as sent: agents also record deals that closed long ago.
+        The reason and the duplicate link are cleared by the model, whoever reopens the deal.
+        """
+        from crm_app.auth_observability import JWT, SESSION, auth_method
+        data = serializer.validated_data
+        before = serializer.instance.stage
+        stage = data.get('stage', before)
+        if stage != before and auth_method(self.request) in (JWT, SESSION):
+            if stage not in Opportunity.CLOSED_STAGES:
+                data['actual_close_date'] = None
+            elif not data.get('actual_close_date'):
+                data['actual_close_date'] = business_today()
+        super().perform_update(serializer)
 
     def perform_create(self, serializer):
         """Auto-create a follow-up task when an Opportunity is created."""
@@ -1108,15 +1122,19 @@ class OpportunityViewSet(BaseModelViewSet):
     @action(detail=False, methods=['get'])
     def pipeline(self, request):
         """Get sales pipeline data"""
-        queryset = self.get_queryset().filter(is_active=True)
-        
+        queryset = self.get_queryset().counted().new_business()
+
         pipeline_data = {}
         for stage, _ in Opportunity.STAGE_CHOICES:
             stage_opps = queryset.filter(stage=stage)
+            values = stage_opps.value_by_currency()
+            weighted = stage_opps.value_by_currency(weighted=True)
             pipeline_data[stage] = {
                 'count': stage_opps.count(),
-                'value': stage_opps.aggregate(Sum('expected_value'))['expected_value__sum'] or 0,
-                'weighted_value': sum(opp.weighted_value for opp in stage_opps),
+                'value': _single_total(values),
+                'value_by_currency': values,
+                'weighted_value': _single_total(weighted),
+                'weighted_value_by_currency': weighted,
                 'opportunities': OpportunitySerializer(stage_opps[:5], many=True).data
             }
         
@@ -1132,6 +1150,8 @@ class OpportunityViewSet(BaseModelViewSet):
         
         if current_index < len(stage_order) - 1:
             opportunity.stage = stage_order[current_index + 1]
+            if opportunity.stage in Opportunity.CLOSED_STAGES and not opportunity.actual_close_date:
+                opportunity.actual_close_date = business_today()
             opportunity.save()
             
             self.log_action('UPDATE', opportunity, {
@@ -1161,6 +1181,7 @@ class OpportunityViewSet(BaseModelViewSet):
             opportunities.append({
                 'company_name': opp.company.name if opp.company else '',
                 'company_billing_entity': opp.company.billing_entity if opp.company else '',
+                'currency': opp.effective_currency,
                 'name': opp.name,
                 'service_type': opp.service_type or '',
                 'stage': opp.stage,
@@ -1180,7 +1201,7 @@ class OpportunityViewSet(BaseModelViewSet):
             filters_applied['_entity_raw'] = entity_val
         if request.query_params.get('service_type'):
             svc = request.query_params['service_type']
-            filters_applied['Service'] = 'Soundtrack' if svc == 'soundtrack' else 'Beat Breeze'
+            filters_applied['Service'] = {**dict(Opportunity.SERVICE_TYPE_CHOICES), 'not_set': 'Not set'}.get(svc, svc)
         if request.query_params.get('search'):
             filters_applied['Search'] = request.query_params['search']
         if request.query_params.get('owner'):
@@ -1192,15 +1213,7 @@ class OpportunityViewSet(BaseModelViewSet):
             except Exception:
                 filters_applied['Owner'] = request.query_params['owner']
 
-        # Calculate summary
-        total_count = len(opportunities)
-        total_value = sum(opp['expected_value'] for opp in opportunities)
-        avg_value = total_value / total_count if total_count > 0 else 0
-        summary = {
-            'total_count': total_count,
-            'total_value': total_value,
-            'avg_value': avg_value,
-        }
+        summary = {'total_count': len(opportunities)}
 
         export_service = SalesExportService()
         pdf_buffer = export_service.generate_opportunities_pdf(
@@ -1229,98 +1242,91 @@ class OpportunityViewSet(BaseModelViewSet):
         period_type = request.query_params.get('period_type', 'monthly')
         service_type_filter = request.query_params.get('service_type', '')
 
-        # Query won opportunities for the year
-        won_qs = self.get_queryset().filter(
-            stage='Won',
-            created_at__year=year,
-        ).select_related('company', 'owner')
-
+        # New business closed in the year. Every currency has its own part: amounts are never
+        # added across currencies, and no deal is left out because of its currency.
+        closed = self.get_queryset().counted().new_business().filter(actual_close_date__year=year).with_currency()
         if entity_filter:
-            won_qs = won_qs.filter(company__billing_entity=entity_filter)
-        if service_type_filter:
-            won_qs = won_qs.filter(service_type=service_type_filter)
+            closed = closed.filter(company__billing_entity=entity_filter)
+        if service_type_filter == 'not_set':
+            closed = closed.filter(Q(service_type='') | Q(service_type__isnull=True))
+        elif service_type_filter:
+            closed = closed.filter(service_type=service_type_filter)
 
-        # Lost opportunities for win rate
-        lost_qs = self.get_queryset().filter(
-            stage='Lost',
-            created_at__year=year,
-        )
-        if entity_filter:
-            lost_qs = lost_qs.filter(company__billing_entity=entity_filter)
-        if service_type_filter:
-            lost_qs = lost_qs.filter(service_type=service_type_filter)
+        main = 'THB' if entity_filter == Opportunity.THAI_ENTITY else 'USD'
+        found = set(closed.order_by().values_list('deal_currency', flat=True)) or {main}
+        reports = []
+        for currency in sorted(found, key=lambda c: (c != main, c)):
+            in_currency = closed.filter(deal_currency=currency)
+            won_opps = list(in_currency.filter(stage='Won').select_related('company', 'owner'))
+            lost_count = in_currency.filter(stage='Lost').count()
 
-        won_opps = list(won_qs)
-        lost_count = lost_qs.count()
+            # KPIs
+            total_won_value = sum(float(opp.expected_value or 0) for opp in won_opps)
+            deals_won = len(won_opps)
+            avg_deal_size = total_won_value / deals_won if deals_won > 0 else 0
+            total_deals = deals_won + lost_count
+            win_rate = (deals_won / total_deals * 100) if total_deals > 0 else 0
 
-        # KPIs
-        total_won_value = sum(float(opp.expected_value or 0) for opp in won_opps)
-        deals_won = len(won_opps)
-        avg_deal_size = total_won_value / deals_won if deals_won > 0 else 0
-        total_deals = deals_won + lost_count
-        win_rate = (deals_won / total_deals * 100) if total_deals > 0 else 0
+            kpis = {
+                'total_won_value': total_won_value,
+                'deals_won': deals_won,
+                'avg_deal_size': avg_deal_size,
+                'win_rate': round(win_rate, 1),
+            }
 
-        kpis = {
-            'total_won_value': total_won_value,
-            'deals_won': deals_won,
-            'avg_deal_size': avg_deal_size,
-            'win_rate': round(win_rate, 1),
-        }
+            # Period breakdown
+            if period_type == 'monthly':
+                month_names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                               'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+                period_map = {m: {'period': m, 'deals_won': 0, 'total_value': 0, 'avg_value': 0} for m in month_names}
 
-        # Period breakdown
-        if period_type == 'monthly':
-            month_names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                           'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-            period_map = {m: {'period': m, 'deals_won': 0, 'total_value': 0, 'avg_value': 0} for m in month_names}
+                for opp in won_opps:
+                    date = opp.actual_close_date or opp.updated_at
+                    if hasattr(date, 'month'):
+                        month_idx = date.month - 1
+                        key = month_names[month_idx]
+                        period_map[key]['deals_won'] += 1
+                        period_map[key]['total_value'] += float(opp.expected_value or 0)
 
-            for opp in won_opps:
-                date = opp.actual_close_date or opp.updated_at
-                if hasattr(date, 'month'):
-                    month_idx = date.month - 1
-                    key = month_names[month_idx]
-                    period_map[key]['deals_won'] += 1
-                    period_map[key]['total_value'] += float(opp.expected_value or 0)
+                period_breakdown = []
+                for m in month_names:
+                    p = period_map[m]
+                    p['avg_value'] = p['total_value'] / p['deals_won'] if p['deals_won'] > 0 else 0
+                    period_breakdown.append(p)
+            else:
+                quarters = ['Q1', 'Q2', 'Q3', 'Q4']
+                period_map = {q: {'period': q, 'deals_won': 0, 'total_value': 0, 'avg_value': 0} for q in quarters}
 
-            period_breakdown = []
-            for m in month_names:
-                p = period_map[m]
-                p['avg_value'] = p['total_value'] / p['deals_won'] if p['deals_won'] > 0 else 0
-                period_breakdown.append(p)
-        else:
-            quarters = ['Q1', 'Q2', 'Q3', 'Q4']
-            period_map = {q: {'period': q, 'deals_won': 0, 'total_value': 0, 'avg_value': 0} for q in quarters}
+                for opp in won_opps:
+                    date = opp.actual_close_date or opp.updated_at
+                    if hasattr(date, 'month'):
+                        quarter_idx = (date.month - 1) // 3
+                        key = quarters[quarter_idx]
+                        period_map[key]['deals_won'] += 1
+                        period_map[key]['total_value'] += float(opp.expected_value or 0)
 
-            for opp in won_opps:
-                date = opp.actual_close_date or opp.updated_at
-                if hasattr(date, 'month'):
-                    quarter_idx = (date.month - 1) // 3
-                    key = quarters[quarter_idx]
-                    period_map[key]['deals_won'] += 1
-                    period_map[key]['total_value'] += float(opp.expected_value or 0)
+                period_breakdown = []
+                for q in quarters:
+                    p = period_map[q]
+                    p['avg_value'] = p['total_value'] / p['deals_won'] if p['deals_won'] > 0 else 0
+                    period_breakdown.append(p)
 
-            period_breakdown = []
-            for q in quarters:
-                p = period_map[q]
-                p['avg_value'] = p['total_value'] / p['deals_won'] if p['deals_won'] > 0 else 0
-                period_breakdown.append(p)
+            # Top 5 deals
+            top_opps = sorted(won_opps, key=lambda o: float(o.expected_value or 0), reverse=True)[:5]
+            top_deals = []
+            for opp in top_opps:
+                top_deals.append({
+                    'company_name': opp.company.name if opp.company else '',
+                    'name': opp.name,
+                    'expected_value': float(opp.expected_value or 0),
+                    'owner_name': opp.owner.get_full_name() if opp.owner else '',
+                })
 
-        # Top 5 deals
-        top_opps = sorted(won_opps, key=lambda o: float(o.expected_value or 0), reverse=True)[:5]
-        top_deals = []
-        for opp in top_opps:
-            top_deals.append({
-                'company_name': opp.company.name if opp.company else '',
-                'company_billing_entity': opp.company.billing_entity if opp.company else '',
-                'name': opp.name,
-                'expected_value': float(opp.expected_value or 0),
-                'owner_name': opp.owner.get_full_name() if opp.owner else '',
-            })
+            reports.append({'currency': currency, 'kpis': kpis, 'period_breakdown': period_breakdown,
+                            'top_deals': top_deals})
 
-        export_service = SalesExportService()
-        pdf_buffer = export_service.generate_sales_performance_pdf(
-            kpis, period_breakdown, top_deals, year, entity_filter, period_type,
-            service_type=service_type_filter or None
-        )
+        pdf_buffer = SalesExportService().generate_sales_performance_pdf(
+            reports, year, entity_filter, period_type, service_type=service_type_filter or None)
 
         filename = f"Sales_Performance_{year}.pdf"
         response = HttpResponse(pdf_buffer.getvalue(), content_type='application/pdf')
@@ -1373,9 +1379,9 @@ class ContractViewSet(BaseModelViewSet):
         url_path='renewal-book',
         authentication_classes=[
             ReneRenewalBearerAuthentication,
-            JWTAuthentication,
-            SessionAuthentication,
-            TokenAuthentication,
+            CrmJWTAuthentication,
+            CrmSessionAuthentication,
+            CrmTokenAuthentication,
         ],
         permission_classes=[IsReneRenewalReaderOrAuthenticatedUser],
     )
@@ -7310,9 +7316,8 @@ class QuoteViewSet(BaseModelViewSet):
         opp_name = f"{instance.company.name} - {service_label}"
 
         # Look for an existing active opportunity for this company in early stages
-        existing_opp = Opportunity.objects.filter(
+        existing_opp = Opportunity.objects.counted().filter(
             company=instance.company,
-            is_active=True,
             stage__in=['Contacted', 'Quotation Sent']
         ).order_by('-created_at').first()
 
@@ -7642,6 +7647,13 @@ def _net_by_currency(added, subtracted):
     ]
 
 
+def _single_total(by_currency):
+    """The total when there is one currency, 0 when there is nothing, None when there are several."""
+    if len(by_currency) > 1:
+        return None
+    return Decimal(by_currency[0]['total']) if by_currency else 0
+
+
 class DashboardViewSet(viewsets.ViewSet):
     """ViewSet for dashboard statistics"""
     permission_classes = [IsAuthenticated]
@@ -7686,7 +7698,8 @@ class DashboardViewSet(viewsets.ViewSet):
 
         # Base querysets
         companies = Company.objects.filter(is_active=True)
-        opportunities = Opportunity.objects.filter(is_active=True)
+        # New business: second copies of a deal, renewals and cold prospecting leads are in none of these figures.
+        opportunities = Opportunity.objects.counted().new_business()
         contracts = Contract.objects.filter(is_active=True)
         tasks = Task.objects.all()
         invoices = Invoice.objects.all()
@@ -7717,11 +7730,16 @@ class DashboardViewSet(viewsets.ViewSet):
         invoice_rows = list(invoices.only('id', 'status', 'due_date', 'total_amount', 'currency'))
         contract_rows = list(contracts.only('id', 'end_date', 'value', 'currency'))
 
+        # Won and Lost deals stay active; the pipeline is what is still open.
+        open_opportunities = opportunities.open()
+        open_values = open_opportunities.value_by_currency()
+
         # Calculate statistics
         stats = {
             'total_companies': companies.count(),
-            'active_opportunities': opportunities.count(),
-            'opportunities_value': opportunities.aggregate(Sum('expected_value'))['expected_value__sum'] or 0,
+            'active_opportunities': open_opportunities.count(),
+            'opportunities_value': _single_total(open_values),
+            'opportunities_value_by_currency': open_values,
             'active_contracts': contracts.count(),
             'contracts_value': contracts.aggregate(Sum('value'))['value__sum'] or 0,
             'overdue_tasks': tasks.overdue().count(),
@@ -7797,11 +7815,13 @@ class DashboardViewSet(viewsets.ViewSet):
         pipeline_stages = {}
         for stage_name in ['Contacted', 'Quotation Sent', 'Contract Sent', 'Won', 'Lost']:
             stage_opps = opportunities.filter(stage=stage_name)
+            stage_values = stage_opps.value_by_currency()
+            stage_total = _single_total(stage_values)
             pipeline_stages[stage_name] = {
                 'count': stage_opps.count(),
-                'value': float(stage_opps.aggregate(
-                    Sum('expected_value')
-                )['expected_value__sum'] or 0),
+                # Null when the stage holds deals in more than one currency.
+                'value': None if stage_total is None else float(stage_total),
+                'value_by_currency': stage_values,
             }
         stats['pipeline_stages'] = pipeline_stages
 
@@ -8048,11 +8068,7 @@ class ActionCenterViewSet(viewsets.ViewSet):
             })
 
         # --- STALE OPPORTUNITIES ---
-        stale_opps = Opportunity.objects.filter(
-            is_active=True
-        ).exclude(
-            stage__in=['Won', 'Lost']
-        ).filter(
+        stale_opps = Opportunity.objects.open().filter(
             Q(follow_up_date__lt=today) |
             Q(follow_up_date__isnull=True, updated_at__lt=stale_threshold)
         ).select_related('company', 'owner')
@@ -8157,9 +8173,9 @@ class ActionCenterViewSet(viewsets.ViewSet):
             })
 
         # --- UPCOMING OPPORTUNITY FOLLOW-UPS ---
-        upcoming_opps = Opportunity.objects.filter(
-            is_active=True, follow_up_date__gte=today, follow_up_date__lte=two_weeks
-        ).exclude(stage__in=['Won', 'Lost']).select_related('company', 'owner')
+        upcoming_opps = Opportunity.objects.open().filter(
+            follow_up_date__gte=today, follow_up_date__lte=two_weeks
+        ).select_related('company', 'owner')
         if user.role == 'Sales':
             upcoming_opps = upcoming_opps.filter(owner=user)
 

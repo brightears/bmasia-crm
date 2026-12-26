@@ -16,12 +16,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { getDailyQuote } from '../constants/quotes';
 import { brand } from '../theme';
 import { safeReturnPath } from '../utils/returnPath';
+import { homePath } from '../utils/access';
 import { logApiError } from '../utils/logApiError';
 
-const HOME = '/today';
-
 const Login: React.FC = () => {
-  const { login, loading, isAuthenticated } = useAuth();
+  const { login, loading, isAuthenticated, user } = useAuth();
   const location = useLocation();
   const [credentials, setCredentials] = useState({
     username: '',
@@ -30,9 +29,9 @@ const Login: React.FC = () => {
   });
   const [error, setError] = useState('');
 
-  // Where to go after sign-in: the page the user asked for (same-app paths only), else Today,
-  // the home page for everyone.
-  const target = safeReturnPath((location.state as any)?.from, HOME);
+  // Where to go after sign-in: the page the user asked for (same-app paths only), else
+  // their home page.
+  const target = safeReturnPath((location.state as any)?.from, homePath(user));
 
   // Someone who is already signed in is sent on to that page.
   if (isAuthenticated && !loading) {

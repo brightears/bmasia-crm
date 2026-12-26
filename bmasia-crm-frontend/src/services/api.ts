@@ -306,7 +306,7 @@ class ApiService {
   }
 
   async updateOpportunity(id: string, data: Partial<Opportunity>): Promise<Opportunity> {
-    const response = await authApi.put<Opportunity>(`/opportunities/${id}/`, data);
+    const response = await authApi.patch<Opportunity>(`/opportunities/${id}/`, data);
     return response.data;
   }
 

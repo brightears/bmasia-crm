@@ -30,7 +30,8 @@ import { Opportunity, Company, User, OpportunityActivity } from '../types';
 import ApiService from '../services/api';
 import ActivityForm from './ActivityForm';
 import CompanyTimeline from './timeline/CompanyTimeline';
-import { formatCurrency as formatCurrencyFn } from '../constants/entities';
+import { SERVICE_OPTIONS, currencyForEntity, dealMoney } from '../constants/entities';
+import { ClosingFields, DealCurrencyField, DealFields } from './OpportunityDealFields';
 import { logApiError } from '../utils/logApiError';
 import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
@@ -61,6 +62,7 @@ const leadSourceOptions = [
   'Direct Mail',
   'Webinar',
   'AI Research',
+  'Self sign-up',
   'Other',
 ];
 
@@ -191,6 +193,10 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
       newErrors.expected_value = 'Expected value cannot be negative';
     }
 
+    if (formData.stage === 'Lost' && formData.lost_reason === 'duplicate' && !formData.duplicate_of) {
+      newErrors.duplicate_of = 'Choose the deal that is kept';
+    }
+
     setErrors(newErrors);
     if (Object.keys(newErrors).length > 0) {
       // Scroll to first error field so user can see it
@@ -256,12 +262,10 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
     }
   };
 
-  const formatCurrency = (value: number): string => {
-    // Find the selected company for currency
-    const selectedCompany = companies.find(c => c.id === formData.company);
-    const entityForCurrency = selectedCompany?.billing_entity;
-    return formatCurrencyFn(value, entityForCurrency);
-  };
+  // The amounts are in the deal's own currency, else the billing entity's.
+  const currency = formData.currency
+    || currencyForEntity(companies.find(c => c.id === formData.company)?.billing_entity ?? formData.company_billing_entity);
+  const weighted = (formData.expected_value || 0) * (formData.probability || 0) / 100;
 
   const getSelectedStage = () => {
     return stageOptions.find(stage => stage.value === formData.stage);
@@ -372,8 +376,12 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
                   label="Service"
                   error={!!errors.service_type}
                 >
-                  <MenuItem value="soundtrack">Soundtrack</MenuItem>
-                  <MenuItem value="beatbreeze">Beat Breeze</MenuItem>
+                  {mode === 'edit' && <MenuItem value="">Not set</MenuItem>}
+                  {SERVICE_OPTIONS.filter((o) => o.value !== 'all' && o.value !== 'not_set').map((o) => (
+                    <MenuItem key={o.value} value={o.value}>
+                      {o.value === 'undecided' ? 'Undecided (looking at both)' : o.label}
+                    </MenuItem>
+                  ))}
                 </Select>
               </FormControl>
             </Grid>
@@ -435,6 +443,16 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
               />
             </Grid>
 
+            <ClosingFields formData={formData} onChange={handleInputChange} error={errors.duplicate_of} />
+
+            {/* Deal */}
+            <Grid item xs={12}>
+              <Typography variant="h6" gutterBottom color="primary" sx={{ mt: 2 }}>
+                Deal
+              </Typography>
+            </Grid>
+            <DealFields formData={formData} companies={companies} onChange={handleInputChange} />
+
             {/* Financial Information */}
             <Grid item xs={12}>
               <Typography variant="h6" gutterBottom color="primary" sx={{ mt: 2 }}>
@@ -445,13 +463,17 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
             <Grid item xs={12} sm={6}>
               <TextField
                 fullWidth
-                label="Expected Value"
+                label={`Expected Value (${currency})`}
                 type="number"
                 value={formData.expected_value || 0}
                 onChange={(e) => handleInputChange('expected_value', parseFloat(e.target.value) || 0)}
                 error={!!errors.expected_value}
-                helperText={errors.expected_value || `Weighted Value: ${formatCurrency((formData.expected_value || 0) * (formData.probability || 0) / 100)}`}
+                helperText={errors.expected_value || `Weighted Value: ${dealMoney(weighted, { effective_currency: currency })}`}
               />
+            </Grid>
+
+            <Grid item xs={12} sm={6}>
+              <DealCurrencyField formData={formData} companies={companies} onChange={handleInputChange} />
             </Grid>
 
             <Grid item xs={12} sm={6}>
@@ -555,6 +577,16 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
                     fullWidth: true,
                   },
                 }}
+              />
+            </Grid>
+
+            <Grid item xs={12}>
+              <TextField
+                fullWidth
+                label="Next step"
+                value={formData.next_step || ''}
+                onChange={(e) => handleInputChange('next_step', e.target.value)}
+                inputProps={{ maxLength: 255 }}
               />
             </Grid>
 

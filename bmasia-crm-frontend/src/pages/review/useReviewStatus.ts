@@ -30,11 +30,13 @@ const tabVisible = () => typeof document === 'undefined' || document.visibilityS
 /**
  * The menu entry's state: shown only when switched on, with the number of open suggestions.
  * While on, the count is read once a minute, and only while the tab is visible.
+ * With `ask` false nothing is read: the server refuses it to the user's role.
  */
-export const useReviewNavStatus = (pollMs = 60_000): { enabled: boolean; openCount: number } => {
+export const useReviewNavStatus = (ask = true, pollMs = 60_000): { enabled: boolean; openCount: number } => {
   const [state, setState] = useState({ enabled: false, openCount: 0 });
 
   useEffect(() => {
+    if (!ask) return undefined;
     let alive = true;
     let timer: ReturnType<typeof setInterval> | null = null;
     let on = false;
@@ -89,7 +91,7 @@ export const useReviewNavStatus = (pollMs = 60_000): { enabled: boolean; openCou
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener(REVIEW_CHANGED_EVENT, onChange);
     };
-  }, [pollMs]);
+  }, [ask, pollMs]);
 
   return state;
 };

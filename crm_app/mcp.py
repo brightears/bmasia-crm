@@ -377,13 +377,27 @@ class QuoteQuery(_CaseInsensitiveFilters, ModelQueryToolset):
 class OpportunityQuery(_CaseInsensitiveFilters, ModelQueryToolset):
     model = Opportunity
     fields = [
-        'id', 'name', 'company', 'stage', 'expected_value',
-        'probability', 'expected_close_date', 'lead_source', 'contact_method',
-        'last_contact_date', 'follow_up_date', 'pain_points', 'decision_criteria',
-        'notes', 'created_at', 'updated_at',
+        'id', 'name', 'company', 'stage', 'service_type', 'deal_kind', 'market', 'zone_count',
+        'expected_value', 'currency', 'probability', 'is_partner', 'partner_company',
+        'expected_close_date', 'actual_close_date', 'lost_reason', 'duplicate_of', 'lead_source', 'contact_method',
+        'last_contact_date', 'follow_up_date', 'next_step', 'competitors', 'pain_points',
+        'decision_criteria', 'notes', 'is_active', 'created_at', 'updated_at',
     ]
     search_fields = ['name', 'notes']
-    extra_instructions = "Stages: Contacted, Quotation Sent, Contract Sent, Won, Lost."
+    extra_instructions = (
+        "Stages: Contacted, Quotation Sent, Contract Sent, Won, Lost. Open deals are the first three "
+        "with is_active true; Won and Lost deals usually stay is_active. "
+        "service_type: soundtrack, beatbreeze, undecided (the customer is looking at both); empty = nobody "
+        "recorded it. deal_kind: new, expansion, renewal, prospecting. market: thailand, international; "
+        "empty = taken from the company's country. currency: USD, THB, SGD; empty = the billing entity's. "
+        "zone_count: leave empty when not known, never 0. is_partner: the company itself is or wants to be a "
+        "reseller; partner_company: the reseller who brought this customer. lead_source 'Self sign-up' puts "
+        "a deal in its own section of the sales overview. When you set Won or Lost, also send "
+        "actual_close_date (the real day) and, for Lost, lost_reason: no_reply, competitor, price, "
+        "project_stopped, requirement, declined, duplicate, other. For a second copy of a deal set duplicate_of "
+        "to the id of the deal that is kept and close it as Lost with lost_reason duplicate; it then counts in no "
+        "figure. Renewals and prospecting leads are reported apart from new business. A closed deal without "
+        "actual_close_date is in no month or year of the sales overview.")
 
 
 class TaskQuery(_CaseInsensitiveFilters, ModelQueryToolset):
@@ -884,11 +898,23 @@ def _guarded_version(value):
     return parsed.astimezone(timezone.utc)
 
 
+def takes_deal_out_of_new_business(fields):
+    """Whether a patch closes a deal, marks it as a second copy, or moves it to renewals or prospecting.
+
+    Each of these changes the open, won and lost figures, so an agent needs a person's word for
+    all of them, not only for Won and Lost.
+    """
+    return (fields.get('stage') in Opportunity.CLOSED_STAGES
+            or 'duplicate_of' in fields
+            or fields.get('lost_reason') == Opportunity.DUPLICATE
+            or fields.get('deal_kind') in Opportunity.SEPARATE_KINDS)
+
+
 def _guarded_commercial_authorization(collection, record_id, fields, raw):
     """Require an exact user-authorization binding for commercial closures."""
     sensitive = collection == 'opportunity' and (
-        bool({'expected_value', 'probability'} & set(fields))
-        or fields.get('stage') in {'Won', 'Lost'}
+        bool({'expected_value', 'currency', 'probability'} & set(fields))
+        or takes_deal_out_of_new_business(fields)
     )
     if not sensitive:
         return None
@@ -1347,8 +1373,11 @@ def update_record(
                 Renewed/Expired/Cancelled, quote Accepted/Rejected/Expired,
                 invoice Cancelled/Refunded; Paid cannot be set) and for price or issuer fields
                 on a Sent or Active contract. It also satisfies opportunity
-                value/probability and Won/Lost, which otherwise use
-                kind=explicit_user_commercial with source_thread_id.
+                value/currency/probability, Won/Lost, duplicate_of, lost_reason
+                duplicate and deal_kind renewal or prospecting, which otherwise
+                use kind=explicit_user_commercial with source_thread_id.
+                (Mark a duplicate with stage Lost, lost_reason duplicate and
+                duplicate_of in one update.)
               - Recording Sent (status=Sent plus sent_date only, Draft/null
                 before): kind=signed_contract_send_bookkeeping or
                 signed_quote_send_bookkeeping with the root-signed receipt, or

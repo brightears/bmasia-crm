@@ -1,6 +1,7 @@
 from django.db import models
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
+from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator, RegexValidator
 from django.utils import timezone
 from django.utils.text import slugify
@@ -8,6 +9,7 @@ from crm_app.dates import business_today
 from django.contrib.postgres.search import SearchVectorField, SearchVector
 from django.db.models import signals
 import uuid
+from decimal import Decimal
 
 
 class TimestampedModel(models.Model):
@@ -80,6 +82,9 @@ class User(AbstractUser):
         ('Music', 'Music Design'),
         ('Admin', 'Admin'),
     ]
+    TEAM_CHOICES = ROLE_CHOICES  # who tickets and email templates can belong to
+    # BMAsia's owners: they read, and change nothing (crm_app/read_only_role.py).
+    ROLE_CHOICES = [*ROLE_CHOICES, ('Owner', 'Owner (read only)')]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='Sales')
@@ -116,6 +121,13 @@ class User(AbstractUser):
 
     def __str__(self):
         return f"{self.username} ({self.role})"
+
+    def save(self, *args, **kwargs):
+        if self.role == 'Owner':  # a read-only account has no admin rights
+            self.is_staff = self.is_superuser = False
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = {*kwargs['update_fields'], 'is_staff', 'is_superuser'}
+        super().save(*args, **kwargs)
 
     def has_role(self, role):
         """Check if user has specific role"""
@@ -692,8 +704,57 @@ class AgentRequest(models.Model):
 
 
 # Sales Funnel Models
+class OpportunityQuerySet(models.QuerySet):
+    def counted(self):
+        """Deals that may appear in a figure: not archived and not a second copy of another deal."""
+        return self.filter(is_active=True, duplicate_of__isnull=True).exclude(lost_reason=Opportunity.DUPLICATE)
+
+    def open(self):
+        """Counted deals still being worked on: not won and not lost."""
+        return self.counted().exclude(stage__in=Opportunity.CLOSED_STAGES)
+
+    def new_business(self):
+        """Without renewals and cold prospecting leads, which are reported on their own."""
+        return self.exclude(deal_kind__in=Opportunity.SEPARATE_KINDS)
+
+    def visible_to(self, user):
+        """The deals a user may see: the Sales role sees its own, everyone else sees all."""
+        return self.filter(owner=user) if user.role == 'Sales' else self
+
+    def with_currency(self):
+        """Adds ``deal_currency``, the same rule as ``Opportunity.effective_currency``."""
+        return self.annotate(deal_currency=models.Case(
+            models.When(~models.Q(currency=''), then=models.F('currency')),
+            models.When(company__billing_entity=Opportunity.THAI_ENTITY, then=models.Value('THB')),
+            default=models.Value('USD'), output_field=models.CharField(),
+        ))
+
+    def value_by_currency(self, weighted=False):
+        """``[{'currency': 'THB', 'total': '108000.00'}, ...]``, never added across currencies.
+
+        A deal without an amount, or worth zero, does not bring its currency into the list.
+        ``weighted`` multiplies each amount by the deal's probability.
+        """
+        amount, deals = models.F('expected_value'), self.order_by().with_currency().filter(expected_value__isnull=False)
+        deals = deals.exclude(expected_value=0)
+        if weighted:
+            amount, deals = amount * models.F('probability') / Decimal('100'), deals.exclude(probability=0)
+        total = models.Sum(models.ExpressionWrapper(amount, output_field=models.DecimalField(
+            max_digits=20, decimal_places=4)))
+        rows = deals.values('deal_currency').annotate(total=total).order_by('deal_currency')
+        return [{'currency': row['deal_currency'], 'total': str(row['total'].quantize(Decimal('0.01')))}
+                for row in rows]
+
+
 class Opportunity(TimestampedModel):
     """Enhanced Opportunity model with better tracking and analytics"""
+    CLOSED_STAGES = ('Won', 'Lost')
+    OPEN_STAGES = ('Contacted', 'Quotation Sent', 'Contract Sent')
+    THAI_ENTITY = 'BMAsia (Thailand) Co., Ltd.'
+    SELF_SIGNUP = 'Self sign-up'
+    DUPLICATE = 'duplicate'
+    SEPARATE_KINDS = ('renewal', 'prospecting')  # never in the open, won and lost totals of new business
+
     STAGE_CHOICES = [
         ('Contacted', 'Contacted'),
         ('Quotation Sent', 'Quotation Sent'),
@@ -714,6 +775,7 @@ class Opportunity(TimestampedModel):
         ('Direct Mail', 'Direct Mail'),
         ('Webinar', 'Webinar'),
         ('AI Research', 'AI Research'),
+        ('Self sign-up', 'Self sign-up'),
         ('Other', 'Other'),
     ]
 
@@ -733,14 +795,57 @@ class Opportunity(TimestampedModel):
     SERVICE_TYPE_CHOICES = [
         ('soundtrack', 'Soundtrack'),
         ('beatbreeze', 'Beat Breeze'),
+        ('undecided', 'Undecided'),  # the customer is looking at both; blank means nobody recorded it
+    ]
+
+    MARKET_CHOICES = [
+        ('thailand', 'Thailand'),
+        ('international', 'International'),
+    ]
+
+    CURRENCY_CHOICES = [
+        ('USD', 'USD - US Dollar'),
+        ('THB', 'THB - Thai Baht'),
+        ('SGD', 'SGD - Singapore Dollar'),
+    ]
+
+    DEAL_KIND_CHOICES = [
+        ('new', 'New sale'),
+        ('expansion', 'More zones or locations'),
+        ('renewal', 'Renewal'),
+        ('prospecting', 'Prospecting lead'),
+    ]
+
+    LOST_REASON_CHOICES = [
+        ('no_reply', 'No reply'),
+        ('competitor', 'Chose another supplier'),
+        ('price', 'Price'),
+        ('project_stopped', 'Project stopped or postponed'),
+        ('requirement', 'We could not meet a requirement'),
+        ('declined', 'Customer said no'),
+        ('duplicate', 'Duplicate of another deal'),  # not a loss: left out of every figure
+        ('other', 'Other'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name='opportunities')
     name = models.CharField(max_length=255)
     service_type = models.CharField(max_length=20, choices=SERVICE_TYPE_CHOICES, blank=True, null=True, help_text="Primary service/product for this opportunity")
+    # The new columns keep a default in the database, so the previous version can still add a deal.
+    deal_kind = models.CharField(max_length=20, choices=DEAL_KIND_CHOICES, blank=True, default='', db_default='',
+                                 help_text="Blank = not set")
+    market = models.CharField(max_length=20, choices=MARKET_CHOICES, blank=True, default='', db_default='',
+                              help_text="Blank = taken from the company's country")
+    zone_count = models.PositiveIntegerField(null=True, blank=True, help_text="Zones in this deal; blank = not known")
+    is_partner = models.BooleanField(default=False, db_default=False,
+                                     help_text="The company is, or wants to become, a reseller or partner")
+    partner_company = models.ForeignKey(Company, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='partner_opportunities',
+                                        help_text="The reseller or partner who brought this customer")
     stage = models.CharField(max_length=50, choices=STAGE_CHOICES, default='Contacted')
     expected_value = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    currency = models.CharField(max_length=3, choices=CURRENCY_CHOICES, blank=True, default='', db_default='',
+                                help_text="Currency of the expected value; blank = the billing entity's currency")
     probability = models.IntegerField(default=0, help_text="Probability of closing (0-100%)")
     owner = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='opportunities')
     lead_source = models.CharField(max_length=50, choices=LEAD_SOURCE_CHOICES, blank=True)
@@ -748,13 +853,21 @@ class Opportunity(TimestampedModel):
     last_contact_date = models.DateField(null=True, blank=True)
     follow_up_date = models.DateField(null=True, blank=True)
     expected_close_date = models.DateField(null=True, blank=True)
-    actual_close_date = models.DateField(null=True, blank=True)
+    actual_close_date = models.DateField(null=True, blank=True)  # the day it was won or lost
+    lost_reason = models.CharField(max_length=20, choices=LOST_REASON_CHOICES, blank=True, default='', db_default='')
+    duplicate_of = models.ForeignKey('self', on_delete=models.RESTRICT, null=True, blank=True,
+                                     related_name='duplicates',
+                                     help_text="The deal that is kept when this one is a second copy")
+    next_step = models.CharField(max_length=255, blank=True, default='', db_default='',
+                                 help_text="One line: what happens next")
     notes = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
     competitors = models.CharField(max_length=500, blank=True, help_text="Comma-separated competitor names")
     pain_points = models.TextField(blank=True)
     decision_criteria = models.TextField(blank=True)
     stage_changed_at = models.DateTimeField(null=True, blank=True, help_text="Timestamp of last stage change")
+
+    objects = OpportunityQuerySet.as_manager()
 
     class Meta:
         ordering = ['-expected_value', '-created_at']
@@ -764,9 +877,52 @@ class Opportunity(TimestampedModel):
             models.Index(fields=['company', 'is_active']),
             models.Index(fields=['service_type', 'stage']),
         ]
-    
+        constraints = [
+            models.CheckConstraint(condition=~models.Q(duplicate_of=models.F('id')),
+                                   name='opportunity_not_duplicate_of_itself'),
+        ]
+
     def __str__(self):
         return f"{self.name} - {self.company.name} ({self.stage})"
+
+    def duplicate_problem(self):
+        """What contradicts itself in the duplicate mark, as ``{field: message}``, or None.
+
+        A second copy is Lost, has the reason "duplicate" and names the deal that is kept, and
+        the kept deal is itself counted. Anything less would take a real deal out of the figures.
+        """
+        copies = Opportunity.objects.filter(duplicate_of=self.pk)
+        if not self.is_active and copies.exists():
+            return {'is_active': 'Other deals are marked as duplicates of this one, so it cannot be archived. '
+                                 'Point them to another deal first.'}
+        kept = self.duplicate_of
+        if self.stage != 'Lost':
+            return None  # save() clears the mark
+        if kept is None:
+            return {'duplicate_of': 'Choose the deal that is kept.'} if self.lost_reason == self.DUPLICATE else None
+        if self.lost_reason != self.DUPLICATE:
+            return {'lost_reason': 'A deal that is a duplicate of another has the reason "duplicate". '
+                                   'Set both together or clear both.'}
+        if kept.pk == self.pk:
+            return {'duplicate_of': 'A deal cannot be a duplicate of itself.'}
+        if kept.is_duplicate:
+            return {'duplicate_of': 'That deal is itself marked as a duplicate. Choose the deal that is kept.'}
+        if not kept.is_active:
+            return {'duplicate_of': 'That deal is archived. Choose the deal that is kept.'}
+        if copies.exists():
+            return {'duplicate_of': 'Other deals are marked as duplicates of this one. '
+                                    'Point them to the kept deal first.'}
+        return None
+
+    def clean(self):
+        super().clean()
+        problem = self.duplicate_problem()
+        if problem:
+            raise ValidationError(problem)
+
+    @property
+    def is_duplicate(self):
+        return self.duplicate_of_id is not None or self.lost_reason == self.DUPLICATE
     
     @property
     def weighted_value(self):
@@ -774,7 +930,30 @@ class Opportunity(TimestampedModel):
         if self.expected_value and self.probability:
             return (self.expected_value * self.probability) / 100
         return 0
-    
+
+    @property
+    def effective_currency(self):
+        """The currency set on the deal, else the one its company is billed in."""
+        return self.currency or ('THB' if self.company.billing_entity == self.THAI_ENTITY else 'USD')
+
+    @property
+    def effective_market(self):
+        """The market set on the deal, else the company's country, else its billing entity."""
+        if self.market:
+            return self.market
+        country = (self.company.country or '').strip().lower()
+        thai = country == 'thailand' if country else self.company.billing_entity == self.THAI_ENTITY
+        return 'thailand' if thai else 'international'
+
+    @property
+    def section(self):
+        """The one section of the Sales page this deal belongs to."""
+        if self.deal_kind in self.SEPARATE_KINDS:
+            return {'renewal': 'renewals', 'prospecting': 'prospects'}[self.deal_kind]
+        if self.is_partner:
+            return 'partners'
+        return 'signups' if self.lead_source == self.SELF_SIGNUP else 'sales'
+
     def save(self, *args, **kwargs):
         if self.pk:
             try:
@@ -785,6 +964,11 @@ class Opportunity(TimestampedModel):
                 pass
         if not self.stage_changed_at:
             self.stage_changed_at = timezone.now()
+        if self.stage != 'Lost' and (self.lost_reason or self.duplicate_of_id):
+            # Won or open again: it was not lost, and it is no longer a second copy.
+            self.lost_reason, self.duplicate_of = '', None
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = {*kwargs['update_fields'], 'lost_reason', 'duplicate_of'}
         super().save(*args, **kwargs)
 
     @property
@@ -2256,7 +2440,7 @@ class EmailTemplate(TimestampedModel):
     is_active = models.BooleanField(default=True)
     
     # Template metadata
-    department = models.CharField(max_length=20, choices=User.ROLE_CHOICES, blank=True)
+    department = models.CharField(max_length=20, choices=User.TEAM_CHOICES, blank=True)
     notes = models.TextField(blank=True, help_text="Internal notes about when to use this template")
     
     class Meta:
@@ -2895,7 +3079,19 @@ class Quote(TimestampedModel):
             region = document_region(self)
             self.quote_number = DocumentSequence.get_next_number(region, 'QT')
 
+        update_fields = kwargs.get('update_fields')
+        attached = (
+            self.opportunity_id and self.quote_type != 'renewal'
+            and (update_fields is None or 'opportunity' in update_fields)
+            and not type(self).objects.filter(pk=self.pk, opportunity=self.opportunity_id).exists()
+        )
         super().save(*args, **kwargs)
+        if attached:
+            # A quote makes a cold prospecting lead a real deal; the owners' figures count it from now on.
+            lead = Opportunity.objects.filter(pk=self.opportunity_id, deal_kind='prospecting').first()
+            if lead:
+                lead.deal_kind = 'new'
+                lead.save(update_fields=['deal_kind', 'updated_at'])
 
 
 class QuoteLineItem(TimestampedModel):
@@ -3536,7 +3732,7 @@ class Ticket(TimestampedModel):
     )
     assigned_team = models.CharField(
         max_length=20,
-        choices=User.ROLE_CHOICES,
+        choices=User.TEAM_CHOICES,
         blank=True,
         help_text="Team responsible for this ticket"
     )

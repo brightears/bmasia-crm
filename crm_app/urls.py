@@ -12,6 +12,7 @@ from .cara_care_writes import CaraCareSummaryView, CaraTouchCreateView
 from .music_assistant_api import COLLECTIONS, MusicAssistantCapabilitiesView, MusicAssistantCollectionView
 from .timeline_views import CompanyTimelineView
 from .renewals_views import RenewalsView
+from .sales_overview_views import SalesDealsView, SalesOverviewView
 from .winback_views import ChurnInsightReportViewSet, WinBackCandidateViewSet
 from .data_quality_views import DataQualityCheckView, DataQualitySummaryView
 
@@ -149,6 +150,9 @@ urlpatterns = [
     # Read-only data-quality checks (Today's "Needs fixing" card and page).
     path('v1/data-quality/', DataQualitySummaryView.as_view(), name='data-quality'),
     path('v1/data-quality/<slug:key>/', DataQualityCheckView.as_view(), name='data-quality-check'),
+    # The Sales page and the deal lists behind its figures (read-only); see sales_overview_views.py.
+    path('v1/sales-overview/', SalesOverviewView.as_view(), name='sales-overview'),
+    path('v1/sales-overview/deals/', SalesDealsView.as_view(), name='sales-overview-deals'),
     path('v1/', include(router.urls)),
 
     # Authentication endpoints

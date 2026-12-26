@@ -17,7 +17,7 @@ import {
  */
 
 /** Server roles, Admin last (kept for callers that list roles). */
-export const ROLE_HIERARCHY = ['Sales', 'Finance', 'Tech', 'Music', 'Admin'] as const;
+export const ROLE_HIERARCHY = ['Owner', 'Sales', 'Finance', 'Tech', 'Music', 'Admin'] as const;
 
 const VERBS = ['view', 'create', 'edit', 'edit_own', 'edit_all', 'delete'];
 

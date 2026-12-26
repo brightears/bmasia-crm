@@ -8,15 +8,20 @@
  * map its menu path in MENU_PATH_MODULE. A menu path that is not mapped shows for Admin only.
  */
 
-export const SERVER_ROLES = ['Admin', 'Sales', 'Finance', 'Tech', 'Music'] as const;
+export const SERVER_ROLES = ['Admin', 'Sales', 'Finance', 'Tech', 'Music', 'Owner'] as const;
 export type ServerRole = (typeof SERVER_ROLES)[number];
 
 /** Any signed-in user, including one whose account has no role yet. */
 export const ANYONE = 'anyone' as const;
+/** The same without the owners, who have totals only. */
+const ANYONE_BUT_OWNERS = 'anyone-but-owners' as const;
 
-type Audience = typeof ANYONE | readonly ServerRole[];
+type Audience = typeof ANYONE | typeof ANYONE_BUT_OWNERS | readonly ServerRole[];
 
-const EVERY_ROLE: readonly ServerRole[] = SERVER_ROLES;
+/** The people who work in the CRM. */
+const TEAM: readonly ServerRole[] = ['Admin', 'Sales', 'Finance', 'Tech', 'Music'];
+/** The company's owners: the sales totals and their own profile. The server refuses them everything else. */
+const OWNER: readonly ServerRole[] = ['Owner'];
 const ADMIN: readonly ServerRole[] = ['Admin'];
 const FINANCE: readonly ServerRole[] = ['Admin', 'Finance'];
 const SALES: readonly ServerRole[] = ['Admin', 'Sales'];
@@ -25,14 +30,17 @@ const SUPPORT: readonly ServerRole[] = ['Admin', 'Sales', 'Tech', 'Music'];
 
 /** Page modules, as used by `<ProtectedRoute requiredModule=…>` and the search sources. */
 export const MODULE_ROLES = {
-  today: ANYONE,
+  today: ANYONE_BUT_OWNERS, // also the Needs fixing lists
   profile: ANYONE,
-  dashboard: EVERY_ROLE,
-  companies: EVERY_ROLE,
-  contacts: EVERY_ROLE,
-  contracts: EVERY_ROLE,
-  tasks: EVERY_ROLE,
-  opportunities: COMMERCIAL, // also AI email drafts
+  dashboard: TEAM,
+  companies: TEAM,
+  contacts: TEAM,
+  contracts: TEAM,
+  tasks: TEAM,
+  'sales-overview': [...COMMERCIAL, ...OWNER],
+  'sales-deals': COMMERCIAL, // the deals behind a figure of the sales overview
+  opportunities: COMMERCIAL,
+  'ai-drafts': COMMERCIAL,
   quotes: COMMERCIAL,
   targets: COMMERCIAL,
   invoices: COMMERCIAL,
@@ -45,9 +53,9 @@ export const MODULE_ROLES = {
   'contract-templates': SALES,
   'seasonal-dates': ADMIN,
   users: ADMIN,
-  // The Review page: every real role may open it; the server's reviewer list decides who can act
+  // The Review page: everyone on the team may open it; the server's reviewer list decides who can act
   // (everyone else sees it read-only, with no count).
-  review: EVERY_ROLE,
+  review: TEAM,
 };
 
 export type PageModule = keyof typeof MODULE_ROLES;
@@ -59,6 +67,8 @@ void _modulesAreAudiences;
 export const ACTION_ROLES = {
   /** Mark as paid, issue a receipt, export to QuickBooks. */
   'invoice-money': FINANCE,
+  /** Create, change, close or delete an opportunity, and add records to it. */
+  'opportunity-edit': COMMERCIAL,
 };
 
 export type PageAction = keyof typeof ACTION_ROLES;
@@ -70,12 +80,13 @@ export const MENU_PATH_MODULE: Record<string, PageModule> = {
   '/dashboard': 'dashboard',
   '/companies': 'companies',
   '/contacts': 'contacts',
+  '/sales': 'sales-overview',
   '/opportunities': 'opportunities',
   '/quotes': 'quotes',
   '/contracts': 'contracts',
   '/renewals': 'contracts',
   '/tasks': 'tasks',
-  '/ai-drafts': 'opportunities',
+  '/ai-drafts': 'ai-drafts',
   '/win-back': 'win-back',
   '/research-leads': 'prospect-sequences',
   '/targets': 'targets',
@@ -115,6 +126,7 @@ export const hasNoRole = (user: RoleHolder | null | undefined): boolean => !!use
 const admits = (audience: Audience, user: RoleHolder | null | undefined): boolean => {
   if (!user || user.is_active === false) return false;
   if (audience === ANYONE) return true;
+  if (audience === ANYONE_BUT_OWNERS) return user.role !== 'Owner';
   return isServerRole(user.role) && audience.includes(user.role);
 };
 
@@ -131,6 +143,12 @@ export const canSeeMenuPath = (user: RoleHolder | null | undefined, path: string
   const module = MENU_PATH_MODULE[path];
   return module ? canOpenModule(user, module) : admits(ADMIN, user);
 };
+
+/** An owner of the company: totals only. */
+export const isOwner = (user: RoleHolder | null | undefined): boolean => user?.role === 'Owner';
+
+/** Where the app opens after sign-in: the sales figures for an owner, Today for everyone else. */
+export const homePath = (user: RoleHolder | null | undefined): string => (isOwner(user) ? '/sales' : '/today');
 
 /** The modules a role may open, for tests and for the role overview. */
 export const modulesFor = (role: string | null | undefined): PageModule[] =>

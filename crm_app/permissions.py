@@ -41,6 +41,7 @@ FINANCE_ROLES = ('Finance', 'Admin')
 SALES_ROLES = ('Sales', 'Admin')
 TECH_ROLES = ('Tech', 'Admin')
 ADMIN_ROLES = ('Admin',)
+OWNER_ROLE = 'Owner'  # sales totals only; see crm_app/read_only_role.py
 
 
 class HasRole(permissions.BasePermission):
@@ -75,6 +76,19 @@ class IsFinanceOrAdmin(HasRole):
 class IsSalesOrAdmin(HasRole):
     roles = SALES_ROLES
     message = 'This is available to the Sales and Admin roles.'
+
+
+class CanReadSales(HasRole):
+    """The Sales page. Sales users get their own deals there, as on the Opportunities page."""
+
+    roles = ('Admin', 'Sales', 'Finance')
+    message = 'The sales overview is available to the Sales, Finance, Admin and Owner roles.'
+
+
+class CanReadSalesTotals(CanReadSales):
+    """The sales overview without its deal lists: an owner gets the totals (``build_owner_totals``)."""
+
+    roles = (*CanReadSales.roles, OWNER_ROLE)
 
 
 class IsAdminRole(HasRole):

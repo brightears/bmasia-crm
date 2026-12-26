@@ -32,8 +32,8 @@ import {
 } from '@mui/icons-material';
 import { Opportunity } from '../types';
 import ApiService from '../services/api';
-import { formatCurrency as formatCurrencyFn, getServiceLabel } from '../constants/entities';
-import { formatDate as formatDisplayDate, formatMoney } from '../theme';
+import { DEAL_KIND_OPTIONS, currencyForEntity, dealMoney, getServiceLabel } from '../constants/entities';
+import { formatDate as formatDisplayDate, formatMoney, totalsByCurrency } from '../theme';
 import { brand, status } from '../theme';
 import { ProductChip } from './ui';
 import { logApiError } from '../utils/logApiError';
@@ -43,9 +43,12 @@ interface OpportunityPipelineProps {
   onOpportunityUpdate: (opportunity: Opportunity) => void;
   onOpportunityEdit: (opportunity: Opportunity) => void;
   loading?: boolean;
-  entityFilter?: string;
+  /** Hides editing and dragging. */
+  readOnly?: boolean;
   /** How many opportunities match the filters on the server; more than were loaded means the board is cut off. */
   totalCount?: number;
+  /** The kind-of-deal filter. On renewals or prospecting leads the summary is about those. */
+  kind?: string;
 }
 
 interface StageColumn {
@@ -53,15 +56,17 @@ interface StageColumn {
   label: string;
   color: string;
   opportunities: Opportunity[];
-  totalValue: number;
-  weightedValue: number;
+  /** One line per currency. */
+  totalValue: string[];
+  weightedValue: string[];
 }
 
 interface OpportunityDetailDialogProps {
   opportunity: Opportunity | null;
   open: boolean;
   onClose: () => void;
-  onEdit: (opportunity: Opportunity) => void;
+  /** Absent when the person may only read. */
+  onEdit?: (opportunity: Opportunity) => void;
 }
 
 const stageConfig = [
@@ -72,6 +77,26 @@ const stageConfig = [
   { id: 'Won', label: 'Won', color: status.success.main },
   { id: 'Lost', label: 'Lost', color: status.error.main },
 ];
+
+/** The amounts of some deals, one line per currency; currencies are never added together. */
+const moneyByCurrency = (deals: Opportunity[], field: 'expected_value' | 'weighted_value'): string[] => {
+  const totals = totalsByCurrency(deals.filter((d) => Number(d[field])).map((d) => ({
+    amount: d[field],
+    currency: d.effective_currency || currencyForEntity(d.company_billing_entity),
+  })));
+  return totals.length ? totals.map(([currency, total]) => formatMoney(Math.round(total), currency)) : ['No value'];
+};
+
+const MoneyLines: React.FC<{ lines: string[] }> = ({ lines }) => (
+  <>
+    {lines.map((line, i) => (
+      <Box key={line} component="span" sx={{ display: 'block', fontSize: i ? '1.25rem' : undefined }}>{line}</Box>
+    ))}
+  </>
+);
+
+/** Renewals and prospecting leads are on the board but not in the pipeline total, as on the Sales page. */
+const isNewBusiness = (deal: Opportunity) => deal.deal_kind !== 'renewal' && deal.deal_kind !== 'prospecting';
 
 const OpportunityDetailDialog: React.FC<OpportunityDetailDialogProps> = ({
   opportunity,
@@ -92,9 +117,11 @@ const OpportunityDetailDialog: React.FC<OpportunityDetailDialogProps> = ({
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Typography variant="h6">{opportunity.name}</Typography>
           <Box>
-            <IconButton onClick={() => onEdit(opportunity)} size="small" sx={{ mr: 1 }}>
-              <EditIcon />
-            </IconButton>
+            {onEdit && (
+              <IconButton onClick={() => onEdit(opportunity)} size="small" sx={{ mr: 1 }} aria-label="Edit">
+                <EditIcon />
+              </IconButton>
+            )}
             <IconButton onClick={onClose} size="small">
               <CloseIcon />
             </IconButton>
@@ -135,10 +162,10 @@ const OpportunityDetailDialog: React.FC<OpportunityDetailDialogProps> = ({
               </Typography>
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
                 <MoneyIcon sx={{ mr: 1, color: 'text.secondary' }} />
-                <Typography><strong>Expected Value:</strong> {formatCurrencyFn(opportunity.expected_value || 0, opportunity.company_billing_entity)}</Typography>
+                <Typography><strong>Expected Value:</strong> {dealMoney(opportunity.expected_value, opportunity)}</Typography>
               </Box>
               <Typography><strong>Probability:</strong> {opportunity.probability}%</Typography>
-              <Typography><strong>Weighted Value:</strong> {formatCurrencyFn(opportunity.weighted_value || 0, opportunity.company_billing_entity)}</Typography>
+              <Typography><strong>Weighted Value:</strong> {dealMoney(opportunity.weighted_value, opportunity)}</Typography>
             </Box>
           </Grid>
 
@@ -200,7 +227,7 @@ const OpportunityDetailDialog: React.FC<OpportunityDetailDialogProps> = ({
 const OpportunityCard: React.FC<{
   opportunity: Opportunity;
   onView: (opportunity: Opportunity) => void;
-  onEdit: (opportunity: Opportunity) => void;
+  onEdit?: (opportunity: Opportunity) => void;
   onStageChange: (opportunityId: string, newStage: string) => void;
 }> = ({ opportunity, onView, onEdit, onStageChange }) => {
   const theme = useTheme();
@@ -250,7 +277,7 @@ const OpportunityCard: React.FC<{
     <Card 
       sx={{ 
         mb: 1, 
-        cursor: 'grab',
+        cursor: onEdit ? 'grab' : 'default',
         transition: 'border-color 120ms, box-shadow 120ms',
         boxShadow: draggedOver ? theme.shadows[4] : 'none',
         borderLeft: `3px solid ${stageColor}`,
@@ -259,10 +286,10 @@ const OpportunityCard: React.FC<{
           borderLeftColor: stageColor,
         },
         '&:active': {
-          cursor: 'grabbing',
+          cursor: onEdit ? 'grabbing' : 'default',
         }
       }}
-      draggable
+      draggable={!!onEdit}
       onDragStart={handleDragStart}
       onDragEnd={() => setDraggedOver(false)}
     >
@@ -271,7 +298,7 @@ const OpportunityCard: React.FC<{
           <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>
             {opportunity.name}
           </Typography>
-          <DragIcon sx={{ color: 'text.disabled', fontSize: 16, ml: 1 }} />
+          {onEdit && <DragIcon sx={{ color: 'text.disabled', fontSize: 16, ml: 1 }} />}
         </Box>
         
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -286,7 +313,7 @@ const OpportunityCard: React.FC<{
 
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
           <Typography variant="body2" sx={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-            {formatCurrencyFn(opportunity.expected_value || 0, opportunity.company_billing_entity)}
+            {dealMoney(opportunity.expected_value, opportunity)}
           </Typography>
           <Chip label={`${opportunity.probability}%`} size="small" variant="outlined" />
         </Box>
@@ -347,17 +374,19 @@ const OpportunityCard: React.FC<{
                 <VisibilityIcon sx={{ fontSize: 16 }} />
               </IconButton>
             </Tooltip>
-            <Tooltip title="Edit">
-              <IconButton
-                size="small"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEdit(opportunity);
-                }}
-              >
-                <EditIcon sx={{ fontSize: 16 }} />
-              </IconButton>
-            </Tooltip>
+            {onEdit && (
+              <Tooltip title="Edit">
+                <IconButton
+                  size="small"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEdit(opportunity);
+                  }}
+                >
+                  <EditIcon sx={{ fontSize: 16 }} />
+                </IconButton>
+              </Tooltip>
+            )}
           </Box>
         </Box>
       </CardContent>
@@ -370,8 +399,9 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
   onOpportunityUpdate,
   onOpportunityEdit,
   loading = false,
-  entityFilter,
+  readOnly = false,
   totalCount,
+  kind,
 }) => {
   const [selectedOpportunity, setSelectedOpportunity] = useState<Opportunity | null>(null);
   const [detailDialogOpen, setDetailDialogOpen] = useState(false);
@@ -379,13 +409,15 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState('');
 
+  // Archived deals and second copies of a deal are not on the board.
+  const board = opportunities.filter((o) => o.is_active && !o.is_duplicate);
+
   const organizeOpportunitiesByStage = (): StageColumn[] => {
     return stageConfig.map(stage => {
-      const stageOpportunities = opportunities.filter(opp => opp.stage === stage.id);
-      // The API sends amounts as text ("18500.00"): convert before adding, or the sum becomes text.
-      const totalValue = stageOpportunities.reduce((sum, opp) => sum + Number(opp.expected_value || 0), 0);
-      const weightedValue = stageOpportunities.reduce((sum, opp) => sum + Number(opp.weighted_value || 0), 0);
-      
+      const stageOpportunities = board.filter(opp => opp.stage === stage.id);
+      const totalValue = moneyByCurrency(stageOpportunities, 'expected_value');
+      const weightedValue = moneyByCurrency(stageOpportunities, 'weighted_value');
+
       return {
         id: stage.id,
         label: stage.label,
@@ -442,8 +474,12 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
   };
 
   const stages = organizeOpportunitiesByStage();
-  const totalPipelineValue = stages.reduce((sum, stage) => sum + stage.totalValue, 0);
-  const totalWeightedValue = stages.reduce((sum, stage) => sum + stage.weightedValue, 0);
+  // A won or lost deal is no longer in the pipeline.
+  const allOpen = board.filter((o) => o.stage !== 'Won' && o.stage !== 'Lost');
+  // Renewals and prospecting leads are summed up only when the filter asks for them by name.
+  const separateKind = DEAL_KIND_OPTIONS.find((o) => o.value === kind && !isNewBusiness({ deal_kind: o.value } as Opportunity));
+  const openDeals = separateKind ? allOpen : allOpen.filter(isNewBusiness);
+  const leftOut = allOpen.length - openDeals.length;
 
   if (loading) {
     return (
@@ -472,28 +508,34 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
       {/* Pipeline Summary */}
       <Paper sx={{ p: 3, mb: 3 }}>
         <Typography variant="h6" gutterBottom>
-          Pipeline Summary
+          Pipeline Summary{separateKind ? `: ${separateKind.label}` : ''}
         </Typography>
+        {leftOut > 0 && (
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            {leftOut} open {leftOut === 1 ? 'renewal or prospecting lead is' : 'renewals and prospecting leads are'} on the
+            board but not in these totals.
+          </Typography>
+        )}
         <Grid container spacing={3}>
           <Grid item xs={12} sm={4}>
             <Typography variant="h4" color="primary">
-              {opportunities.length}
+              {openDeals.length}
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Total Opportunities
+              Open Opportunities
             </Typography>
           </Grid>
           <Grid item xs={12} sm={4}>
             <Typography variant="h4" color="primary">
-              {formatCurrencyFn(totalPipelineValue, entityFilter)}
+              <MoneyLines lines={moneyByCurrency(openDeals, 'expected_value')} />
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              Total Pipeline Value
+              Open Pipeline Value
             </Typography>
           </Grid>
           <Grid item xs={12} sm={4}>
             <Typography variant="h4" color="primary">
-              {formatCurrencyFn(totalWeightedValue, entityFilter)}
+              <MoneyLines lines={moneyByCurrency(openDeals, 'weighted_value')} />
             </Typography>
             <Typography variant="body2" color="text.secondary">
               Weighted Pipeline Value
@@ -544,10 +586,10 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
               </Box>
               
               <Typography variant="body2" color="text.secondary">
-                {formatCurrencyFn(stage.totalValue, entityFilter)} total
+                {stage.totalValue.join(' + ')} total
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                {formatCurrencyFn(stage.weightedValue, entityFilter)} weighted
+                {stage.weightedValue.join(' + ')} weighted
               </Typography>
             </Box>
 
@@ -565,7 +607,7 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
                     borderRadius: 1
                   }}
                 >
-                  Drop opportunities here
+                  {readOnly ? 'No opportunities' : 'Drop opportunities here'}
                 </Typography>
               ) : (
                 stage.opportunities.map((opportunity) => (
@@ -573,7 +615,7 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
                     key={opportunity.id}
                     opportunity={opportunity}
                     onView={handleOpportunityView}
-                    onEdit={onOpportunityEdit}
+                    onEdit={readOnly ? undefined : onOpportunityEdit}
                     onStageChange={(id: string, stage: string) => handleStageChange(id, stage as 'Contacted' | 'Quotation Sent' | 'Contract Sent' | 'Won' | 'Lost')}
                   />
                 ))
@@ -591,7 +633,7 @@ const OpportunityPipeline: React.FC<OpportunityPipelineProps> = ({
           setDetailDialogOpen(false);
           setSelectedOpportunity(null);
         }}
-        onEdit={(opportunity) => {
+        onEdit={readOnly ? undefined : (opportunity) => {
           setDetailDialogOpen(false);
           setSelectedOpportunity(null);
           onOpportunityEdit(opportunity);

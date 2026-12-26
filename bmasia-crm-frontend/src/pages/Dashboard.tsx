@@ -55,6 +55,7 @@ import { EntityFilter, DEFAULT_ENTITY, ENTITY_OPTIONS, formatCurrency, currencyF
 import { useAuth } from '../contexts/AuthContext';
 import { PageHeader, SectionCard } from '../components/ui';
 import { brand, status, formatMoney } from '../theme';
+import { canOpenModule } from '../utils/access';
 import { moneyLines, negativeMoneyLines, revenueChange, trendCurrencies, trendSeries } from './dashboardMoney';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
 import { logApiError } from '../utils/logApiError';
@@ -287,15 +288,15 @@ const Dashboard: React.FC = () => {
       tone: 'success',
     },
     {
-      title: 'Active Pipeline',
-      // Opportunities have no currency of their own; their values are in the entity's currency.
-      lines: [formatCurrency(stats.opportunities_value, entityFilter)],
-      subtitle: [`${stats.active_opportunities} opportunities`],
+      // Not won, not lost and active; renewals and prospecting leads are counted apart.
+      title: 'Open Pipeline',
+      lines: moneyLines(stats.opportunities_value_by_currency, stats.opportunities_value, entityFilter),
+      subtitle: [`${stats.active_opportunities} open ${stats.active_opportunities === 1 ? 'opportunity' : 'opportunities'}`],
       icon: <Handshake />,
       tone: 'info',
     },
     {
-      title: 'Win Rate',
+      title: 'Win Rate, All Years',
       lines: [`${winRate.toFixed(1)}%`],
       trend: { value: winRateChange, label: 'vs last month', isPositive: winRateChange >= 0 },
       icon: <EmojiEvents />,
@@ -356,7 +357,11 @@ const Dashboard: React.FC = () => {
   const pipelineData = Object.entries(stats.pipeline_stages || {}).map(([stage, data]) => ({
     stage,
     count: data.count,
-    value: data.value,
+    lines: moneyLines(data.value_by_currency, data.value, entityFilter),
+    // The bars share one axis, so they show the entity's own currency only; the tooltip lists the others.
+    value: data.value_by_currency
+      ? Number(data.value_by_currency.find((v) => v.currency === currencyForEntity(entityFilter))?.total ?? 0)
+      : Number(data.value ?? 0),
   }));
 
   const CustomPipelineTooltip = ({ active, payload }: any) => {
@@ -368,7 +373,7 @@ const Dashboard: React.FC = () => {
             {data.stage}
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            {data.count} opportunities — {formatCurrency(data.value, entityFilter)}
+            {data.count} opportunities: {data.lines.join(' + ')}
           </Typography>
         </Paper>
       );
@@ -423,10 +428,10 @@ const Dashboard: React.FC = () => {
             <Typography color="text.secondary">No active tasks — you're all caught up.</Typography>
           )}
         </Box>
-        <Link component="button" variant="body2" onClick={() => navigate('/tasks')} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, fontWeight: 500 }}>
+        {canOpenModule(user, 'tasks') && <Link component="button" variant="body2" onClick={() => navigate('/tasks')} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5, fontWeight: 500 }}>
           <TaskIcon sx={{ fontSize: 18 }} />
           View tasks
-        </Link>
+        </Link>}
       </Paper>
 
       {/* KPI cards */}

@@ -16,6 +16,9 @@ jest.mock('../services/api', () => {
   };
 });
 
+let mockRole = 'Admin';
+jest.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u-1', role: mockRole } }) }));
+
 const getOpportunities = (ApiService as any).getOpportunities as jest.Mock;
 
 const opp = (i: number, stage = 'Contacted', value = '1000.00') => ({
@@ -50,6 +53,7 @@ const renderAt = (url: string) =>
   );
 
 beforeEach(() => {
+  mockRole = 'Admin';
   getOpportunities.mockReset();
   getOpportunities.mockImplementation((params: any) =>
     Promise.resolve(
@@ -97,4 +101,58 @@ it('opening an opportunity passes the list view along for the breadcrumb', async
   fireEvent.click(await screen.findByText('Fixture deal 1'));
   await waitFor(() => expect(lastLocation.pathname).toBe('/opportunities/o-1'));
   expect(lastLocation.state).toEqual({ listSearch: 'stage=Contacted&page=2' });
+});
+
+it('the board leaves won and lost deals out of its total and keeps currencies apart', async () => {
+  getOpportunities.mockResolvedValue({
+    results: [
+      { ...opp(1), effective_currency: 'USD' },
+      { ...opp(2), effective_currency: 'THB', expected_value: '5000.00' },
+      { ...opp(3, 'Won'), effective_currency: 'USD', expected_value: '700.00' },
+      { ...opp(4, 'Lost'), effective_currency: 'USD', expected_value: '900.00' },
+    ],
+    count: 4,
+  });
+  renderAt('/opportunities');
+  fireEvent.click(await screen.findByRole('tab', { name: /pipeline/i }));
+  await screen.findByText('Fixture deal 4');
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('USD 1,000');
+  expect(text).toContain('THB 5,000');
+  expect(text).not.toMatch(/6,000|6,700|7,600|2,600/);
+});
+
+it('a role without edit rights is offered no way to add or change a deal', async () => {
+  mockRole = 'Owner';
+  renderAt('/opportunities');
+  await screen.findByText('Fixture deal 1');
+  expect(screen.queryByRole('button', { name: /new opportunity|add opportunity/i })).toBeNull();
+  fireEvent.click(screen.getAllByTestId('MoreVertIcon')[0].closest('button') as HTMLElement);
+  expect(await screen.findByRole('menuitem', { name: /view/i })).toBeInTheDocument();
+  expect(screen.queryByRole('menuitem', { name: /edit|delete/i })).toBeNull();
+});
+
+const separateKinds = [
+  { ...opp(1), effective_currency: 'USD', deal_kind: 'renewal', expected_value: '4000.00' },
+  { ...opp(2), effective_currency: 'USD', deal_kind: 'prospecting', expected_value: '300.00' },
+];
+
+it('with only renewals and prospecting leads left, the summary has no open new business', async () => {
+  getOpportunities.mockResolvedValue({ results: separateKinds, count: 2 });
+  renderAt('/opportunities');
+  fireEvent.click(await screen.findByRole('tab', { name: /pipeline/i }));
+  const summary = (await screen.findByText('Pipeline Summary')).closest('.MuiPaper-root') as HTMLElement;
+  expect(summary).toHaveTextContent('2 open renewals and prospecting leads are on the board but not in these totals.');
+  expect(summary).toHaveTextContent('0Open Opportunities');
+  expect(summary).not.toHaveTextContent(/4,300|4,000|300/);
+});
+
+it('with the kind filter on renewals, the summary is about renewals and says so', async () => {
+  getOpportunities.mockResolvedValue({ results: separateKinds.slice(0, 1), count: 1 });
+  renderAt('/opportunities?kind=renewal');
+  fireEvent.click(await screen.findByRole('tab', { name: /pipeline/i }));
+  const summary = (await screen.findByText('Pipeline Summary: Renewal')).closest('.MuiPaper-root') as HTMLElement;
+  expect(summary).toHaveTextContent('1Open Opportunities');
+  expect(summary).toHaveTextContent('USD 4,000');
+  expect(summary).not.toHaveTextContent('not in these totals');
 });

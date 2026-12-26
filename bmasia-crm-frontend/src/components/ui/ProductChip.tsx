@@ -32,9 +32,23 @@ const Pill: React.FC<{ kind: 'beatbreeze' | 'soundtrack' }> = ({ kind }) => (
   </Box>
 );
 
-/** Shows which BMAsia product a customer uses, in that product's colour. */
+/** The customer is looking at both products: a known answer, so it gets a pill (outlined, no product colour). */
+const Undecided: React.FC = () => (
+  <Box
+    component="span"
+    sx={{
+      display: 'inline-flex', alignItems: 'center', height: 22, px: 1, borderRadius: '6px', border: 1,
+      borderColor: 'divider', fontSize: '0.75rem', fontWeight: 600, whiteSpace: 'nowrap', color: 'text.secondary',
+    }}
+  >
+    Undecided
+  </Box>
+);
+
+/** Shows which BMAsia product a customer uses, in that product's colour. Renders nothing when it is not set. */
 const ProductChip: React.FC<{ value: ProductKey }> = ({ value }) => {
   if (value === 'beatbreeze' || value === 'soundtrack') return <Pill kind={value} />;
+  if (value === 'undecided') return <Undecided />;
   if (value === 'mixed') {
     return (
       <Box component="span" sx={{ display: 'inline-flex', gap: 0.5, flexWrap: 'wrap' }}>

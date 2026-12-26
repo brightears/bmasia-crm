@@ -5,11 +5,13 @@ import { useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import NoRoleNotice from './components/NoRoleNotice';
-import { hasNoRole } from './utils/access';
+import { hasNoRole, homePath } from './utils/access';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Companies from './pages/Companies';
 import CompanyDetail from './pages/CompanyDetail';
+import SalesOverview from './pages/SalesOverview';
+import SalesDeals from './pages/SalesDeals';
 import Opportunities from './pages/Opportunities';
 import OpportunityDetail from './pages/OpportunityDetail';
 import Tasks from './pages/Tasks';
@@ -101,7 +103,7 @@ const ProtectedLayout: React.FC = () => {
 };
 
 function App() {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
 
   return (
     <Routes>
@@ -125,7 +127,7 @@ function App() {
               <Typography variant="body1">Initializing BMAsia CRM...</Typography>
             </Box>
           ) : isAuthenticated ? (
-            <Navigate to="/today" replace />
+            <Navigate to={homePath(user)} replace />
           ) : (
             <Navigate to="/login" replace />
           )
@@ -175,6 +177,22 @@ function App() {
           }
         />
         <Route
+          path="/sales"
+          element={
+            <ProtectedRoute requiredModule="sales-overview">
+              <SalesOverview />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/sales/deals"
+          element={
+            <ProtectedRoute requiredModule="sales-deals">
+              <SalesDeals />
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/opportunities"
           element={
             <ProtectedRoute requiredModule="opportunities">
@@ -201,7 +219,7 @@ function App() {
         <Route
           path="/ai-drafts"
           element={
-            <ProtectedRoute requiredModule="opportunities">
+            <ProtectedRoute requiredModule="ai-drafts">
               <AIEmailDrafts />
             </ProtectedRoute>
           }
@@ -328,8 +346,22 @@ function App() {
         />
 
         {/* New navigation routes */}
-        <Route path="/today" element={<ActionCenter />} />
-        <Route path="/needs-fixing/:key?" element={<NeedsFixing />} />
+        <Route
+          path="/today"
+          element={
+            <ProtectedRoute requiredModule="today">
+              <ActionCenter />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/needs-fixing/:key?"
+          element={
+            <ProtectedRoute requiredModule="today">
+              <NeedsFixing />
+            </ProtectedRoute>
+          }
+        />
         <Route
           path="/review"
           element={

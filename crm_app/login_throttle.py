@@ -13,9 +13,14 @@ is to make password guessing slow, not to meter usage precisely.
 import hashlib
 
 from django.core.cache import caches
+from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework_simplejwt.views import TokenObtainPairView
+
+from crm_app.read_only_role import REFUSAL, is_owner
 
 LOGIN_THROTTLE_CACHE_ALIAS = 'login_throttle'
 
@@ -59,9 +64,20 @@ LOGIN_THROTTLE_CLASSES = [LoginUsernameRateThrottle, LoginClientRateThrottle]
 
 
 class ThrottledObtainAuthToken(ObtainAuthToken):
-    """DRF's obtain_auth_token with login throttles; request and response unchanged."""
+    """DRF's obtain_auth_token with login throttles; request and response unchanged.
+
+    An owner's account gets no token: the role signs in on the website only (``read_only_role``).
+    """
 
     throttle_classes = [*ObtainAuthToken.throttle_classes, *LOGIN_THROTTLE_CLASSES]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.validated_data['user']
+        if is_owner(user):
+            raise PermissionDenied(REFUSAL)
+        return Response({'token': Token.objects.get_or_create(user=user)[0].key})
 
 
 class ThrottledTokenObtainPairView(TokenObtainPairView):

@@ -233,7 +233,7 @@ test('sales targets: a filter changed while the lost deals are loading drops the
   expect(screen.queryByText(/77,000/)).toBeNull();
 });
 
-test('sales targets: a past year shows only the deals closed in it', async () => {
+test('sales targets: a past year shows only the deals with a closing date in it', async () => {
   const now = new Date().getFullYear();
   const closed = (name: string, value: string, date: string | null, updated = `${now}-02-02T05:00:00Z`) => ({ ...deal(name, 0), expected_value: value, actual_close_date: date, updated_at: updated });
   const requests = hold(api.getOpportunities);
@@ -248,10 +248,10 @@ test('sales targets: a past year shows only the deals closed in it', async () =>
   await lost().answer({ results: [closed('Lost then', '1.00', `${now - 1}-05-05`), closed('Lost later', '1.00', `${now}-05-05`)], count: 2 });
   const month = (name: string) => screen.getByText(name).closest('tr')!.textContent;
   expect(month('Jan')).toMatch(/^Jan1\D*1,000/);
-  expect(month('Mar')).toMatch(/^Mar1\D*500/);
+  expect(month('Mar')).toMatch(/^Mar0/); // without a closing date a deal is in no month and no year
   expect(month('Dec')).toMatch(/^Dec1\D*2,500/);
-  expect(screen.getAllByText(/4,000$/).length).toBe(2); // the card and the total line
-  expect(screen.getByText('75.0%')).toBeInTheDocument(); // three won, one lost
+  expect(screen.getAllByText(/3,500$/).length).toBe(2); // the card and the total line
+  expect(screen.getByText('66.7%')).toBeInTheDocument(); // two won, one lost
   expect(screen.queryByText(/77,000|88,000/)).toBeNull();
   expect(screen.queryByText('Next January')).toBeNull();
 });
@@ -338,7 +338,7 @@ describe('pipeline board', () => {
     expect(screen.getByText('Failed to load the pipeline')).toBeInTheDocument();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try Again' })); });
     expect(screen.queryByText('Failed to load the pipeline')).toBeNull();
-    await board()[2].answer({ results: [deal('Baht deal', 1000)], count: 1 });
+    await board()[2].answer({ results: [{ ...deal('Baht deal', 1000), effective_currency: 'THB' }], count: 1 });
     expect(screen.getAllByText('THB 1,000').length).toBeGreaterThan(0);
     expect(screen.queryByText('Failed to load the pipeline')).toBeNull();
   });
@@ -348,13 +348,13 @@ describe('pipeline board', () => {
     await chooseIn(/USD/, /THB/);
     await chooseIn(/THB/, /USD/);
     await chooseIn(/USD/, /THB/);
-    await board()[3].answer({ results: [deal('Baht deal', 1000)], count: 1 });
+    await board()[3].answer({ results: [{ ...deal('Baht deal', 1000), effective_currency: 'THB' }], count: 1 });
     await board()[2].answer({ results: [deal('Dollar deal', 77000)], count: 1 });
     expect(screen.queryByText(/77,000/)).toBeNull();
     expect(screen.getAllByText('THB 1,000').length).toBeGreaterThan(0);
   });
 
-  test.each([['All Stages', 'Won'], ['All Services', /Beat Breeze/]] as [string, string | RegExp][])('%s: figures of the filter before are not shown either', async (now, option) => {
+  test.each([['All Stages', 'Won'], ['All Services', /Beat Breeze/], ['All Markets', 'Thailand'], ['All Kinds', 'Renewal'], ['Partners and Customers', 'Partners Only']] as [string, string | RegExp][])('%s: figures of the filter before are not shown either', async (now, option) => {
     const board = await open();
     await chooseIn(now, option);
     noFigures();

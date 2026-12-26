@@ -419,6 +419,7 @@ const UserForm: React.FC<UserFormProps> = ({
                 <MenuItem value="Tech">{USER_ROLE_LABELS.Tech}</MenuItem>
                 <MenuItem value="Music">{USER_ROLE_LABELS.Music}</MenuItem>
                 <MenuItem value="Admin">{USER_ROLE_LABELS.Admin}</MenuItem>
+                <MenuItem value="Owner">{USER_ROLE_LABELS.Owner}</MenuItem>
               </Select>
             </FormControl>
             {errors.role && (

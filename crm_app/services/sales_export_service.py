@@ -17,7 +17,7 @@ from reportlab.lib.pagesizes import letter, landscape
 from reportlab.lib import colors
 from reportlab.lib.units import inch
 from reportlab.platypus import (
-    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image,
+    SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak, Image,
     HRFlowable
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -34,6 +34,8 @@ except KeyError:
 
 import os
 from django.conf import settings
+
+from crm_app.models import Opportunity
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +120,16 @@ class SalesExportService:
             return f"({symbol}{abs(value):,.0f})"
         return f"{symbol}{value:,.0f}"
 
+    @staticmethod
+    def _totals_text(opportunities, average=False):
+        """One amount per currency; amounts in different currencies are never added."""
+        amounts = {}
+        for opp in opportunities:
+            amounts.setdefault(opp['currency'], []).append(opp.get('expected_value') or 0)
+        return '\n'.join(
+            f"{currency} {sum(values) / (len(values) if average else 1):,.0f}"
+            for currency, values in sorted(amounts.items())) or '0'
+
     def _add_pdf_header(self, elements, title, subtitle_lines):
         """Add standard header with logo and title."""
         logo_path = os.path.join(
@@ -195,7 +207,7 @@ class SalesExportService:
         Args:
             opportunities: list of dicts (opportunity data)
             filters_applied: dict describing active filters
-            summary: dict with total_count, total_value, avg_value
+            summary: dict with total_count
         Returns:
             BytesIO PDF buffer
         """
@@ -216,13 +228,12 @@ class SalesExportService:
         self._add_pdf_header(elements, "OPPORTUNITIES REPORT", subtitle)
 
         # Summary section
-        entity_for_summary = filters_applied.get('_entity_raw', None)
         summary_data = [
             ['Total Opportunities', 'Total Expected Value', 'Average Deal Size'],
             [
                 str(summary.get('total_count', 0)),
-                self._format_currency(summary.get('total_value', 0), entity_for_summary),
-                self._format_currency(summary.get('avg_value', 0), entity_for_summary),
+                self._totals_text(opportunities),
+                self._totals_text(opportunities, average=True),
             ],
         ]
         summary_table = Table(summary_data, colWidths=[2.5 * inch, 2.5 * inch, 2.5 * inch])
@@ -239,7 +250,7 @@ class SalesExportService:
         ]))
         elements.append(summary_table)
 
-        if entity_for_summary is None and summary.get('total_count', 0) > 0:
+        if len({opp['currency'] for opp in opportunities}) > 1:
             elements.append(Spacer(1, 0.05 * inch))
             elements.append(Paragraph(
                 "<i>Note: Values shown in original currencies (not converted)</i>",
@@ -256,7 +267,6 @@ class SalesExportService:
             table_data = [header]
 
             for opp in opportunities:
-                entity = opp.get('company_billing_entity', '')
                 close_date = opp.get('expected_close_date', '')
                 if close_date:
                     try:
@@ -268,7 +278,7 @@ class SalesExportService:
                     Paragraph(str(opp.get('company_name', '')), self.cell_style),
                     Paragraph(str(opp.get('name', '')), self.cell_style),
                     str(opp.get('stage', '')),
-                    self._format_currency(opp.get('expected_value', 0), entity),
+                    f"{opp['currency']} {opp.get('expected_value') or 0:,.0f}",
                     f"{opp.get('probability', 0)}%",
                     str(opp.get('owner_name', '')),
                     close_date or '-',
@@ -302,58 +312,24 @@ class SalesExportService:
     # SALES PERFORMANCE SUMMARY PDF
     # =========================================================================
 
-    def generate_sales_performance_pdf(self, kpis, period_breakdown, top_deals,
-                                        year, entity_filter, period_type, service_type=None):
-        """
-        Generate PDF for Sales Performance summary.
+    def _add_sales_performance(self, elements, report, period_type, several):
+        """The figures, periods and biggest deals of one currency."""
+        currency, kpis = report['currency'], report['kpis']
+        period_breakdown, top_deals = report['period_breakdown'], report['top_deals']
+        suffix = f" ({currency})" if several else ''
 
-        Args:
-            kpis: dict with total_won_value, deals_won, avg_deal_size, win_rate
-            period_breakdown: list of dicts with period, deals_won, total_value, avg_value
-            top_deals: list of dicts (top won deals)
-            year: int
-            entity_filter: str (full entity name or 'all')
-            period_type: 'monthly' or 'quarterly'
-            service_type: str or None ('soundtrack', 'beatbreeze')
-        Returns:
-            BytesIO PDF buffer
-        """
-        buffer = BytesIO()
-        doc = SimpleDocTemplate(
-            buffer, pagesize=letter,
-            topMargin=0.5 * inch, bottomMargin=0.5 * inch,
-            leftMargin=0.5 * inch, rightMargin=0.5 * inch
-        )
-
-        elements = []
-
-        # Determine currency
-        entity_info = ENTITY_INFO.get(entity_filter) if entity_filter and entity_filter != 'all' else None
-        currency_label = entity_info['currency'] if entity_info else 'USD'
-        entity_name = entity_info['name'] if entity_info else 'All Entities'
-
-        # Header
-        subtitle = {
-            'Year': str(year),
-            'Entity': entity_name,
-            'Currency': currency_label,
-            'View': 'Monthly' if period_type == 'monthly' else 'Quarterly',
-        }
-        if service_type:
-            subtitle['Service'] = 'Soundtrack' if service_type == 'soundtrack' else 'Beat Breeze'
-        self._add_pdf_header(elements, "SALES PERFORMANCE REPORT", subtitle)
+        def money(value):
+            return f"{currency} {value or 0:,.0f}"
 
         # KPI Section
-        elements.append(Paragraph("Key Performance Indicators", self.heading_style))
-
-        billing_entity_for_fmt = entity_filter if entity_filter and entity_filter != 'all' else None
+        elements.append(Paragraph(f"Key Performance Indicators{suffix}", self.heading_style))
 
         kpi_data = [
             ['Total Won Value', 'Deals Won', 'Avg Deal Size', 'Win Rate'],
             [
-                self._format_currency(kpis.get('total_won_value', 0), billing_entity_for_fmt),
+                money(kpis.get('total_won_value', 0)),
                 str(kpis.get('deals_won', 0)),
-                self._format_currency(kpis.get('avg_deal_size', 0), billing_entity_for_fmt),
+                money(kpis.get('avg_deal_size', 0)),
                 f"{kpis.get('win_rate', 0):.1f}%",
             ],
         ]
@@ -363,7 +339,7 @@ class SalesExportService:
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
             ('FONT', (0, 0), (-1, 0), 'DejaVuSans-Bold', 10),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONT', (0, 1), (-1, 1), 'DejaVuSans-Bold', 16),
+            ('FONT', (0, 1), (-1, 1), 'DejaVuSans-Bold', 13),
             ('TEXTCOLOR', (0, 1), (-1, 1), colors.HexColor('#FFA500')),
             ('TOPPADDING', (0, 0), (-1, -1), 10),
             ('BOTTOMPADDING', (0, 0), (-1, -1), 10),
@@ -374,7 +350,7 @@ class SalesExportService:
 
         # Period Breakdown Table
         view_label = 'Monthly' if period_type == 'monthly' else 'Quarterly'
-        elements.append(Paragraph(f"{view_label} Breakdown", self.heading_style))
+        elements.append(Paragraph(f"{view_label} Breakdown{suffix}", self.heading_style))
 
         header = ['Period', 'Deals Won', 'Total Value', 'Avg Value']
         table_data = [header]
@@ -392,8 +368,8 @@ class SalesExportService:
             table_data.append([
                 period.get('period', ''),
                 str(deals),
-                self._format_currency(value, billing_entity_for_fmt),
-                self._format_currency(avg, billing_entity_for_fmt),
+                money(value),
+                money(avg),
             ])
 
         # Totals row
@@ -401,8 +377,8 @@ class SalesExportService:
         table_data.append([
             'TOTAL',
             str(total_deals),
-            self._format_currency(total_value, billing_entity_for_fmt),
-            self._format_currency(total_avg, billing_entity_for_fmt),
+            money(total_value),
+            money(total_avg),
         ])
 
         col_widths = [1.5 * inch, 1.5 * inch, 2 * inch, 2 * inch]
@@ -419,18 +395,17 @@ class SalesExportService:
 
         # Top Won Deals
         if top_deals:
-            elements.append(Paragraph("Top Won Deals", self.heading_style))
+            elements.append(Paragraph(f"Top Won Deals{suffix}", self.heading_style))
 
             deals_header = ['#', 'Company', 'Deal Name', 'Value', 'Owner']
             deals_data = [deals_header]
 
             for i, deal in enumerate(top_deals, 1):
-                entity = deal.get('company_billing_entity', '')
                 deals_data.append([
                     str(i),
                     Paragraph(str(deal.get('company_name', '')), self.cell_style),
                     Paragraph(str(deal.get('name', '')), self.cell_style),
-                    self._format_currency(deal.get('expected_value', 0), entity),
+                    money(deal.get('expected_value', 0)),
                     str(deal.get('owner_name', '')),
                 ])
 
@@ -443,6 +418,49 @@ class SalesExportService:
             deals_style.add('ALIGN', (4, 1), (4, -1), 'LEFT')
             deals_table.setStyle(deals_style)
             elements.append(deals_table)
+
+    def generate_sales_performance_pdf(self, reports, year, entity_filter, period_type, service_type=None):
+        """
+        Generate PDF for Sales Performance summary, one part per currency.
+
+        Args:
+            reports: list of dicts, one per currency, never added together:
+                currency: str
+                kpis: dict with total_won_value, deals_won, avg_deal_size, win_rate
+                period_breakdown: list of dicts with period, deals_won, total_value, avg_value
+                top_deals: list of dicts (top won deals)
+            year: int
+            entity_filter: str (full entity name or 'all')
+            period_type: 'monthly' or 'quarterly'
+            service_type: str or None ('soundtrack', 'beatbreeze')
+        Returns:
+            BytesIO PDF buffer
+        """
+        buffer = BytesIO()
+        doc = SimpleDocTemplate(
+            buffer, pagesize=letter,
+            topMargin=0.5 * inch, bottomMargin=0.5 * inch,
+            leftMargin=0.5 * inch, rightMargin=0.5 * inch
+        )
+
+        elements = []
+        entity_info = ENTITY_INFO.get(entity_filter)
+
+        # Header
+        subtitle = {
+            'Year': str(year),
+            'Entity': entity_info['name'] if entity_info else 'All Entities',
+            'Currency': ', '.join(r['currency'] for r in reports),
+            'View': 'Monthly' if period_type == 'monthly' else 'Quarterly',
+        }
+        if service_type:
+            subtitle['Service'] = dict(Opportunity.SERVICE_TYPE_CHOICES).get(service_type, 'Not set')
+        self._add_pdf_header(elements, "SALES PERFORMANCE REPORT", subtitle)
+
+        for index, report in enumerate(reports):
+            if index:
+                elements.append(PageBreak())
+            self._add_sales_performance(elements, report, period_type, several=len(reports) > 1)
 
         # Footer
         self._add_pdf_footer(elements)

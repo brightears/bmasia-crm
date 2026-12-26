@@ -8,7 +8,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { ThemeProvider } from '../contexts/ThemeContext';
 import App from '../App';
 import { buildNavGroups, filterNavForRole } from '../components/navigation';
-import { MENU_PATH_MODULE, MODULE_ROLES, SERVER_ROLES, canOpenModule, canSeeMenuPath } from './access';
+import {
+  MENU_PATH_MODULE, MODULE_ROLES, SERVER_ROLES, canDo, canOpenModule, canSeeMenuPath, homePath, modulesFor,
+} from './access';
 
 // No network: requests never answer, so pages stay in their loading state.
 jest.mock('axios', () => {
@@ -122,9 +124,7 @@ const ALL_ROUTES = APP_ROUTES.filter((tag) => tag.route).map((tag) => ({
 const UNGUARDED_ALLOWED = [
   '/login', // sign-in
   '/', // redirects by sign-in state
-  '/today', // home page; shows its own notice to an account without a role
   '/profile', // every account's own profile
-  '/needs-fixing/:key?', // read-only checks; the server decides what it returns
   '*', // the 404 page
 ];
 
@@ -196,9 +196,11 @@ it('reads <Route> tags whatever the attribute order, also across lines', () => {
 it('only the allow-listed routes have no guard', () => {
   const unguarded = ALL_ROUTES.filter((r) => !r.guarded && !r.redirect).map((r) => r.route);
   expect(unguarded.filter((r) => !UNGUARDED_ALLOWED.includes(r))).toEqual([]);
-  // The check really reads the routes: the Review page is guarded, Today is not.
-  expect(ALL_ROUTES.find((r) => r.route === '/review')?.guarded).toBe(true);
-  expect(unguarded).toContain('/today');
+  // The check really reads the routes: the Review page and Today are guarded, the profile is not.
+  for (const route of ['/review', '/today', '/needs-fixing/:key?', '/sales/deals']) {
+    expect(ALL_ROUTES.find((r) => r.route === route)?.guarded).toBe(true);
+  }
+  expect(unguarded).toContain('/profile');
 });
 
 it('the Review entry is absent for every role while suggestions are switched off', () => {
@@ -282,7 +284,14 @@ it('spot checks of the table', () => {
   expect(can('Music', 'quotes')).toBe(false);
   expect(canOpenModule({ role: 'Admin', is_active: false }, 'today')).toBe(false);
   expect(canOpenModule({ role: 'Admin', is_active: true }, 'no-such-module')).toBe(false);
-  for (const role of SERVER_ROLES) expect(can(role, 'review')).toBe(true);
+  for (const role of SERVER_ROLES) expect(can(role, 'review')).toBe(role !== 'Owner');
+  // An owner reads the sales totals and nothing else that belongs to the team.
+  expect(modulesFor('Owner')).toEqual(['profile', 'sales-overview']);
+  for (const role of ['Admin', 'Sales', 'Finance']) expect(can(role, 'sales-deals')).toBe(true);
+  for (const role of [...SERVER_ROLES, '']) expect(can(role, 'today')).toBe(role !== 'Owner');
+  expect(canDo({ role: 'Owner', is_active: true }, 'opportunity-edit')).toBe(false);
+  expect(homePath({ role: 'Owner' })).toBe('/sales');
+  expect(homePath({ role: 'Sales' })).toBe('/today');
   expect(can('', 'review')).toBe(false);
   expect(can('Someone new', 'review')).toBe(false);
 });
