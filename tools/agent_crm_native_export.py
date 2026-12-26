@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, metadata-only exports from the four audited native runtimes."""
+"""Read-only, metadata-only exports from the three audited native runtimes."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,6 @@ import json
 import os
 import re
 import sqlite3
-import stat
 import sys
 import tempfile
 import uuid
@@ -24,7 +23,6 @@ MAX_SOURCE_BYTES = 64 * 1024 * 1024
 PATHS = {
     "theo": Path("/opt/theo-hermes/data/runtime/client-activity/activity.sqlite3"),
     "lyra": Path("/home/bmasia/.bmasia-client-activity/activity.sqlite3"),
-    "riff": Path("/opt/riff-hermes/data/runtime/riff-events"),
     "nina": Path("/home/nina/nina-agent/data/workstream/nina.md"),
 }
 FAILURE_NAMESPACE = uuid.UUID("7fe7ecf7-ab21-5ea2-bf36-fc62a56083a2")
@@ -249,101 +247,6 @@ def nina_export(source: str, path: Path, now: datetime) -> dict[str, Any]:
         return document(source, [failure(source, "SOURCE_INVALID")], now, complete=False)
 
 
-def _safe_queue_files(path: Path) -> list[tuple[str, Path]]:
-    try:
-        root = path.resolve(strict=True)
-        root_info = path.lstat()
-    except OSError as exc:
-        raise ExportError("SOURCE_MISSING") from exc
-    parent_owner_ok = root_info.st_uid == os.geteuid() or (
-        root_info.st_uid == 0
-        and not stat.S_IMODE(root_info.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
-    )
-    if path.is_symlink() or not path.is_dir() or not parent_owner_ok:
-        raise ExportError("SOURCE_PATH_REJECTED")
-    files: list[tuple[str, Path]] = []
-    for state in ("pending", "processing", "completed", "failed"):
-        directory = root / state
-        if not directory.exists():
-            continue
-        directory_info = directory.lstat()
-        if directory.is_symlink() or not directory.is_dir() or directory.resolve().parent != root or directory_info.st_uid != os.geteuid():
-            raise ExportError("SOURCE_PATH_REJECTED")
-        for item in sorted(directory.glob("*.json"), key=lambda value: value.name):
-            info = item.lstat()
-            if item.is_symlink() or not item.is_file() or item.resolve().parent != directory.resolve() or info.st_uid != os.geteuid() or info.st_size > MAX_SOURCE_BYTES:
-                raise ExportError("SOURCE_PATH_REJECTED")
-            files.append((state, item))
-            if len(files) > MAX:
-                raise ExportError("SOURCE_RESULT_LIMIT")
-    return files
-
-
-def riff_export(source: str, path: Path, now: datetime) -> dict[str, Any]:
-    try:
-        selected: dict[str, tuple[datetime, dict[str, Any]]] = {}
-        failures: list[dict[str, Any]] = []
-        files = _safe_queue_files(path)
-        for state, item in files:
-            raw = item.read_bytes()
-            identity = hashlib.sha256(item.name.encode()).hexdigest()
-            try:
-                payload = strict_json(raw)
-                if not isinstance(payload, dict):
-                    raise ValueError("invalid_payload")
-                event = payload.get("event_id") or payload.get("event_key")
-                if not isinstance(event, str) or not SAFE_CODE.fullmatch(event):
-                    event = str(uuid.uuid5(FAILURE_NAMESPACE, "riff:event:" + identity))
-                    invalid_event = True
-                else:
-                    invalid_event = False
-                # Queue event identifiers are operationally stable but may be
-                # human-authored; digest them before crossing the boundary.
-                source_key = "event:" + hashlib.sha256(event.encode()).hexdigest()
-                observed = stamp(payload.get("received_at"))
-                if observed is None and type(payload.get("received_at_unix")) in (int, float):
-                    try:
-                        observed = datetime.fromtimestamp(payload["received_at_unix"], UTC)
-                    except (OverflowError, OSError, ValueError):
-                        observed = None
-                holds = {"QUEUE_LIFECYCLE_NOT_BUSINESS_STATE", *_time_holds(observed, now)}
-                if invalid_event:
-                    holds.add("SOURCE_INVALID")
-                company = uid(payload.get("company_id"))
-                record_id = uid(payload.get("record_id"))
-                collection = payload.get("collection")
-                valid_collection = collection in {"contacts", "opportunities", "tickets", "zones"}
-                bound = company is not None and record_id is not None and valid_collection
-                if not bound:
-                    holds.add("UNBOUND_CRM_RECORD")
-                    if any(payload.get(key) is not None for key in ("company_id", "record_id", "collection")):
-                        holds.add("SOURCE_INVALID")
-                record = {"collection": collection, "id": record_id} if bound else None
-                facts = {
-                    "queue_state": state, "source_complete": True,
-                    "agent_inventory_complete": False, "legacy_baseline_complete": False,
-                }
-                candidate = row(source_key, [company] if company else [], record, observed, hashlib.sha256(raw).hexdigest(), facts, holds)
-                ordering = observed or datetime.fromtimestamp(item.stat().st_mtime, UTC)
-                prior = selected.get(source_key)
-                if prior is None or ordering > prior[0]:
-                    if prior is not None:
-                        candidate["holds"] = sorted(set(candidate["holds"]) | {"SOURCE_CONFLICT"})
-                    selected[source_key] = (ordering, candidate)
-                elif candidate != prior[1]:
-                    prior[1]["holds"] = sorted(set(prior[1]["holds"]) | {"SOURCE_CONFLICT"})
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-                failures.append(failure(source, "SOURCE_INVALID", "file:" + identity))
-        records = [value[1] for value in selected.values()] + failures
-        # A genuinely empty queue is a complete, empty snapshot, not a source
-        # failure.  This permits the ledger to retire old queue observations.
-        return document(source, records, now, complete=True)
-    except ExportError as exc:
-        return document(source, [failure(source, str(exc))], now, complete=False)
-    except OSError:
-        return document(source, [failure(source, "SOURCE_INVALID")], now, complete=False)
-
-
 def export(source: str, now: datetime | None = None, path: Path | None = None) -> dict[str, Any]:
     current = (now or datetime.now(UTC)).astimezone(UTC)
     selected_path = Path(path) if path is not None else PATHS[source]
@@ -351,8 +254,6 @@ def export(source: str, now: datetime | None = None, path: Path | None = None) -
         return activity(source, selected_path, current)
     if source == "nina":
         return nina_export(source, selected_path, current)
-    if source == "riff":
-        return riff_export(source, selected_path, current)
     raise ExportError("SOURCE_UNSUPPORTED")
 
 

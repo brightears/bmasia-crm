@@ -22,7 +22,7 @@ DEFAULT_SOCKET = "/run/bmasia-agent-shadow/collector.sock"
 MAX_REPORT_BYTES = 32 * 1024
 MAX_RESPONSE_BYTES = 128 * 1024
 TIMEOUT_SECONDS = 5
-UID_REPORTERS = {1008: "theo", 1000: "lyra", 1007: "riff", 1004: "nina"}
+UID_REPORTERS = {1008: "theo", 1000: "lyra", 1004: "nina"}
 REPORT_KEYS = {
     "schema", "event_id", "reporter", "observed_at", "record", "changes",
     "evidence", "follow_up",

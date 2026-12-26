@@ -7,6 +7,7 @@ import unittest
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("production", ROOT / "tools" / "agent_crm_production.py")
@@ -215,8 +216,6 @@ class CollectorTests(unittest.TestCase):
             ("lyra", 1000, "contact", "last_contacted", None, "2026-09-14T05:59:00+00:00"),
             ("theo", 1008, "opportunity", "last_contact_date", None, "2026-09-14"),
             ("theo", 1008, "opportunity", "stage", "Contacted", "Quotation Sent"),
-            ("riff", 1007, "ticket", "status", "new", "in_progress"),
-            ("riff", 1007, "ticket", "priority", "medium", "urgent"),
             ("nina", 1004, "zone", "notes", "Old note", ""),
             ("nina", 1004, "zone", "notes", "First line\nSecond line", "Revised\nTwo lines"),
             ("theo", 1008, "opportunity", "pain_points", "", "First point\nSecond point"),
@@ -235,30 +234,65 @@ class CollectorTests(unittest.TestCase):
             (make_field_correction("lyra", "contact", "last_contacted", None, "2026-09-14T06:00:00"), "invalid_correction_datetime"),
             (make_field_correction("theo", "opportunity", "follow_up_date", None, "2026-09-14T00:00:00Z"), "invalid_correction_date"),
             (make_field_correction("theo", "opportunity", "stage", "Contacted", "contacted"), "invalid_opportunity_stage"),
-            (make_field_correction("riff", "ticket", "priority", "medium", "Medium"), "invalid_ticket_priority"),
             (make_field_correction("nina", "zone", "notes", "Old note", None), "invalid_correction_text"),
         ]
         for document, reason in invalid:
-            uid = {"lyra": 1000, "theo": 1008, "riff": 1007, "nina": 1004}[document["source"]]
+            uid = {"lyra": 1000, "theo": 1008, "nina": 1004}[document["source"]]
             with self.subTest(reason=reason, field=next(iter(document["changes"]))):
                 with self.assertRaisesRegex(ValueError, reason):
                     production.validate_correction(document, uid, NOW)
 
-    def test_terminal_sales_and_ticket_records_cannot_be_closed_or_reopened(self):
+    def test_terminal_sales_records_cannot_be_closed_or_reopened(self):
         cases = [
             (make_field_correction("theo", "opportunity", "stage", "Contacted", "Won"), 1008,
              "commercial_outcome_requires_owner_workflow"),
             (make_field_correction("theo", "opportunity", "stage", "Lost", "Contacted"), 1008,
              "commercial_reopen_requires_owner_workflow"),
-            (make_field_correction("riff", "ticket", "status", "pending", "resolved"), 1007,
-             "ticket_closure_requires_owner_workflow"),
-            (make_field_correction("riff", "ticket", "status", "closed", "in_progress"), 1007,
-             "ticket_reopen_requires_owner_workflow"),
         ]
         for document, uid, reason in cases:
             with self.subTest(reason=reason):
                 with self.assertRaisesRegex(ValueError, reason):
                     production.validate_correction(document, uid, NOW)
+
+    def test_no_current_source_may_correct_tickets(self):
+        for source in production.SOURCES:
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(ValueError, "field_outside_source_authority"):
+                    production.validate_correction(
+                        make_field_correction(source, "ticket", "status", "new", "in_progress"),
+                        production.OPERATOR_UID, NOW,
+                    )
+
+    def test_ticket_rules_hold_if_a_source_is_given_ticket_fields(self):
+        cases = [
+            ("status", "new", "in_progress", None),
+            ("priority", "medium", "urgent", None),
+            ("priority", "medium", "Medium", "invalid_ticket_priority"),
+            ("status", "pending", "resolved", "ticket_closure_requires_owner_workflow"),
+            ("status", "closed", "in_progress", "ticket_reopen_requires_owner_workflow"),
+        ]
+        with patch.dict(production.FIELDS, {"nina": {"ticket": {"priority", "status"}}}):
+            for field, before, after, reason in cases:
+                document = make_field_correction("nina", "ticket", field, before, after)
+                with self.subTest(field=field, after=after):
+                    if reason is None:
+                        production.validate_correction(document, 1004, NOW)
+                        continue
+                    with self.assertRaisesRegex(ValueError, reason):
+                        production.validate_correction(document, 1004, NOW)
+
+    def test_retired_riff_account_is_gone_from_every_table(self):
+        # riff_ai (UID 1007) was deleted from the host on 26 December 2026. The
+        # collector looks up every listed account when it starts, so one leftover
+        # entry stops collection for all sources.
+        self.assertEqual(production.UIDS, {1008: "theo", 1000: "lyra", 1004: "nina"})
+        self.assertEqual(set(production.ACCOUNTS), {*production.UIDS, production.OPERATOR_UID})
+        self.assertEqual(set(production.FIELDS), production.SOURCES)
+        self.assertEqual(set(production.FACTS), production.SOURCES)
+        for uid in (1007, production.OPERATOR_UID):
+            with self.subTest(uid=uid):
+                with self.assertRaisesRegex(ValueError, "source_uid_mismatch"):
+                    production.authorized("riff", uid)
 
 
 if __name__ == "__main__":

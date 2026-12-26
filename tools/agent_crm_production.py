@@ -25,9 +25,9 @@ import sys
 import time
 import uuid
 
-SOURCES = {'theo', 'lyra', 'riff', 'nina', 'cara', 'bmasia_sales'}
-UIDS = {1008: 'theo', 1000: 'lyra', 1007: 'riff', 1004: 'nina'}
-ACCOUNTS = {1008: 'theo_ai', 1000: 'bmasia', 1007: 'riff_ai', 1004: 'nina', 1010: 'vera_ai'}
+SOURCES = {'theo', 'lyra', 'nina', 'cara', 'bmasia_sales'}
+UIDS = {1008: 'theo', 1000: 'lyra', 1004: 'nina'}
+ACCOUNTS = {1008: 'theo_ai', 1000: 'bmasia', 1004: 'nina', 1010: 'vera_ai'}
 OPERATOR_UID = 1010
 SOCKET = '/run/bmasia-agent-production/collector.sock'
 STATE = '/opt/vera-hermes/data/runtime/agent-production'
@@ -37,7 +37,6 @@ FIELDS = {
     'theo': {'contact': {'title', 'department', 'last_contacted'},
              'opportunity': {'stage', 'last_contact_date', 'follow_up_date', 'expected_close_date', 'pain_points', 'decision_criteria'}},
     'lyra': {'contact': {'title', 'department', 'last_contacted'}},
-    'riff': {'ticket': {'priority', 'status'}},
     'nina': {'zone': {'notes'}},
     'cara': {'contact': {'title', 'department', 'last_contacted'}},
     'bmasia_sales': {'opportunity': {'stage', 'last_contact_date', 'follow_up_date', 'expected_close_date', 'pain_points', 'decision_criteria'}},
@@ -63,7 +62,6 @@ FACTS = {
     'bmasia_sales': {'stage', 'last_contact_date', 'follow_up_date', 'is_active', 'unsubscribed', 'updated_at'},
     'theo': {'state', 'revision', 'source_complete', 'agent_inventory_complete', 'legacy_baseline_complete'},
     'lyra': {'state', 'revision', 'source_complete', 'agent_inventory_complete', 'legacy_baseline_complete'},
-    'riff': {'queue_state', 'source_complete', 'agent_inventory_complete', 'legacy_baseline_complete'},
     'nina': {'source_complete', 'agent_inventory_complete', 'legacy_baseline_complete'},
 }
 

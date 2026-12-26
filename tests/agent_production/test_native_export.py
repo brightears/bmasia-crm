@@ -22,7 +22,6 @@ PRODUCTION_SPEC.loader.exec_module(production)
 
 NOW = datetime(2026, 9, 14, 6, tzinfo=UTC)
 COMPANY = "550e8400-e29b-41d4-a716-446655440000"
-RECORD = "354d0392-e578-49e7-b239-1cf8113c42cf"
 
 
 class NativeExportTests(unittest.TestCase):
@@ -57,12 +56,6 @@ class NativeExportTests(unittest.TestCase):
         values.update(changes)
         return tuple(values[key] for key in ("task_key", "source", "source_sha256", "state", "companies", "created_at", "updated_at", "revision"))
 
-    def riff_root(self):
-        root = self.root / "riff"
-        for name in ("pending", "processing", "completed", "failed"):
-            (root / name).mkdir(parents=True)
-        return root
-
     def test_activity_is_full_source_snapshot_but_inventory_baseline_is_incomplete(self):
         path = self.activity_db([self.work()])
         before = path.read_bytes()
@@ -86,6 +79,12 @@ class NativeExportTests(unittest.TestCase):
         self.assertNotIn("SOURCE_MISSING", row["holds"])
         self.assertEqual(result["coverage"]["failed"], 1)
         self.assertEqual(row["facts"], {"state": "UNKNOWN", "revision": 0, "source_complete": True, "agent_inventory_complete": False, "legacy_baseline_complete": False})
+
+    def test_activity_future_timestamp_is_held(self):
+        future = self.work(updated_at=(NOW + timedelta(hours=1)).isoformat())
+        result = native.export("theo", now=NOW, path=self.activity_db([future]))
+        self.assertIn("SOURCE_FUTURE", result["records"][0]["holds"])
+        self.assertEqual(result["coverage"]["failed"], 1)
 
     def test_activity_schema_missing_and_result_limit_are_precise(self):
         missing = native.export("theo", now=NOW, path=self.root / "missing.sqlite3")
@@ -119,88 +118,6 @@ class NativeExportTests(unittest.TestCase):
             oversized = native.export("nina", now=NOW, path=path)
         self.assertEqual(oversized["records"][0]["holds"], ["SOURCE_PATH_REJECTED"])
 
-    def test_riff_empty_is_complete_not_fabricated_failure(self):
-        result = native.export("riff", now=NOW, path=self.riff_root())
-        self.assertEqual(result["records"], [])
-        self.assertEqual(result["coverage"], {"total": 0, "exported": 0, "complete": True, "unbound": 0, "failed": 0, "agent_inventory_complete": False, "legacy_baseline_complete": False})
-
-    def test_riff_received_at_unix_binding_and_privacy(self):
-        root = self.riff_root()
-        payload = {
-            "event_id": "event-1", "received_at_unix": NOW.timestamp() - 60,
-            "company_id": COMPANY, "record_id": RECORD, "collection": "tickets",
-            "body": "full ticket prose secret@example.test",
-        }
-        (root / "pending" / "one.json").write_text(json.dumps(payload))
-        result = native.export("riff", now=NOW, path=root)
-        row = result["records"][0]
-        self.assertEqual(row["company_ids"], [COMPANY])
-        self.assertEqual(row["record"], {"collection": "tickets", "id": RECORD})
-        self.assertEqual(row["facts"]["queue_state"], "pending")
-        self.assertNotIn("secret@example", json.dumps(result))
-        self.assertEqual(result["coverage"]["exported"], 1)
-
-    def test_riff_wrong_company_corrupt_json_and_duplicate_lifecycle_fail_closed(self):
-        root = self.riff_root()
-        base = {"event_id": "duplicate", "received_at": (NOW - timedelta(minutes=1)).isoformat(), "company_id": "wrong", "record_id": RECORD, "collection": "tickets"}
-        (root / "pending" / "a.json").write_text(json.dumps(base))
-        newer = {**base, "received_at": NOW.isoformat(), "company_id": COMPANY}
-        (root / "processing" / "b.json").write_text(json.dumps(newer))
-        (root / "failed" / "bad.json").write_text('{"event_id":"bad","event_id":"other","received_at":NaN}')
-        result = native.export("riff", now=NOW, path=root)
-        duplicate = next(row for row in result["records"] if "SOURCE_CONFLICT" in row["holds"])
-        self.assertIn("SOURCE_CONFLICT", duplicate["holds"])
-        self.assertEqual(duplicate["company_ids"], [COMPANY])
-        self.assertTrue(any(row["holds"] == ["SOURCE_INVALID"] for row in result["records"]))
-        self.assertEqual(result["coverage"]["failed"], 2)
-
-    def test_riff_nested_symlink_and_future_timestamp_are_rejected(self):
-        root = self.riff_root()
-        outside = self.root / "outside"
-        outside.mkdir()
-        (outside / "event.json").write_text("{}")
-        (root / "processing").rmdir()
-        (root / "processing").symlink_to(outside, target_is_directory=True)
-        rejected = native.export("riff", now=NOW, path=root)
-        self.assertEqual(rejected["records"][0]["holds"], ["SOURCE_PATH_REJECTED"])
-        (root / "processing").unlink()
-        (root / "processing").mkdir()
-        payload = {"event_id": "future", "received_at": (NOW + timedelta(hours=1)).isoformat()}
-        (root / "pending" / "future.json").write_text(json.dumps(payload))
-        future = native.export("riff", now=NOW, path=root)
-        self.assertIn("SOURCE_FUTURE", future["records"][0]["holds"])
-
-    def test_riff_root_owned_nonwritable_parent_is_audited_layout(self):
-        root = self.riff_root()
-        real_lstat = Path.lstat
-
-        def audited_lstat(path):
-            info = real_lstat(path)
-            if path == root:
-                values = list(info)
-                values[stat.ST_UID] = 0
-                values[stat.ST_MODE] = stat.S_IFDIR | 0o755
-                return os.stat_result(values)
-            return info
-
-        with patch.object(Path, "lstat", audited_lstat):
-            accepted = native.export("riff", now=NOW, path=root)
-        self.assertTrue(accepted["coverage"]["complete"])
-        self.assertEqual(accepted["records"], [])
-
-        def writable_lstat(path):
-            info = real_lstat(path)
-            if path == root:
-                values = list(info)
-                values[stat.ST_UID] = 0
-                values[stat.ST_MODE] = stat.S_IFDIR | 0o775
-                return os.stat_result(values)
-            return info
-
-        with patch.object(Path, "lstat", writable_lstat):
-            rejected = native.export("riff", now=NOW, path=root)
-        self.assertEqual(rejected["records"][0]["holds"], ["SOURCE_PATH_REJECTED"])
-
     def test_export_size_and_private_output_are_enforced(self):
         path = self.activity_db([self.work()])
         with patch.object(native, "MAX_BYTES", 100):
@@ -219,16 +136,20 @@ class NativeExportTests(unittest.TestCase):
         nina = self.root / "nina.md"
         nina.write_text("private source prose")
         os.utime(nina, ((NOW - timedelta(minutes=1)).timestamp(), (NOW - timedelta(minutes=1)).timestamp()))
-        riff = self.riff_root()
-        (riff / "pending" / "event.json").write_text(json.dumps({"event_id": "event-1", "received_at": NOW.isoformat()}))
         fixtures = {
-            "theo": (1008, activity), "lyra": (1000, activity),
-            "riff": (1007, riff), "nina": (1004, nina),
+            "theo": (1008, activity), "lyra": (1000, activity), "nina": (1004, nina),
         }
+        # The supervisor exports every UID in the collector, so both lists must agree.
+        self.assertEqual(set(native.PATHS), set(production.UIDS.values()))
+        self.assertEqual(set(fixtures), set(native.PATHS))
         for source, (peer_uid, path) in fixtures.items():
             with self.subTest(source=source):
                 document = native.export(source, now=NOW, path=path)
                 production.validate_export(document, peer_uid, NOW)
+
+    def test_retired_riff_source_is_unsupported(self):
+        with self.assertRaisesRegex(native.ExportError, "SOURCE_UNSUPPORTED"):
+            native.export("riff", now=NOW, path=self.root)
 
 
 if __name__ == "__main__":

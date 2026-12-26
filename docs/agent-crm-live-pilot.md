@@ -8,7 +8,7 @@ and Cira's document workflow are unchanged.
 
 ## Roles
 
-- Theo, Lyra, Riff and Nina remain intended domain reporting sources. The existing
+- Theo, Lyra and Nina remain intended domain reporting sources. The existing
   UID-authenticated collector still accepts only its registered synthetic fixtures;
   this stage does not turn that socket into a live-data feed.
 - Cara contributes relationship-care holds and existing follow-up metadata from
