@@ -1,6 +1,6 @@
 # Commit and Push Changes
 
-Commit all staged changes and push to GitHub.
+Commit the staged changes, push the branch and open a pull request. Never push to `main`.
 
 ## Usage
 ```
@@ -23,8 +23,7 @@ git diff --stat
 
 ### 2. Stage Changes
 Ask user which files to stage:
-- All changes: `git add .`
-- Specific files: `git add [files]`
+- Name the files: `git add [files]`, never `git add .` (the repository is public)
 
 ### 3. Create Commit
 Generate commit message following project conventions:
@@ -33,10 +32,6 @@ git commit -m "$(cat <<'EOF'
 [Type]: [Brief description]
 
 [Detailed description if needed]
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-
-Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
 EOF
 )"
 ```
@@ -50,10 +45,12 @@ Types:
 
 ### 4. Push to GitHub
 ```bash
-git push origin main
+git push -u origin HEAD
+gh pr create --base main
 ```
+If the current branch is `main`, make a branch first.
 
 ### 5. Report
 - Show commit hash
 - Show files changed
-- Provide link to GitHub commit
+- Provide the link to the pull request

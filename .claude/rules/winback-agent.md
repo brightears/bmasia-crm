@@ -1,3 +1,9 @@
+---
+paths:
+  - "crm_app/**/*winback*"
+  - "bmasia-crm-frontend/src/**/WinBack*"
+---
+
 # Win-back agent (churned customers)
 
 Finds customers who left, has Claude research each one and draft a personal come-back

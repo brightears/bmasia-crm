@@ -1,3 +1,20 @@
+---
+paths:
+  - "crm_app/services/*finance*"
+  - "crm_app/services/*revenue*"
+  - "crm_app/services/*profit*"
+  - "crm_app/services/*cash_flow*"
+  - "crm_app/services/*balance_sheet*"
+  - "crm_app/services/invoice*"
+  - "crm_app/invoice_pdf*"
+  - "bmasia-crm-frontend/src/**/*Invoice*"
+  - "bmasia-crm-frontend/src/**/*Revenue*"
+  - "bmasia-crm-frontend/src/**/ProfitLoss*"
+  - "bmasia-crm-frontend/src/**/CashFlow*"
+  - "bmasia-crm-frontend/src/**/BalanceSheet*"
+  - "bmasia-crm-frontend/src/**/Accounts*"
+---
+
 # Finance & Accounting Module
 
 ## Overview

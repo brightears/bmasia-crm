@@ -1,3 +1,10 @@
+---
+paths:
+  - "crm_app/**/*renewal*"
+  - "crm_app/**/*mcp*"
+  - "bmasia-crm-frontend/src/**/*enewals*"
+---
+
 # Numbered renewal PDF review
 
 Cira's existing `generate_contract_pdf` MCP tool accepts the opt-in arguments

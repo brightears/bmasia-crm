@@ -1,3 +1,10 @@
+---
+paths:
+  - "crm_app/cara_*"
+  - "crm_app/tests/*cara*"
+  - "tests/cara_readonly/**"
+---
+
 # Cara customer-care read integration
 
 ## Scope and defaults

@@ -24,11 +24,9 @@
     "BMASIA_API_URL": "https://bmasia-crm.onrender.com",
     "BMASIA_FRONTEND_URL": "https://bmasia-crm-frontend.onrender.com"
   },
-  "model": "claude-opus-4-5-20251101",
   "permissions": {
     "allow": [
       "Read(//**)",
-      "Bash(git:*)",
       "Bash(python:*)",
       "Bash(python3:*)",
       "Bash(pip:*)",
