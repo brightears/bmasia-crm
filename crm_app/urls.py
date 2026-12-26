@@ -9,6 +9,7 @@ from .login_throttle import ThrottledTokenObtainPairView, throttled_obtain_auth_
 from .rene_views import ReneTokenCapabilitiesView
 from .cara_api import CaraCapabilitiesView, CaraCustomerCareView
 from .cara_care_writes import CaraCareSummaryView, CaraTouchCreateView
+from .music_assistant_api import COLLECTIONS, MusicAssistantCapabilitiesView, MusicAssistantCollectionView
 from .timeline_views import CompanyTimelineView
 from .renewals_views import RenewalsView
 from .winback_views import ChurnInsightReportViewSet, WinBackCandidateViewSet
@@ -119,6 +120,17 @@ urlpatterns = [
         CaraCareSummaryView.as_view(),
         name='cara-care-summary',
     ),
+    # Leia and Aria, the music designers' assistants: GET only, each with its own key.
+    path('v1/music-assistant/', MusicAssistantCapabilitiesView.as_view(), name='music-assistant'),
+    *[
+        path(
+            f'v1/music-assistant/{name}/',
+            MusicAssistantCollectionView.as_view(),
+            {'collection': name},
+            name=f'music-assistant-{name}',
+        )
+        for name in COLLECTIONS
+    ],
     # These exact paths precede the router. Rene's opaque credential is
     # accepted nowhere else and this surface allows GET only.
     path(

@@ -352,6 +352,14 @@ CARA_QUARTERLY_OWNER = config('CARA_QUARTERLY_OWNER', default='legacy')
 # Off by default; reads are unaffected by this switch.
 CARA_CARE_WRITES_ENABLED = config('CARA_CARE_WRITES_ENABLED', default=False, cast=bool)
 
+# Read-only keys of the music designers' assistants (crm_app/music_assistant_api.py).
+# Store only the SHA-256 digest of a key. The expiry is an ISO time with a zone, or
+# 'never'. While either of the two is blank, that assistant has no access.
+MUSIC_ASSISTANT_LEIA_TOKEN_SHA256 = config('MUSIC_ASSISTANT_LEIA_TOKEN_SHA256', default='')
+MUSIC_ASSISTANT_LEIA_TOKEN_EXPIRES_AT = config('MUSIC_ASSISTANT_LEIA_TOKEN_EXPIRES_AT', default='')
+MUSIC_ASSISTANT_ARIA_TOKEN_SHA256 = config('MUSIC_ASSISTANT_ARIA_TOKEN_SHA256', default='')
+MUSIC_ASSISTANT_ARIA_TOKEN_EXPIRES_AT = config('MUSIC_ASSISTANT_ARIA_TOKEN_EXPIRES_AT', default='')
+
 # Google Workspace mail capture (mail_capture app). Master switch, off by
 # default: while it is off every capture entry point returns "capture disabled"
 # without creating a Gmail client. CAPTURE_INTERNAL_DOMAINS lists the
