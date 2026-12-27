@@ -194,7 +194,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
                     scope="row"
                     sx={{ width: { xs: '38%', sm: '30%' }, color: 'text.secondary', verticalAlign: 'top' }}
                   >
-                    {fieldLabel(key)}
+                    {fieldLabel(key, p.kind)}
                   </TableCell>
                   <TableCell sx={{ verticalAlign: 'top' }}>
                     <Proposed value={text} />
@@ -235,7 +235,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
             return (
               <TableRow key={key} data-testid={`change-row-${key}`}>
                 <TableCell component="th" scope="row" sx={{ color: 'text.secondary', verticalAlign: 'top' }}>
-                  {fieldLabel(key)}
+                  {fieldLabel(key, p.kind)}
                   {watched && (
                     <Typography variant="caption" component="div" data-testid={`row-role-${key}`}>
                       {!watched.includes(key)
@@ -274,7 +274,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
           {contextKeys.map((key) => (
             <TableRow key={`context-${key}`} data-testid={`context-row-${key}`}>
               <TableCell component="th" scope="row" sx={{ color: 'text.secondary', verticalAlign: 'top' }}>
-                {fieldLabel(key)}
+                {fieldLabel(key, p.kind)}
                 <Typography variant="caption" component="div">
                   Context, not changed by this suggestion
                 </Typography>

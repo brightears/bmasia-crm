@@ -117,7 +117,7 @@ const summary = (p: ChangeProposal) =>
   `${p.company_name}: ${KIND_LABEL[p.kind] || p.kind}${
     p.kind === 'field_update'
       ? ` (${Object.keys(p.patch || {})
-          .map(fieldLabel)
+          .map((k) => fieldLabel(k, p.kind))
           .join(', ')})`
       : ''
   }`;

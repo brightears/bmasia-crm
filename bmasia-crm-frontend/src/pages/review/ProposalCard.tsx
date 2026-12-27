@@ -576,8 +576,9 @@ const ProposalCard: React.FC<ProposalCardProps> = (props) => {
         )}
         {open && outsideAllowlist.length > 0 && (
           <Alert severity="warning">
-            No longer allowed to be changed by a suggestion: {outsideAllowlist.map(fieldLabel).join(', ')}. Use Edit to
-            leave {outsideAllowlist.length === 1 ? 'it' : 'them'} out, or reject.
+            No longer allowed to be changed by a suggestion:{' '}
+            {outsideAllowlist.map((k) => fieldLabel(k, p.kind)).join(', ')}. Use Edit to leave{' '}
+            {outsideAllowlist.length === 1 ? 'it' : 'them'} out, or reject.
           </Alert>
         )}
         {open && p.target_collection === 'contact' && contactCheck === 'failed' && (
@@ -716,7 +717,7 @@ const ProposalCard: React.FC<ProposalCardProps> = (props) => {
               {Object.entries(p.patch || {}).map(([k, v], i) => (
                 <React.Fragment key={k}>
                   {i > 0 && '; '}
-                  {fieldLabel(k)} ={' '}
+                  {fieldLabel(k, p.kind)} ={' '}
                   {displayValue(v) ? <PlainText value={displayValue(v)} clampAt={120} edges /> : <Empty />}
                 </React.Fragment>
               ))}

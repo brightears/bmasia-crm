@@ -4,6 +4,7 @@ Everything a reviewer of this app needs to approve sits in this one file.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -102,8 +103,10 @@ def auto_apply_daily_cap() -> int:
 # kind 'note' appends its text to the record's notes (never replaces them).
 # kind 'new_contact' and 'task' create a record on the proposal's company.
 #
-# An automatic change rests on a quote found in a stored message (is_trusted_evidence).
-# For the QUOTED_FIELDS below the new value itself has to stand in that quote.
+# An automatic change rests on a quote found in a stored message (evidence_problem).
+# For the QUOTED_FIELDS below the new value itself has to stand in that quote, the
+# message has to be inbound, and the value may not be one of our own (is_own_value).
+# For the rest an outbound message will do: our own offer moves a deal.
 # NOT CHECKED that way: preferred contact method, deal stage, follow-up date, notes and
 # tasks. People seldom write those word for word ("the offer looks good" for a stage), so
 # there the server only knows that the quote is real, not that it supports the change.
@@ -389,6 +392,10 @@ def may_apply_automatically(user) -> bool:
 # so until then every change waits. An agent's own record proves only that the agent
 # wrote it, so an activity that arrived over REST, MCP or the website never counts,
 # whoever recorded it: 'job' is set by server code calling record_activity itself.
+#
+# The reader's account must have NO API TOKEN. With one, the same account could be used
+# from outside the server, to void its messages or to propose from them. While it has a
+# token nothing it recorded counts (recorder_has_token).
 
 TRUSTED_RECORDER_ROUTE = 'job'
 # Text that a person, an agent or the CRM wrote: no source outside the CRM to check it against.
@@ -399,15 +406,54 @@ def trusted_recorder_names() -> frozenset:
     return _names('AGENT_INBOX_TRUSTED_RECORDER_USERNAMES')
 
 
-def is_trusted_evidence(activity) -> bool:
-    """Whether this stored message may carry an automatic change."""
-    if activity is None or activity.is_void or activity.is_redacted or not activity.body:
-        return False
-    if not activity.source_ref or activity.source_system in ('', *UNTRUSTED_SOURCE_SYSTEMS):
-        return False
-    recorder = activity.recorded_by
-    return (activity.recorded_via == TRUSTED_RECORDER_ROUTE and recorder is not None and recorder.is_active
-            and _name(recorder.username) in trusted_recorder_names())
+def evidence_problem(activity) -> str:
+    """Why this stored message may not carry an automatic change, or ''."""
+    recorder = activity.recorded_by if activity is not None else None
+    if (recorder is None or activity.is_void or activity.is_redacted or not activity.body
+            or not activity.source_ref or activity.source_system in ('', *UNTRUSTED_SOURCE_SYSTEMS)
+            or activity.recorded_via != TRUSTED_RECORDER_ROUTE or not recorder.is_active
+            or _name(recorder.username) not in trusted_recorder_names()):
+        return 'untrusted_evidence'
+    return 'recorder_has_token' if holds_api_token(recorder) else ''
+
+
+# Our own signature stands in the text a client replies to. Its details are never the client's.
+# The domains and addresses are the ones mail capture uses. The numbers have a setting of
+# their own; list every number that stands in a signature, direct lines and mobiles too.
+_PHONE_COMPARED = 7  # the last digits: +66 2 999 0000 and 02 999 0000 are the same line
+
+
+def _own_domains() -> frozenset:
+    return frozenset(name.lstrip('@.') for name in _names('CAPTURE_INTERNAL_DOMAINS')) - {''}
+
+
+def _own_phone_ends() -> frozenset:
+    numbers = (re.sub(r'[^0-9]', '', number) for number in _names('AGENT_INBOX_OWN_PHONE_NUMBERS'))
+    return frozenset(number[-_PHONE_COMPARED:] for number in numbers if len(number) >= _PHONE_COMPARED)
+
+
+def _host(field, value) -> str:
+    if field == 'email':
+        return value.rpartition('@')[2]
+    host = re.split(r'[/?#\\]', value.partition('://')[2] or value, maxsplit=1)[0]
+    return host.rpartition('@')[2].partition(':')[0]
+
+
+def own_value_problem(field, value) -> str:
+    """'own_value' when this is our own detail, 'own_details_unknown' when that cannot be told, or ''."""
+    value = str(value).strip().casefold()
+    if field in ('phone', 'mobile'):
+        ours = _own_phone_ends()
+        found = re.sub(r'[^0-9]', '', value)[-_PHONE_COMPARED:] in ours
+    elif field in ('email', 'website', 'linkedin_url'):
+        ours, host = _own_domains(), _host(field, value).rstrip('.')
+        found = (any(host == domain or host.endswith(f'.{domain}') for domain in ours)
+                 or value in _names('CAPTURE_INTERNAL_ADDRESSES'))
+    else:
+        return ''
+    if found:
+        return 'own_value'
+    return '' if ours else 'own_details_unknown'
 
 
 def is_listed_reviewer(user) -> bool:

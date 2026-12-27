@@ -82,7 +82,7 @@ SITES = [f'https://site-{n}.example.com' for n in range(THREADS)]
 SAID = f'as written: {" ".join(SITES)}'
 AUTOMATIC = override_settings(
     AGENT_AUTO_APPLY_ENABLED=True, AGENT_AUTO_APPLY_USERNAMES=['theo', 'lyra'],
-    AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=['mail-reader'])
+    AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=['mail-reader'], CAPTURE_INTERNAL_DOMAINS=['ours.example.com'])
 
 
 def _captured(company):

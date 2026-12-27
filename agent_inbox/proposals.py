@@ -23,8 +23,8 @@ Rules a reviewer of this module should know:
   in ``policy.CHANGE_CLASSES``.
 - A deal is moved to Won or Lost, or has its value changed, only by a person's
   click: ``_apply`` gives the write path its authorization for that change alone,
-  and never gives one for an automatic change. Reopening a deal takes its closing
-  date away, and every close brings its own.
+  and never gives one for an automatic change. Moving a deal to an open stage takes
+  its closing date away, and every close brings its own.
 - Accepting sorts the change again, with the record as it is then. When the reasons
   it needs a person are not the ones the reviewer was shown, nothing is applied and
   the reviewer gets the fresh view.
@@ -422,39 +422,36 @@ def _check_opportunity(instance, patch):
     if patch.get('lost_reason') == instance.DUPLICATE:
         raise unprocessable('invalid_value', 'Marking a deal as a duplicate is done by a person on the deal page')
     stage = patch.get('stage') or instance.stage
+    # The deal as it would be afterwards. An update of something else is not held up by an older mismatch.
     if patch.get('stage') in policy.CLOSED_DEAL_STAGES and not patch.get('actual_close_date'):
         # A date the deal already has is from an earlier close.
         raise unprocessable('close_date_required',
                             f'Moving a deal to {stage} needs actual_close_date: the day it was {stage.lower()}')
-    if _reopens(instance, patch) and (patch.get('actual_close_date') or (
-            instance.actual_close_date and 'actual_close_date' not in patch)):
-        raise unprocessable('invalid_value', 'Reopening a deal clears actual_close_date; it cannot be kept or set')
+    if 'stage' in patch or 'actual_close_date' in patch:
+        closed_on = patch.get('actual_close_date', instance.actual_close_date)
+        if stage in policy.CLOSED_DEAL_STAGES and not closed_on:
+            raise unprocessable('close_date_required', f'A deal that is {stage} needs its actual_close_date')
+        if stage not in policy.CLOSED_DEAL_STAGES and closed_on:
+            raise unprocessable('invalid_value',
+                                f'A deal in the stage {stage} is open and has no actual_close_date: '
+                                'it cannot be kept or set')
     if patch.get('lost_reason') and stage != 'Lost':
         raise unprocessable('invalid_value', 'lost_reason applies only to a deal that is Lost')
-
-
-def _reopens(instance, patch):
-    """Whether this update takes a deal from Won or Lost back to an open stage."""
-    return (instance.stage in policy.CLOSED_DEAL_STAGES and bool(patch.get('stage'))
-            and patch['stage'] not in policy.CLOSED_DEAL_STAGES)
 
 
 def _only_changes(serializer_class, instance, current, patch):
     """The part of a field update that would change the record, with what a deal's stage brings along.
 
-    A closing date stays with a close even when the record already has it, and a
-    reopening clears it, so the reviewer sees both.
+    A closing date stays with a close even when the record already has it, and a move
+    to an open stage clears one that is there, so the reviewer sees both.
     """
     changes = {key: value for key, value in patch.items()
                if not _same(serializer_class, key, current.get(key), value)}
-    if instance._meta.model_name == 'opportunity':
-        if changes.get('stage') in policy.CLOSED_DEAL_STAGES and patch.get('actual_close_date'):
-            changes['actual_close_date'] = patch['actual_close_date']
-        if _reopens(instance, changes):
-            if patch.get('actual_close_date'):
-                changes['actual_close_date'] = patch['actual_close_date']  # refused by _check_opportunity
-            elif instance.actual_close_date:
-                changes['actual_close_date'] = None
+    if instance._meta.model_name == 'opportunity' and changes.get('stage'):
+        if patch.get('actual_close_date'):
+            changes['actual_close_date'] = patch['actual_close_date']  # with an open stage: _check_opportunity refuses
+        elif changes['stage'] not in policy.CLOSED_DEAL_STAGES and instance.actual_close_date:
+            changes['actual_close_date'] = None
     return changes
 
 
@@ -1047,6 +1044,9 @@ def _final_patch(proposal, body, with_edits):
         applied.pop(key, None)
     for key, value in edits.items():
         applied[key] = _clean_value(key, value)
+    if 'stage' not in applied and 'actual_close_date' not in edits and proposal.patch.get(
+            'stage') and applied.get('actual_close_date', '') is None:
+        del applied['actual_close_date']  # it was cleared only because of the stage
     required = policy.PROPOSAL_REQUIRED_FIELDS.get(proposal.kind, frozenset())
     if not applied or any(not applied.get(key) for key in required):
         raise bad('Nothing applicable is left after the edits')

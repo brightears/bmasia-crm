@@ -212,3 +212,12 @@ it('shows the fresh reasons when a change has come to need more care', () => {
   );
   expect(outcome).toMatchObject({ kind: 'notice', refresh: true, notice: { tone: 'warning', text: detail } });
 });
+
+it('calls the title of a task a task title, and that of a contact a job title', () => {
+  const task = makeProposal({ kind: 'task', target_collection: 'task', patch: { title: 'Call back' } });
+  const { rerender } = render(<ChangePreview proposal={task} />);
+  expect(screen.getByText('Task title')).toBeInTheDocument();
+  expect(screen.queryByText('Job title')).not.toBeInTheDocument();
+  rerender(<ChangePreview proposal={makeProposal({ target_collection: 'contact', patch: { title: 'Director' } })} />);
+  expect(screen.getByText('Job title')).toBeInTheDocument();
+});

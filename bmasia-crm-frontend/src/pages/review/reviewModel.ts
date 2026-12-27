@@ -124,8 +124,10 @@ const FIELD_LABEL: Record<string, string> = {
   billing_entity: 'Billing entity',
 };
 
-export const fieldLabel = (key: string): string =>
-  FIELD_LABEL[key] || key.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+/** `kind` is the proposal's: the title of a task is not a job title. */
+export const fieldLabel = (key: string, kind?: string): string =>
+  (kind === 'task' && key === 'title' ? 'Task title' : FIELD_LABEL[key]) ||
+  key.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 export const kindLabel = (kind: string) => KIND_LABEL[kind] || kind;
 

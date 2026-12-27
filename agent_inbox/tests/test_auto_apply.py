@@ -17,7 +17,7 @@ from agent_inbox.tests.conftest import (
 )
 from agent_inbox.validation import ServiceError
 from crm_app.models import (
-    AuditLog, Contact, Contract, EmailSequence, Invoice, Opportunity, ProspectEnrollment, ProspectSequence, Quote,
+    AuditLog, Company, Contact, Contract, EmailSequence, Invoice, Opportunity, ProspectEnrollment, ProspectSequence, Quote,
     SequenceEnrollment, Task,
 )
 
@@ -32,9 +32,11 @@ _numbers = itertools.count(1)
 
 @pytest.fixture(autouse=True)
 def automatic_on():
-    """The switch is on, two agents are named, and one mail reader is trusted. All three default to nothing."""
+    """The switch is on, two agents and one mail reader are named, and our own details are known."""
     with override_settings(AGENT_AUTO_APPLY_ENABLED=True, AGENT_AUTO_APPLY_USERNAMES=['theo', 'lyra'],
-                           AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=[READER]):
+                           AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=[READER], CAPTURE_INTERNAL_DOMAINS=['ours.example.com'],
+                           CAPTURE_INTERNAL_ADDRESSES=['our.desk@freemail.example.com'],
+                           AGENT_INBOX_OWN_PHONE_NUMBERS=['+66 2 999 0000']):
         yield
 
 
@@ -373,6 +375,156 @@ def test_which_values_must_be_quoted():
     assert set(policy.CHANGE_CLASSES['new_contact']['contact']) - policy.QUOTED_FIELDS == exempt
 
 
+# ------------------------------------------------------------------ who said it, and whose value it is
+
+
+@pytest.mark.parametrize('direction', ['outbound', 'internal'])
+def test_a_value_must_come_from_an_inbound_message(agent, quiet, deal, direction):
+    company, contact = quiet
+    for record, patch in ((contact, {'title': 'Director'}), (company, {'website': SITE})):
+        assert update(agent, record, patch, direction=direction).wait_code == 'not_inbound'
+    assert create(agent, 'new_contact', company, {'name': 'Sam Example', 'email': 'sam@riverside.example.com'},
+                  direction=direction).wait_code == 'not_inbound'
+    for proposal in (update(agent, deal, {'stage': 'Quotation Sent', 'follow_up_date': '2027-02-01'},
+                            direction=direction),
+                     update(agent, company, {'notes': 'Offer sent'}, kind='note', direction=direction),
+                     create(agent, 'task', company, {'title': 'Call back'}, direction=direction)):
+        assert proposal.status == 'auto_applied', proposal.wait_detail
+
+
+@pytest.mark.parametrize('field, value, ours', [
+    ('email', 'sales@ours.example.com', True), ('email', 'sales@mail.Ours.example.com', True),
+    ('email', 'our.desk@freemail.example.com', True), ('email', 'other@freemail.example.com', False),
+    ('email', 'sales@notours.example.com', False), ('linkedin_url', 'https://ours.example.com/in/pat', True),
+    ('phone', '+66 2 999 0000', True), ('mobile', '02 999 0000', True), ('phone', '+66 2 999 0001', False),
+])
+def test_our_own_details_are_never_a_clients(agent, quiet, field, value, ours):
+    _, contact = quiet
+    proposal = update(agent, contact, {field: value})
+    assert proposal.wait_code == ('own_value' if ours else ''), proposal.wait_detail
+
+
+def test_our_own_website_is_never_a_clients(agent, quiet):
+    company, _ = quiet
+    for site in ('https://ours.example.com', 'https://www.ours.example.com:443/about?x=1'):
+        assert update(agent, company, {'website': site}).wait_code == 'own_value'
+
+
+@pytest.mark.parametrize('setting, waiting_field, value', [
+    ('CAPTURE_INTERNAL_DOMAINS', 'email', 'pat.new@riverside.example.com'),
+    ('AGENT_INBOX_OWN_PHONE_NUMBERS', 'phone', '+66 2 111 2222'),
+])
+def test_while_our_own_details_are_not_known_such_a_value_waits(agent, quiet, setting, waiting_field, value):
+    _, contact = quiet
+    with override_settings(**{setting: []}):
+        assert update(agent, contact, {waiting_field: value}).wait_code == 'own_details_unknown'
+        assert update(agent, contact, {'title': 'Director'}).status == 'auto_applied'
+
+
+@pytest.mark.parametrize('said_as, waits', [
+    ('https://linkedin.com/in/Pat-Example', False), ('LinkedIn.com/in/Pat-Example', False),
+    ('https://linkedin.com/in/pat-example', True), ('https://linkedin.com/IN/Pat-Example', True),
+])
+def test_the_path_of_a_link_is_compared_with_its_case(agent, quiet, said_as, waits):
+    company, contact = quiet
+    proposal = update(agent, contact, {'linkedin_url': 'https://linkedin.com/in/Pat-Example'},
+                      given=said(company, f'see {said_as} please'))
+    assert proposal.wait_code == ('not_in_quote' if waits else '')
+
+
+def test_a_reader_with_an_api_token_is_not_trusted(agent, quiet, monkeypatch):
+    company, contact = quiet
+    real = auto_apply.attempt
+
+    def gets_a_token(proposal):
+        token_client(make_user(READER))
+        return real(proposal)
+    monkeypatch.setattr(auto_apply, 'attempt', gets_a_token)
+    proposal = update(agent, company, {'website': SITE})
+    assert proposal.wait_code == 'recorder_has_token' and 'API token' in proposal.wait_detail
+    # From then on it is an agent account like any other, and nobody else can cite what it stored...
+    with pytest.raises(ServiceError):
+        update(agent, contact, {'title': 'Director'})
+    # ...while its own suggestions wait.
+    with override_settings(AGENT_AUTO_APPLY_USERNAMES=[READER], AGENT_INBOX_AGENT_USERNAMES=[READER]):
+        assert update(make_user(READER), contact, {'title': 'Director'}).wait_code == 'recorder_has_token'
+
+
+# ------------------------------------------------------------------ records made on the website
+
+
+@pytest.fixture
+def made_on_website(person):
+    """A company, contact and deal created through the REST API, just now, as the website does."""
+    client = session_client(person)
+
+    def post(path, body):
+        answer = client.post(f'/api/v1/{path}/', body, format='json')
+        assert answer.status_code == 201, answer.json()
+        return answer.json()['id']
+    company = Company.objects.get(pk=post('companies', {
+        'name': 'Web Made', 'country': 'Thailand', 'website': OLD_SITE, 'billing_entity': 'BMAsia Limited'}))
+    contact = Contact.objects.get(pk=post('contacts', {
+        'company': str(company.pk), 'name': 'Kim Example', 'email': 'kim@riverside.example.com', 'title': 'Manager',
+        'contact_type': 'Technical'}))
+    Contact.objects.filter(pk=contact.pk).update(**dict.fromkeys(EMAIL_FLAGS, False))
+    contact.refresh_from_db()
+    deal = Opportunity.objects.get(pk=post('opportunities', {
+        'company': str(company.pk), 'name': 'Web deal', 'stage': 'Contacted'}))
+    assert set(AuditLog.objects.filter(action='CREATE', record_id__in=[str(company.pk), str(contact.pk)])
+               .values_list('changes', flat=True)) == {None}
+    return company, contact, deal
+
+
+def now(**extra):
+    return {'occurred_at': timezone.now().isoformat(), **extra}
+
+
+def test_a_record_made_on_the_website_can_be_updated(agent, made_on_website):
+    company, contact, deal = made_on_website
+    for record, patch in ((company, {'website': SITE}), (contact, {'title': 'Director', 'department': 'IT'}),
+                          (deal, {'stage': 'Quotation Sent', 'follow_up_date': '2027-02-01'})):
+        proposal = update(agent, record, patch, **now())
+        assert proposal.status == 'auto_applied', (patch, proposal.wait_detail)
+
+
+def test_a_website_record_saved_since_waits_unless_the_field_is_empty(agent, made_on_website):
+    company, contact, _ = made_on_website
+    for record in (company, contact):  # saved ten seconds after it was made
+        type(record).objects.filter(pk=record.pk).update(
+            created_at=record.created_at - timedelta(seconds=15), updated_at=record.created_at - timedelta(seconds=5))
+    assert auto_apply_explains(company, 'website') is False and auto_apply_explains(contact, 'title') is False
+    assert update(agent, contact, {'title': 'Director'}, **now()).wait_code == 'unexplained_value'
+    assert update(agent, contact, {'department': 'IT'}, **now()).status == 'auto_applied'
+
+
+def auto_apply_explains(record, field):
+    from agent_inbox.proposals import _collection, _plain
+    model, serializer_class = _collection(type(record).__name__.lower())
+    record = model.objects.get(pk=record.pk)
+    try:
+        auto_apply._check_explained(model, serializer_class, record, _plain(serializer_class(record).data), [field])
+    except auto_apply._Wait:
+        return False
+    return True
+
+
+@pytest.mark.parametrize('changes, explained', [(None, False), ({'title': {'old': 'x', 'new': 'Manager'}}, True),
+                                                ({'title': {'old': 'x', 'new': 'Chef'}}, False)])
+def test_a_later_row_on_a_website_record_decides(made_on_website, changes, explained):
+    _, contact, _ = made_on_website
+    assert auto_apply_explains(contact, 'title') is True
+    AuditLog.objects.create(action='UPDATE', model_name='Contact', record_id=str(contact.pk), changes=changes)
+    assert auto_apply_explains(contact, 'title') is explained
+
+
+def test_an_imported_record_only_gets_its_empty_fields_filled(agent, quiet):
+    _, contact = quiet
+    AuditLog.objects.filter(record_id=str(contact.pk)).delete()
+    assert update(agent, contact, {'title': 'Director'}).wait_code == 'unexplained_value'
+    assert update(agent, contact, {'department': 'IT'}).status == 'auto_applied'
+
+
 # ------------------------------------------------------------------ what is applied, and how it is recorded
 
 
@@ -578,6 +730,66 @@ def test_every_close_needs_its_own_date(agent, person, deal, stage):
     client = session_client(person)
     assert decide(client, proposal.pk, 'accept-with-edits', drop_fields=['actual_close_date']).status_code == 422
     assert decide(client, proposal.pk, 'accept').status_code == 200
+
+
+@pytest.mark.parametrize('stage, stored, patch, code', [
+    ('Contacted', None, {'actual_close_date': '2026-12-20'}, 'invalid_value'),
+    ('Contacted', None, {'stage': 'Quotation Sent', 'actual_close_date': '2026-12-20'}, 'invalid_value'),
+    ('Won', '2026-11-01', {'actual_close_date': None}, 'close_date_required'),
+    ('Won', '2026-11-01', {'actual_close_date': '2026-11-02'}, None),
+])
+def test_a_deal_ends_up_closed_with_a_date_or_open_without_one(agent, person, deal, stage, stored, patch, code):
+    Opportunity.objects.filter(pk=deal.pk).update(stage=stage, actual_close_date=stored)
+    if code:
+        with pytest.raises(ServiceError) as caught:
+            update(agent, deal, patch)
+        assert caught.value.code == code
+        return
+    assert decide(session_client(person), update(agent, deal, patch).pk, 'accept').status_code == 200
+
+
+def test_the_deal_is_checked_again_as_it_would_be_after_the_edits(agent, person, deal):
+    client = session_client(person)
+    closing = update(agent, deal, {'stage': 'Won', 'actual_close_date': '2026-12-20'})
+    for body in ({'drop_fields': ['stage']}, {'drop_fields': ['actual_close_date']},
+                 {'edits': {'stage': 'Contract Sent'}}, {'edits': {'actual_close_date': None}}):
+        assert decide(client, closing.pk, 'accept-with-edits', **body).status_code == 422, body
+        deal.refresh_from_db()
+        assert (deal.stage, deal.actual_close_date) == ('Contacted', None)
+        closing.refresh_from_db()
+    assert decide(client, closing.pk, 'accept-with-edits', edits={'actual_close_date': '2026-12-21'}
+                  ).status_code == 200
+
+
+def test_a_plain_accept_checks_the_deal_as_it_is_by_then(agent, person, deal):
+    Opportunity.objects.filter(pk=deal.pk).update(stage='Won', actual_close_date='2026-11-01')
+    waits = update(agent, deal, {'actual_close_date': '2026-12-20'})
+    Opportunity.objects.filter(pk=deal.pk).update(stage='Contacted')
+    answer = decide(session_client(person), waits.pk, 'accept')
+    assert answer.status_code == 422 and 'is open' in str(answer.json())
+
+
+def test_dropping_the_stage_drops_the_clearing_that_came_with_it(agent, person, deal):
+    Opportunity.objects.filter(pk=deal.pk).update(stage='Won', actual_close_date='2026-11-01')
+    client = session_client(person)
+    both = update(agent, deal, {'stage': 'Contacted', 'follow_up_date': '2027-02-01'})
+    assert both.patch['actual_close_date'] is None
+    assert decide(client, both.pk, 'accept-with-edits', drop_fields=['stage']).status_code == 200
+    deal.refresh_from_db()
+    assert (deal.stage, str(deal.actual_close_date), str(deal.follow_up_date)) == ('Won', '2026-11-01', '2027-02-01')
+    only = update(agent, deal, {'stage': 'Quotation Sent'})
+    assert decide(client, only.pk, 'accept-with-edits', drop_fields=['stage']).status_code == 400, 'nothing is left'
+
+
+def test_a_date_left_on_an_open_deal_is_cleared_with_its_next_stage(agent, person, deal):
+    """Reopening a deal on the website leaves the date behind."""
+    Opportunity.objects.filter(pk=deal.pk).update(actual_close_date='2026-11-01')
+    assert update(agent, deal, {'follow_up_date': '2027-02-01'}).status == 'auto_applied', 'not about the stage'
+    proposal = update(agent, deal, {'stage': 'Quotation Sent'})
+    assert proposal.wait_code == 'needs_click' and proposal.patch['actual_close_date'] is None
+    assert decide(session_client(person), proposal.pk, 'accept').status_code == 200
+    deal.refresh_from_db()
+    assert (deal.stage, deal.actual_close_date) == ('Quotation Sent', None)
 
 
 def test_a_duplicate_is_never_marked(agent, deal):
@@ -832,6 +1044,23 @@ def test_one_refused_value_makes_a_new_mix_wait(agent, other_agent, person, quie
     assert update(other_agent, contact, {'linkedin_url': CONTACT_FIELDS['linkedin_url']}).status == 'auto_applied'
 
 
+@pytest.mark.parametrize('undone', [True, False])
+def test_a_refused_number_or_email_does_not_come_back_another_way(agent, person, quiet, other_company, undone):
+    company, contact = quiet
+    refused = {'phone': '+66 2 111 2222', 'email': 'bad@riverside.example.com'}
+    if undone:
+        undo(person, update(agent, contact, refused))
+    else:
+        reject_it(person, waiting(agent, contact, refused))
+    assert update(agent, contact, {'mobile': '+66 2 111-2222'}, **now()).wait_code == 'refused_before'
+    for patch in ({'name': 'Sam Example', 'email': 'Bad@riverside.example.com'},
+                  {'name': 'Kim Example', 'email': 'kim@riverside.example.com', 'mobile': '+6621112222'}):
+        assert create(agent, 'new_contact', company, patch).wait_code == 'refused_before', patch
+    fine = {'name': 'Lee Example', 'email': 'lee@riverside.example.com', 'phone': '+66 2 111 3333'}
+    assert create(agent, 'new_contact', company, fine).status == 'auto_applied'
+    assert create(agent, 'new_contact', other_company, {'name': 'Sam Example', **refused}).status == 'auto_applied'
+
+
 def test_a_value_a_person_accepted_in_the_end_is_not_refused(agent, person, quiet):
     _, contact = quiet
     held = reject_it(person, waiting(agent, contact, {'title': 'Director'}))
@@ -949,6 +1178,21 @@ def test_undo_is_refused_once_a_person_changed_the_value(agent, person, quiet, b
     assert caught.value.code == 'record_changed' and 'Nothing was undone' in caught.value.detail
     company.refresh_from_db()
     assert company.website == (SITE if back_again else THIRD_SITE)
+
+
+def test_only_the_latest_change_to_a_value_can_be_undone_and_the_refusal_says_so(agent, person, quiet):
+    company, _ = quiet
+    first = update(agent, company, {'website': SITE})
+    second = update(agent, company, {'website': OTHER_SITE}, **now())
+    assert second.status == 'auto_applied', second.wait_detail
+    for _ in range(2):  # with the second change on top, and after that one was undone
+        with pytest.raises(ServiceError) as caught:
+            undo(person, first)
+        assert 'Only the latest change to a value can be undone' in caught.value.detail
+        if second.status == 'auto_applied':
+            second = undo(person, second)
+    company.refresh_from_db()
+    assert company.website == SITE
 
 
 def test_undo_is_not_blocked_by_a_change_to_another_field(agent, person, quiet):

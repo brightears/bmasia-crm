@@ -8,10 +8,11 @@ the agent, the proposal and the record:
 - AGENT_AUTO_APPLY_ENABLED is on and the proposer is an active agent by name
   (``policy.may_apply_automatically``; never decided by role);
 - it rests on a message the server itself read and stored: the quote was found in a
-  linked activity that ``policy.is_trusted_evidence`` accepts. The date is that
+  linked activity that ``policy.evidence_problem`` has nothing against. The date is that
   message's own, never the agent's claim;
 - a name, email, phone, title, department or link stands whole in that quote
-  (``policy.QUOTED_FIELDS``, which also says what is not checked this way);
+  (``policy.QUOTED_FIELDS``, which also says what is not checked this way), in an
+  inbound message, and is not one of our own details;
 - the record is there, active, with the company it was proposed for, and has the
   values the proposal was compared with;
 - nobody changed the same fields after the source said it, except an earlier
@@ -63,6 +64,8 @@ logger = logging.getLogger(__name__)
 # An audited write stores its AuditLog row in the same transaction as the record,
 # a moment after the record's updated_at.
 AUDIT_LAG = timedelta(seconds=30)
+# Making a record can take more than one save.
+CREATE_LAG = timedelta(seconds=1)
 
 SWITCHED_OFF = 'switched_off'
 NEEDS_CLICK = 'needs_click'
@@ -71,6 +74,12 @@ _FIXED_DETAIL = {
     SWITCHED_OFF: 'Automatic changes are switched off, so a person decides.',
     'not_an_agent': 'This account is not on the list of agents whose changes are applied automatically.',
     'untrusted_evidence': 'It does not rest on a message the CRM read from its source itself.',
+    'recorder_has_token': 'The account that stored the message has an API token, so it does not count as the '
+                          "CRM's own mail reader. Remove the token.",
+    'not_inbound': 'The message was not sent to us, and a new contact detail has to come from the client.',
+    'own_value': 'This is one of our own details, not the client\'s.',
+    'own_details_unknown': 'Our own domains or phone numbers are not set up here, so it cannot be told whether '
+                           'this detail is ours.',
     'not_in_quote': 'The quote does not say the new value word for word.',
     'unexplained_value': 'The history of the record does not show where the current value came from.',
     'refused_before': 'A person rejected or undid the same thing before.',
@@ -178,16 +187,30 @@ def _recorded_value(row, model, field):
     return False, None
 
 
+def _as_created(instance, row):
+    """Whether the record is still as this CREATE row left it.
+
+    The website records that it made a record, but not with which values. They are
+    the ones it has now if it was never saved again.
+    """
+    return (abs(row.timestamp - instance.created_at) <= AUDIT_LAG
+            and abs(instance.updated_at - instance.created_at) <= CREATE_LAG)
+
+
 def _check_explained(model, serializer_class, instance, current, fields):
     """Raise _Wait when the history does not say where one of the values to be replaced came from.
 
     A bulk write or an import can change a value without a history row and without
     moving updated_at. So the latest row that may concern the field has to name the
-    value the record has now.
+    value the record has now. An empty value needs no explanation: filling it loses nothing.
     """
     rows = list(_writes_since(model, instance.pk).order_by('-timestamp'))
     for field in fields:
+        if current.get(field) in (None, ''):
+            continue
         row = next((row for row in rows if row.action == 'CREATE' or _may_touch(row.changes, {field})), None)
+        if row is not None and row.action == 'CREATE' and not row.changes and _as_created(instance, row):
+            continue
         known, value = _recorded_value(row, model, field) if row is not None else (False, None)
         if not known or not _same(serializer_class, field, current.get(field), value):
             raise _Wait('unexplained_value')
@@ -228,10 +251,17 @@ def refused_part(row):
 _SAME_RECORD = {'new_contact': (('name',), ('email',), ('phone', 'mobile')), 'task': (('title',), ('description',))}
 
 
-def _same_again(kind, wanted, refused):
+def _details(patch):
+    """The fields and values as compared. A number is the same number as phone or as mobile."""
+    return {('phone' if key == 'mobile' else key, _comparable(key, value)) for key, value in patch.items()}
+
+
+def _same_again(kind, wanted, refused, refused_kind):
     if kind in policy.UPDATE_KINDS:
-        return any(key in refused and _comparable(key, value) == _comparable(key, refused[key])
-                   for key, value in wanted.items())
+        return bool(_details(wanted) & _details(refused))
+    if refused_kind != kind:
+        # A new contact with an email or a number that was refused on a record of the company.
+        return any(key in ('email', 'phone') and value for key, value in _details(wanted) & _details(refused))
 
     def values(patch, keys):
         return {_comparable(key, patch.get(key)) for key in keys} - {''}
@@ -239,12 +269,13 @@ def _same_again(kind, wanted, refused):
 
 
 def _check_not_refused_before(proposal):
-    earlier = ChangeProposal.objects.filter(kind=proposal.kind, company_id=proposal.company_id)
+    kinds = ('new_contact', 'field_update') if proposal.kind == 'new_contact' else (proposal.kind,)
+    earlier = ChangeProposal.objects.filter(kind__in=kinds, company_id=proposal.company_id)
     if proposal.kind in policy.UPDATE_KINDS:
         earlier = ChangeProposal.objects.filter(
             kind=proposal.kind, target_collection=proposal.target_collection, target_id=proposal.target_id)
-    rows = earlier.exclude(pk=proposal.pk).only('status', 'patch', 'applied_patch', 'history')
-    if any(_same_again(proposal.kind, proposal.patch, refused_part(row)) for row in rows):
+    rows = earlier.exclude(pk=proposal.pk).only('kind', 'status', 'patch', 'applied_patch', 'history')
+    if any(_same_again(proposal.kind, proposal.patch, refused_part(row), row.kind) for row in rows):
         raise _Wait('refused_before')
 
 
@@ -298,12 +329,15 @@ def _phone_spans(value, text):
 
 def _token_spans(value, text, *, email):
     def plain(token):
-        token = token.lower()
         if email:
-            return token.rpartition(':')[2]  # "mailto:" or "E:"
-        token = token.rstrip('/')
+            return token.lower().rpartition(':')[2]  # "mailto:" or "E:"
         # Text often leaves out https://. Another scheme is another address.
-        return token if '://' in token else f'https://{token}'
+        scheme, sep, rest = token.rstrip('/').partition('://')
+        if not sep:
+            scheme, rest = 'https', scheme
+        # Case has no meaning in the host, but it has in the path.
+        host = re.split(r'[/?#]', rest, maxsplit=1)[0]
+        return f'{scheme.lower()}://{host.lower()}{rest[len(host):]}'
     if not value.isascii():
         return
     for found in _TOKEN.finditer(text):
@@ -341,12 +375,20 @@ def _says(field, value, quote, body):
 def _check_quoted(proposal):
     if proposal.kind not in ('field_update', 'new_contact'):
         return
-    missing = [field for field, value in sorted(proposal.patch.items())
-               if field in policy.QUOTED_FIELDS and value not in (None, '')
-               and not _says(field, value, proposal.evidence_quote, proposal.activity.body)]
-    if missing:
-        names = ', '.join(field.replace('_', ' ') for field in missing)
-        raise _Wait('not_in_quote', f'{_FIXED_DETAIL["not_in_quote"]} Check: {names}.')
+    values = {field: value for field, value in sorted(proposal.patch.items())
+              if field in policy.QUOTED_FIELDS and value not in (None, '')}
+    if values and proposal.activity.direction != 'inbound':
+        raise _Wait('not_inbound')
+    problems = {field: policy.own_value_problem(field, value) for field, value in values.items()}
+    missing = [field for field, value in values.items()
+               if not _says(field, value, proposal.evidence_quote, proposal.activity.body)]
+    for code, fields in (
+            ('own_value', [field for field in values if problems[field] == 'own_value']),
+            ('not_in_quote', missing),
+            ('own_details_unknown', [field for field in values if problems[field]])):
+        if fields:
+            names = ', '.join(field.replace('_', ' ') for field in fields)
+            raise _Wait(code, f'{_FIXED_DETAIL[code]} Check: {names}.')
 
 
 # ------------------------------------------------------------------ applying
@@ -363,9 +405,9 @@ def _check_class(proposal, instance):
 def _check_evidence(proposal):
     """The time the source said it. Raises _Wait unless a trusted, stored message carries the quote."""
     activity = proposal.activity
-    if (not proposal.evidence_verified or not policy.is_trusted_evidence(activity)
-            or activity.company_id != proposal.company_id):
-        raise _Wait('untrusted_evidence')
+    problem = policy.evidence_problem(activity)
+    if problem or not proposal.evidence_verified or activity.company_id != proposal.company_id:
+        raise _Wait(problem or 'untrusted_evidence')
     return activity.occurred_at
 
 
@@ -525,7 +567,9 @@ def _not_undone(proposal, code, detail):
     return ServiceError(409, code, f'{detail} Nothing was undone.', proposal=_plain(snapshot(proposal)))
 
 
-CHANGED_SINCE = 'This was changed again after the automatic change, so the earlier value is not put back.'
+CHANGED_SINCE = ('This was changed again after the automatic change, so the earlier value is not put back. '
+                 'Only the latest change to a value can be undone; to go back further, correct the value on the '
+                 "record's own page.")
 
 
 def _check_still_ours(proposal, model, instance, current):
