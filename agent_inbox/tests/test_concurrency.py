@@ -78,6 +78,8 @@ def test_concurrent_accepts_apply_once(agent, person, company):
 # ------------------------------------------------------------------ applied automatically
 
 
+SITES = [f'https://site-{n}.example.com' for n in range(THREADS)]
+SAID = f'as written: {" ".join(SITES)}'
 AUTOMATIC = override_settings(
     AGENT_AUTO_APPLY_ENABLED=True, AGENT_AUTO_APPLY_USERNAMES=['theo', 'lyra'],
     AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=['mail-reader'])
@@ -86,14 +88,14 @@ AUTOMATIC = override_settings(
 def _captured(company):
     """One message as the server's mail reader would record it."""
     return record_activity(make_user('mail-reader'), activity_body(
-        company, idempotency_key='test:race-00001', source_ref='race-1@mail.example.com', body='as written'),
+        company, idempotency_key='test:race-00001', source_ref='race-1@mail.example.com', body=SAID),
         via='job')[0]
 
 
 def _automatic(company, message, patch, kind='field_update'):
     target = ({'company_id': str(company.pk)} if kind == 'task'
               else {'target_collection': 'company', 'target_id': str(company.pk)})
-    return {'kind': kind, **target, 'patch': patch, 'evidence_quote': 'as written',
+    return {'kind': kind, **target, 'patch': patch, 'evidence_quote': SAID,
             'activity_id': str(message.pk)}
 
 
@@ -119,7 +121,7 @@ def test_two_agents_writing_one_field_at_once_never_overwrite_unseen(agent, othe
     from crm_app.models import AuditLog
     _settle(company)
     message = _captured(company)
-    sites = iter([(user, f'https://site-{n}.example.com') for n, user in enumerate([agent, other_agent] * 3)])
+    sites = iter(zip([agent, other_agent] * 3, SITES))
     lock = threading.Lock()
 
     def write():
@@ -130,6 +132,7 @@ def test_two_agents_writing_one_field_at_once_never_overwrite_unseen(agent, othe
     company.refresh_from_db()
     rows = list(AuditLog.objects.filter(
         model_name='Company', record_id=str(company.pk), action='UPDATE').order_by('timestamp'))
+    assert rows, 'at least the first one is applied'
     seen = 'https://riverside.example.com'
     for row in rows:  # each write started from what the one before it left
         assert row.changes['website']['before'] == seen

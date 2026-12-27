@@ -101,6 +101,14 @@ def auto_apply_daily_cap() -> int:
 #
 # kind 'note' appends its text to the record's notes (never replaces them).
 # kind 'new_contact' and 'task' create a record on the proposal's company.
+#
+# An automatic change rests on a quote found in a stored message (is_trusted_evidence).
+# For the QUOTED_FIELDS below the new value itself has to stand in that quote.
+# NOT CHECKED that way: preferred contact method, deal stage, follow-up date, notes and
+# tasks. People seldom write those word for word ("the offer looks good" for a stage), so
+# there the server only knows that the quote is real, not that it supports the change.
+# The agent's reading of it can be wrong. The quote is stored with the change and shown
+# next to it, so that a person can judge it and undo the change.
 AUTOMATIC = 'automatic'
 CLICK = 'click'
 REFUSED = 'refused'
@@ -142,6 +150,9 @@ PROPOSAL_ALLOWLIST = {
     kind: {collection: frozenset(fields) for collection, fields in targets.items()}
     for kind, targets in CHANGE_CLASSES.items()
 }
+
+# On an existing record or a new contact: applied automatically only when the quote says the value.
+QUOTED_FIELDS = frozenset({'name', 'email', 'phone', 'mobile', 'title', 'department', 'linkedin_url', 'website'})
 
 # A contact with any of these receives contracts, quotes, renewals, invoices or payment emails.
 DOCUMENT_EMAIL_FLAGS = ('receives_contract_emails', 'receives_quote_emails', 'receives_renewal_emails',

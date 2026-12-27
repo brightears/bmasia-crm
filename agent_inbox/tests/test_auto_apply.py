@@ -77,16 +77,19 @@ def quiet(company, contact):
     return company, contact
 
 
-def captured(company, *, by=READER, via='job', **overrides):
+def captured(company, *, by=READER, via='job', quote=QUOTE, **overrides):
     """One message as the server's mail reader would record it."""
     n = next(_numbers)
+    overrides.setdefault('body', f'Hello, {quote}. Regards')
     return record_activity(make_user(by), activity_body(
         company, idempotency_key=f'test:captured-{n:05d}', source_ref=f'msg-{n:05d}@mail.example.com',
-        body=f'Hello, {QUOTE}. Regards', **overrides), via=via)[0]
+        **overrides), via=via)[0]
 
 
-def evidence(company, **overrides):
-    return {'evidence_quote': QUOTE, 'activity_id': str(captured(company, **overrides).pk)}
+def evidence(company, patch=None, **overrides):
+    """A message that says every value of ``patch``, quoted."""
+    quote = '; '.join([QUOTE, *(str(value) for value in (patch or {}).values() if value)])
+    return {'evidence_quote': quote, 'activity_id': str(captured(company, quote=quote, **overrides).pk)}
 
 
 def company_of(record):
@@ -94,7 +97,7 @@ def company_of(record):
 
 
 def update(user, record, patch, given=None, kind='field_update', **overrides):
-    given = evidence(company_of(record), **overrides) if given is None else given
+    given = evidence(company_of(record), patch, **overrides) if given is None else given
     return create_proposal(user, {
         'kind': kind, 'target_collection': type(record).__name__.lower(), 'target_id': str(record.pk),
         'patch': patch, **given,
@@ -102,7 +105,7 @@ def update(user, record, patch, given=None, kind='field_update', **overrides):
 
 
 def create(user, kind, company, patch, given=None, **overrides):
-    given = evidence(company, **overrides) if given is None else given
+    given = evidence(company, patch, **overrides) if given is None else given
     return create_proposal(user, {'kind': kind, 'company_id': str(company.pk), 'patch': patch, **given},
                            via='job')[0]
 
@@ -246,6 +249,128 @@ def test_the_date_is_the_messages_own(agent, person, quiet, monkeypatch):
         return real(proposal)
     monkeypatch.setattr(auto_apply, 'attempt', claims_later)
     assert update(agent, company, {'website': SITE}).wait_code == 'changed_since_evidence'
+
+
+def test_the_message_must_belong_to_the_company_when_the_change_is_applied(
+        agent, quiet, other_company, monkeypatch):
+    company, _ = quiet
+    real = auto_apply.attempt
+
+    def late(proposal):
+        Activity.objects.filter(pk=proposal.activity_id).update(company=other_company)
+        return real(proposal)
+    monkeypatch.setattr(auto_apply, 'attempt', late)
+    proposal = update(agent, company, {'website': SITE})
+    company.refresh_from_db()
+    assert proposal.wait_code == 'untrusted_evidence' and company.website == OLD_SITE
+
+
+# ------------------------------------------------------------------ the new value stands in the quote
+
+
+def said(company, quote, body=None):
+    return {'evidence_quote': quote,
+            'activity_id': str(captured(company, body=body or f'Hello, {quote} Regards').pk)}
+
+
+PHONE, EMAIL, IN = '+66 2 111 2222', 'pat@new.example.com', 'https://linkedin.com/in/pat-example'
+
+
+@pytest.mark.parametrize('field, value, quote', [
+    ('phone', PHONE, 'our number is now +66 2 111 2222.'), ('phone', PHONE, 'call +6621112222, please'),
+    ('mobile', '+6621112222', 'mobile: (+66) 2-111.2222'), ('phone', PHONE, 'T: +66 2 111 2222 / +66 2 333 4444'),
+    ('email', EMAIL, 'write to Pat@New.Example.com.'), ('email', EMAIL, 'Pat <mailto:pat@new.example.com>'),
+    ('email', EMAIL, "(E:pat@new.example.com)"),
+    ('name', 'Pat Example-Lee', 'my name is PAT  Example-Lee, as of today'), ('name', 'สมชาย', 'ชื่อ สมชาย ครับ'),
+    ('title', 'Director', 'I am now director.'), ('department', 'IT', 'I moved to IT.'),
+    ('department', 'R&D', 'I moved to R&D!'),
+    ('linkedin_url', IN, 'see LinkedIn.com/in/pat-example/'), ('linkedin_url', IN, f'see {IN}.'),
+])
+def test_a_value_that_stands_whole_in_the_quote_is_applied(agent, quiet, field, value, quote):
+    company, contact = quiet
+    proposal = update(agent, contact, {field: value}, given=said(company, quote))
+    assert proposal.status == 'auto_applied', proposal.wait_detail
+
+
+@pytest.mark.parametrize('field, value, quote', [
+    ('phone', PHONE, 'thank you for the call'), ('phone', PHONE, 'our number is 02 111 2222'),
+    ('phone', PHONE, 'our number is +66 2 111 22223'), ('phone', '+66 2 111 222', 'our number is +66 2 111 2222'),
+    ('phone', PHONE, 'our number is +66 2 111 2222-5'), ('phone', PHONE, 'our number is +66 2 111 2222/3'),
+    ('phone', PHONE, 'our number is +66 2 111 2222 ext. 5'), ('phone', PHONE, 'our number is +66 2 111 2222x5'),
+    ('phone', PHONE, 'our number is 66 2 111 2222'),
+    ('phone', PHONE, 'part no. A+66 2 111 2222'),
+    ('email', EMAIL, 'write to sam.pat@new.example.com'), ('email', EMAIL, 'write to pat@new.example.com.au'),
+    ('email', EMAIL, "write to o'pat@new.example.com"), ('email', EMAIL, 'write to sam+pat@new.example.com'),
+    ('name', 'Ann', 'I am Anna'), ('name', 'Ann', 'I am Ann-Marie'), ('name', 'Pat', 'write to pat@new.example.com'),
+    ('name', 'สมชา', 'ชื่อ สมชาย ครับ'), ('name', 'กาน', 'ชื่อ กาน\u0e34 ครับ'),
+    ('title', 'Director', 'ask the directorate'), ('department', 'IT', 'is it open'), ('title', '-', 'yes - today'),
+    *(('linkedin_url', IN, f'see {link}') for link in (
+        'linkedin.com/in/pat-example-2', 'linkedin.com/in/pat-example/x', 'linkedin.com/in/pat-example,b',
+        'www.linkedin.com/in/pat-example', 'http://linkedin.com/in/pat-example')),
+])
+def test_a_value_that_is_missing_partial_or_unclear_waits_and_a_person_can_accept(
+        agent, person, quiet, field, value, quote):
+    company, contact = quiet
+    proposal = update(agent, contact, {field: value}, given=said(company, quote))
+    contact.refresh_from_db()
+    assert (proposal.status, proposal.wait_code) == ('proposed', 'not_in_quote')
+    assert getattr(contact, field) != value
+    assert decide(session_client(person), proposal.pk, 'accept').status_code == 200
+
+
+@pytest.mark.parametrize('field, value, quote, body', [
+    ('phone', PHONE, 'call +66 2 111 2222', 'Please call +66 2 111 22223 today'),
+    ('phone', '+66 2 111 222', '+66 2 111 222', 'Please call +66 2 111 2222 today'),
+    ('email', EMAIL, 'pat@new.example.com', 'Write to sam.pat@new.example.com today'),
+    ('name', 'Ann', 'I am Ann', 'Hello, I am Anna'),
+    ('linkedin_url', IN, IN, f'See {IN}-2 today'),
+    ('title', 'Director', 'I left', 'I left. Sam is Director now'),  # in the message, but not in the quote
+])
+def test_a_quote_cannot_cut_a_longer_value_short(agent, quiet, field, value, quote, body):
+    company, contact = quiet
+    assert update(agent, contact, {field: value}, given=said(company, quote, body)).wait_code == 'not_in_quote'
+
+
+def test_every_value_must_be_quoted_and_the_card_names_the_missing_ones(agent, quiet):
+    company, contact = quiet
+    proposal = update(agent, contact, {'title': 'Director', 'department': 'Operations'},
+                      given=said(company, 'I am Director now.'))
+    contact.refresh_from_db()
+    assert proposal.wait_code == 'not_in_quote' and contact.title == 'Manager'
+    assert 'department' in proposal.wait_detail and 'title' not in proposal.wait_detail
+    assert update(agent, company, {'website': SITE}, given=said(company, 'new site: new.example.com/.')
+                  ).status == 'auto_applied'
+    assert update(agent, company, {'website': OTHER_SITE}, given=said(company, 'info@other.example.com')
+                  ).wait_code == 'not_in_quote'
+
+
+@pytest.mark.parametrize('patch, quote, code', [
+    ({'name': 'Sam Example', 'email': 'sam@riverside.example.com', 'preferred_contact_method': 'Phone'},
+     'Sam Example (sam@riverside.example.com) takes over.', ''),
+    ({'name': 'Sam Example', 'email': 'sam@riverside.example.com', 'phone': PHONE},
+     'Sam Example (sam@riverside.example.com) takes over.', 'not_in_quote'),
+    ({'name': 'Sam Example', 'email': 'sam@riverside.example.com'}, 'Sam takes over.', 'not_in_quote'),
+])
+def test_a_new_contact_is_held_to_the_same(agent, quiet, patch, quote, code):
+    company, _ = quiet
+    assert create(agent, 'new_contact', company, patch, given=said(company, quote)).wait_code == code
+
+
+def test_what_is_seldom_said_word_for_word_is_applied_with_its_quote_kept(agent, person, quiet, deal):
+    company, contact = quiet
+    quote = 'Please ring me, and the offer looks good; back in February.'
+    for record, patch in ((contact, {'preferred_contact_method': 'Phone'}),
+                          (deal, {'stage': 'Quotation Sent', 'follow_up_date': '2027-02-01'})):
+        proposal = update(agent, record, patch, given=said(company, quote))
+        assert proposal.status == 'auto_applied', proposal.wait_detail
+        shown = session_client(person).get(f'{PROPOSALS}{proposal.pk}/').json()
+        assert shown['evidence_quote'] == quote and shown['evidence_verified'] is True
+
+
+def test_which_values_must_be_quoted():
+    exempt = {'preferred_contact_method', 'notes'}
+    assert policy.QUOTED_FIELDS == {'website'} | set(CONTACT_FIELDS) - exempt
+    assert set(policy.CHANGE_CLASSES['new_contact']['contact']) - policy.QUOTED_FIELDS == exempt
 
 
 # ------------------------------------------------------------------ what is applied, and how it is recorded
@@ -646,7 +771,7 @@ def test_a_retry_returns_the_first_one(agent, quiet):
     company, contact = quiet
     task = {'kind': 'task', 'company_id': str(company.pk), 'patch': {'title': 'Call back'}, **evidence(company)}
     fields = {'kind': 'field_update', 'target_collection': 'contact', 'target_id': str(contact.pk),
-              'patch': {'title': 'Director', 'name': contact.name}, **evidence(company)}
+              'patch': {'title': 'Director', 'name': contact.name}, **evidence(company, {'title': 'Director'})}
     for body in (task, fields):
         first, _ = create_proposal(agent, dict(body), via='job')
         assert first.status == 'auto_applied', first.wait_code

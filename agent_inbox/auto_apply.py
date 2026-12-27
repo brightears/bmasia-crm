@@ -10,6 +10,8 @@ the agent, the proposal and the record:
 - it rests on a message the server itself read and stored: the quote was found in a
   linked activity that ``policy.is_trusted_evidence`` accepts. The date is that
   message's own, never the agent's claim;
+- a name, email, phone, title, department or link stands whole in that quote
+  (``policy.QUOTED_FIELDS``, which also says what is not checked this way);
 - the record is there, active, with the company it was proposed for, and has the
   values the proposal was compared with;
 - nobody changed the same fields after the source said it, except an earlier
@@ -54,7 +56,7 @@ from agent_inbox.proposals import (
     conflicts_for, snapshot,
     target_state_reason,
 )
-from agent_inbox.validation import ServiceError, payload_sha256, strict_object, text_field
+from agent_inbox.validation import ServiceError, normalise_for_quote, payload_sha256, strict_object, text_field
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,7 @@ _FIXED_DETAIL = {
     SWITCHED_OFF: 'Automatic changes are switched off, so a person decides.',
     'not_an_agent': 'This account is not on the list of agents whose changes are applied automatically.',
     'untrusted_evidence': 'It does not rest on a message the CRM read from its source itself.',
+    'not_in_quote': 'The quote does not say the new value word for word.',
     'unexplained_value': 'The history of the record does not show where the current value came from.',
     'refused_before': 'A person rejected or undid the same thing before.',
     'conflict': 'Another open suggestion changes the same thing.',
@@ -245,6 +248,107 @@ def _check_not_refused_before(proposal):
         raise _Wait('refused_before')
 
 
+# ------------------------------------------------------------------ whether the quote says the value
+
+# A run of digits with whatever may join the parts of one number. Two numbers without
+# anything else between them read as one, which matches neither: unclear, so it waits.
+_NUMBER = re.compile(r'(?:\(\+|\+)?[0-9(](?:[0-9\s()./,\-\u00ad\u2010-\u2015]*[0-9])?')
+_EXTENSION = re.compile(r'\s*(?:ext|extension|x|#)[.:]?\s*[0-9]', re.IGNORECASE)
+_PHONE_VALUE = re.compile(r'\+?[0-9][0-9\s().\-]*')
+_PHONE_DIGITS_MIN = 6
+# An address or a link with the punctuation of the sentence around it.
+_TOKEN = re.compile(r'[^\s<>"]+')
+_OPENING, _CLOSING = "([{'", ".,;:!?)]}'"
+# These join two words into one longer one ("Ann-Marie", "pat@example.com").
+_JOINERS = frozenset("-~'@./_&+\u2010\u2011\u2019")
+
+
+def _in_word(char):
+    """Letters and digits, and the marks and invisible joiners that belong to the letter before them."""
+    return char.isalnum() or unicodedata.category(char)[0] == 'M' or unicodedata.category(char) == 'Cf'
+
+
+def _continues(rest):
+    """Whether the word goes on; ``rest`` is the text from its edge outwards."""
+    return bool(rest) and (_in_word(rest[0]) or (rest[0] in _JOINERS and len(rest) > 1 and _in_word(rest[1])))
+
+
+def _text_spans(value, text):
+    if not any(char.isalnum() for char in value):
+        return
+    # "IT" is a department and "it" is not.
+    flags = 0 if len(value) <= 3 else re.IGNORECASE
+    for found in re.finditer(re.escape(value), text, flags):
+        if not _continues(text[max(found.start() - 2, 0):found.start()][::-1]) and not _continues(
+                text[found.end():found.end() + 2]):
+            yield found.span()
+
+
+def _phone_spans(value, text):
+    digits = re.sub(r'[^0-9]', '', value)
+    if not _PHONE_VALUE.fullmatch(value) or len(digits) < _PHONE_DIGITS_MIN:
+        return
+    for found in _NUMBER.finditer(text):
+        start, end = found.span()
+        same = (re.sub(r'[^0-9]', '', found[0]) == digits and ('+' in found[0]) == value.startswith('+'))
+        if same and not _continues(text[max(start - 2, 0):start][::-1]) and not _continues(
+                text[end:end + 2]) and not _EXTENSION.match(text, end):
+            yield start, end
+
+
+def _token_spans(value, text, *, email):
+    def plain(token):
+        token = token.lower()
+        if email:
+            return token.rpartition(':')[2]  # "mailto:" or "E:"
+        token = token.rstrip('/')
+        # Text often leaves out https://. Another scheme is another address.
+        return token if '://' in token else f'https://{token}'
+    if not value.isascii():
+        return
+    for found in _TOKEN.finditer(text):
+        token = found[0].lstrip(_OPENING)
+        start = found.end() - len(token)
+        token = token.rstrip(_CLOSING)
+        if token and plain(token) == plain(value):
+            yield start, start + len(token)
+
+
+def _says(field, value, quote, body):
+    """Whether the quote says this value, whole.
+
+    The value is looked for in the message, at the place that was quoted: a quote
+    that ends in the middle of a longer number, address or word does not say it.
+    """
+    value, quote, body = (normalise_for_quote(text) for text in (str(value), quote, body))
+    if not value or not quote:
+        return False
+    if field in ('phone', 'mobile'):
+        spans = _phone_spans(value, body)
+    elif field in ('email', 'website', 'linkedin_url'):
+        spans = _token_spans(value, body, email=field == 'email')
+    else:
+        spans = _text_spans(value, body)
+    spans = list(spans)
+    at = body.find(quote)
+    while at >= 0:
+        if any(at <= start and end <= at + len(quote) for start, end in spans):
+            return True
+        at = body.find(quote, at + 1)
+    return False
+
+
+def _check_quoted(proposal):
+    if proposal.kind not in ('field_update', 'new_contact'):
+        return
+    missing = [field for field, value in sorted(proposal.patch.items())
+               if field in policy.QUOTED_FIELDS and value not in (None, '')
+               and not _says(field, value, proposal.evidence_quote, proposal.activity.body)]
+    if missing:
+        names = ', '.join(field.replace('_', ' ') for field in missing)
+        raise _Wait('not_in_quote', f'{_FIXED_DETAIL["not_in_quote"]} Check: {names}.')
+
+
 # ------------------------------------------------------------------ applying
 
 
@@ -352,6 +456,7 @@ def _apply_now(proposal_id, user_id):
     if not policy.may_apply_automatically(user):
         raise _Wait('not_an_agent')
     said_at = _check_evidence(proposal)
+    _check_quoted(proposal)
     if updating:
         _check_state(proposal, instance)
     elif proposal.company.is_active is False:
