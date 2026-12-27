@@ -10,7 +10,12 @@ The connection to the mail server is opened before anything is written down: whe
 nothing was sent and the same emails go out later. A line is then stored before its email
 leaves and never sent again once it may have left. Only a refusal that proves nothing was
 delivered is tried again, MAX_ATTEMPTS times in all with a wait in between. The reminder is a
-line of its own, so it still goes out when the first email got lost.
+line of its own, so it still goes out when the first email got lost; for an urgent case it then
+follows after URGENT_MAKE_UP.
+
+New information is announced once until somebody has answered it or worked on the case. The
+person behind an agent hears of it once until they answer themselves, however often the agent
+does. A case that becomes urgent is always announced.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ MAX_CASES_PER_EMAIL = 20
 MAX_ATTEMPTS = 3
 RETRY_AFTER = (timedelta(minutes=15), timedelta(minutes=60))  # after the first and the second refusal
 URGENT_EMAILS_PER_HOUR = 3  # per person; further urgent cases wait and share one email
+URGENT_MAKE_UP = timedelta(hours=1)  # the reminder of an urgent case whose last email may never have arrived
 OUTAGE_WAIT, OUTAGE_WAIT_MAX = timedelta(minutes=15), timedelta(minutes=60)
 LOCK_FOR = timedelta(minutes=10)  # renewed before each email; a run that died blocks no longer than this
 ASSIGNED, UPDATE, REMINDER = 'assigned', 'update', 'reminder'
@@ -127,10 +133,18 @@ def wants_first_email(case) -> bool:
 
 
 def wants_news(case) -> bool:
-    """There is new information the person has not answered."""
+    """There is new information the person has not answered, and no earlier email about news waits
+    for their answer."""
     if case.news_at is None or not _concerns_person(case) or _wrote(case, {case.person_id}, case.news_at):
         return False
-    return case.agent_id is not None or not _moved(case)
+    if case.agent_id is None:
+        return not _moved(case)
+    told = [n for n in case.notifications.all()
+            if n.assignment_no == case.assignment_no and n.status in _MAY_HAVE_LEFT]
+    if case.urgent_since and not any(n.attempted_at >= case.urgent_since for n in told):
+        return True
+    earlier = [n.attempted_at for n in told if n.kind == UPDATE and n.news_no < case.news_no]
+    return not earlier or _wrote(case, {case.person_id}, max(earlier))
 
 
 def _notices(case):
@@ -181,8 +195,11 @@ def due_for(case, now, quiet_dates):
     if is_answered(case) or not _may_send(notices.get(REMINDER), now):
         return None
     # Counted from the last email, also from one that got lost: the reminder makes up for it.
-    started = max([_waiting_since(case), *(n.attempted_at for n in (first, news) if n)])
+    last = max((n for n in (first, news) if n), key=lambda n: n.attempted_at, default=None)
+    started = max(_waiting_since(case), last.attempted_at) if last else _waiting_since(case)
     wait = policy.reminder_after()
+    if _urgent(case) and last and last.status != 'sent':
+        wait = min(wait, URGENT_MAKE_UP)
     deadline = started + wait if _urgent(case) else add_working_time(started, wait, quiet_dates)
     return Due(case, REMINDER) if now >= deadline else None
 
@@ -440,7 +457,9 @@ def told_state(case) -> dict:
     result = {'state': 'waiting', 'at': None, 'reminded_at': reminder.sent_at if reminder else None}
     waiting = ((first is None and wants_first_email(case))
                or (news is None and wants_news(case) and not _news_told(case, first)))
-    latest = news or first
+    latest = news or max((n for n in case.notifications.all()
+                          if n.kind == UPDATE and n.assignment_no == case.assignment_no),
+                         key=lambda n: n.news_no, default=first)
     if not waiting:
         if latest is None:
             return {**result, 'state': 'not_needed'}

@@ -7,7 +7,7 @@ from django.db import connection, connections
 
 from case_routing.models import CaseEvidence, CaseNotification, RoutedCase
 from case_routing.notifications import run
-from case_routing.services import CaseSource, open_or_update_case
+from case_routing.services import CaseSource, open_or_update_case, rekey_moved_cases, resolve_case
 from crm_app.models import Company, Ticket
 
 pytestmark = [
@@ -50,6 +50,21 @@ def test_the_same_matter_at_once(staff, rules, company):
     results = together(lambda n: finding(staff, company, f'<{n}@mail.example>', matter_key='thread-1'))
     assert sorted(r.outcome for r in results) == ['opened'] + ['updated'] * (WRITERS - 1)
     assert (RoutedCase.objects.count(), CaseEvidence.objects.count()) == (1, WRITERS)
+
+
+def test_findings_while_one_of_two_cases_of_a_matter_is_closed(staff, rules, company, group_hotel):
+    first = finding(staff, group_hotel, '<a@mail.example>', matter_key='thread-1').case
+    second = finding(staff, company, '<b@mail.example>', matter_key='thread-1').case
+    Ticket.objects.filter(pk=second.ticket_id).update(company=group_hotel)
+    rekey_moved_cases(group_hotel)
+
+    def work(n):
+        if n == 0:
+            return resolve_case(first, actor=staff['tech-person'], note='Done')
+        return finding(staff, group_hotel, f'<{n}@mail.example>', matter_key='thread-1')
+    together(work)
+    assert Ticket.objects.count() == 2  # no third case, whoever came first
+    assert RoutedCase.objects.exclude(open_key=None).get().pk == second.pk
 
 
 def test_different_companies_at_once_get_their_own_ticket_numbers(staff, rules):

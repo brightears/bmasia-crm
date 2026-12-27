@@ -76,6 +76,8 @@ class Migration(migrations.Migration):
                 ('status_when_assigned', models.CharField(default='assigned', max_length=20)),
                 ('news_no', models.PositiveIntegerField(default=0, help_text='Goes up with new information the holder must hear of')),
                 ('news_at', models.DateTimeField(blank=True, null=True)),
+                ('urgent_since', models.DateTimeField(blank=True, help_text='When its priority was raised to urgent; the person is always told of that', null=True)),
+                ('moved_while_closed', models.BooleanField(default=False, help_text='Its company changed after it was closed: the rules decide again if it is reopened')),
                 ('opened_by_username', models.CharField(max_length=150)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('updated_at', models.DateTimeField(auto_now=True)),

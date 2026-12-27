@@ -104,6 +104,10 @@ class RoutedCase(models.Model):
     status_when_assigned = models.CharField(max_length=20, default='assigned')
     news_no = models.PositiveIntegerField(default=0, help_text='Goes up with new information the holder must hear of')
     news_at = models.DateTimeField(null=True, blank=True)
+    urgent_since = models.DateTimeField(
+        null=True, blank=True, help_text='When its priority was raised to urgent; the person is always told of that')
+    moved_while_closed = models.BooleanField(
+        default=False, help_text='Its company changed after it was closed: the rules decide again if it is reopened')
     previous_case = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
                                       help_text='The earlier, closed case about the same matter')
     opened_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,

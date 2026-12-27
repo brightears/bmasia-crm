@@ -12,7 +12,7 @@ import { CaseQuietDay, CaseRoutingRule, CaseRoutingStatus, User } from '../types
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
 import { peopleOptions } from '../utils/people';
 
-const TEAMS = [['', 'By topic'], ['Sales', 'Sales'], ['Finance', 'Finance'], ['Tech', 'Tech support'], ['Music', 'Music design'], ['Admin', 'Admin']];
+const TEAMS = [['Sales', 'Sales'], ['Finance', 'Finance'], ['Tech', 'Tech support'], ['Music', 'Music design'], ['Admin', 'Admin']];
 type RuleForm = Omit<CaseRoutingRule, 'id' | 'topic_label' | 'agent_name' | 'person_name'> & Partial<CaseRoutingRule>;
 const emptyRule: RuleForm = { name: '', topic: '', company: null, company_name: null, agent: null, person: null, team: '', tell_person: true, is_active: true, note: '' };
 
@@ -151,7 +151,7 @@ const CaseRouting: React.FC = () => {
                     <TableCell>
                       <Typography sx={{ fontWeight: 600, fontSize: '0.875rem' }}>{rule.name}{!rule.is_active && <Chip size="small" label="Off" sx={{ ml: 1 }} />}</Typography>
                       <Typography variant="body2" color="text.secondary">
-                        {rule.company_name ? `${rule.company_name} and its group · ` : ''}{rule.topic ? rule.topic_label : 'All topics'}
+                        {rule.company_name ? `${rule.company_name} and the companies below it · ` : ''}{rule.topic ? rule.topic_label : 'All topics'}
                       </Typography>
                     </TableCell>
                     <TableCell>{rule.agent_name || '—'}</TableCell>
@@ -207,6 +207,7 @@ const CaseRouting: React.FC = () => {
               <FormControl fullWidth>
                 <InputLabel id="rule-team" shrink>Team on the ticket</InputLabel>
                 <Select labelId="rule-team" label="Team on the ticket" displayEmpty notched value={form.team} onChange={(e) => change({ team: e.target.value })}>
+                  <MenuItem value="">{form.company ? 'Same as the holder’s role' : 'Same as the case’s topic'}</MenuItem>
                   {TEAMS.map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
                 </Select>
               </FormControl>

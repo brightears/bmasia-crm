@@ -79,6 +79,19 @@ test('only agent accounts are offered as the agent', async () => {
   expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['None', 'Music agent']);
 });
 
+test('a company rule says that it covers the companies below, and where its team comes from', async () => {
+  api.getCaseRoutingRules.mockResolvedValue([rule, { ...rule, id: 'r-2', name: 'Group', topic: '', company: 'c-1', company_name: 'Example Group' }]);
+  render(<CaseRouting />);
+  expect(await screen.findByText('Example Group and the companies below it · All topics')).toBeInTheDocument();
+  const [first, second] = screen.getAllByRole('button', { name: /^Edit/ });
+  fireEvent.click(first);
+  expect(await screen.findByRole('combobox', { name: 'Team on the ticket' })).toHaveTextContent('Same as the case’s topic');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(second);
+  expect(await screen.findByRole('combobox', { name: 'Team on the ticket' })).toHaveTextContent('Same as the holder’s role');
+});
+
 // As in the app: the wrapper asks, and the menu below it is built without being told the answer.
 const Menu = () => <p>{buildNavGroups(0).some((g) => g.items.some((i) => i.path === '/case-routing')) ? 'shown' : 'hidden'}</p>;
 const Probe = ({ ask }: { ask: boolean }) => {

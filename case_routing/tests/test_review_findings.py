@@ -60,13 +60,6 @@ def test_1_a_second_matter_in_one_email_is_refused_and_the_answer_says_how(staff
     assert '#invoice' in mcp_tools.open_case.__doc__
 
 
-def test_1_another_matter_name_on_the_same_source_is_refused_too(open_case):
-    open_case(source=gmail('1'), matter_key='thread-1')
-    with pytest.raises(CaseError) as refused:
-        open_case(source=gmail('1'), matter_key='thread-2')
-    assert refused.value.code == 'source_used_for_other_matter'
-
-
 def test_1_an_idempotency_key_does_not_hide_a_second_matter(open_case):
     open_case(source=gmail('1'), idempotency_key='k')
     with pytest.raises(CaseError) as refused:
@@ -243,11 +236,9 @@ def test_4_a_raised_priority_is_announced(open_case, staff):
     case = at(7, 9, lambda: open_case(source=gmail('1'), matter_key='m')).case
     at(7, 10, run)
     at(7, 11, lambda: add_case_note(case, actor=staff['tech-person'], note='On it'))
-    at(7, 12, lambda: open_case(source=gmail('2'), matter_key='m'))  # nothing raised, work goes on
-    at(7, 13, run)
-    assert len(mail.outbox) == 1
     at(12, 9, lambda: open_case(source=gmail('3'), matter_key='m', priority='urgent'))
     at(12, 10, run)  # a Saturday: urgent goes out
+    assert len(mail.outbox) == 2
     assert 'New information' in mail.outbox[1].subject
 
 

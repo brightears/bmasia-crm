@@ -125,8 +125,9 @@ def setup_problems() -> list[str]:
         if _active(rule.agent) is None and _active(rule.person) is None:
             problems.append(f'“{rule.name}” names no active account.')
         if _active(rule.agent) and not is_agent_account(rule.agent):
-            problems.append(f'“{rule.name}”: {rule.agent.username} is not an agent account, so nobody would '
-                            'be emailed about its cases. Choose the account as the person instead.')
+            problems.append(f'“{rule.name}”: {rule.agent.username} is chosen as the agent but is not an agent '
+                            'account. An agent gets no emails and fetches its cases itself. If a person uses '
+                            'this account, choose it as the person instead.')
         person = _active(rule.person)
         if person and not address_allowed(person.email):
             problems.append(f'“{rule.name}”: the person has no email address on an allowed domain and '

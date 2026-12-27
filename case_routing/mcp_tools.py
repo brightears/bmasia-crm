@@ -77,9 +77,9 @@ def open_case(company_id: str, topic: str, subject: str, summary: str, source_sy
         source_system: gmail, google_chat, calendar, phone, sheet, drive, soundtrack,
             beat_breeze, agent, crm or other.
         source_ref: What identifies the source there; for an email its Message-ID.
-            One source is one matter. If one email holds two separate matters, open a case for
-            each and add # and a word to the reference of the second, for example
-            <id@mail.example>#invoice. Without it you get source_used_for_other_matter.
+            Recording the same source again is safe: if it is the same matter, nothing more is
+            needed. Only if one email holds two separate matters, open a case for each and add #
+            and a word to the reference of the second, for example <id@mail.example>#invoice.
         quote: A short passage copied word for word from the source (at most 500 characters).
         source_url: Optional http(s) link to the source.
         occurred_at: Optional ISO 8601 time with timezone of the source.
@@ -92,10 +92,14 @@ def open_case(company_id: str, topic: str, subject: str, summary: str, source_sy
         different_topic: Leave empty at first. If the matter already has an open case about
             another topic you get the code topic_differs and nothing is stored. Look at that
             case, then call again with same_matter (add your finding to it) or new_case (it is a
-            separate piece of work for somebody else).
+            separate piece of work for somebody else). After source_used_for_other_matter,
+            same_matter confirms that the source is about the matter recorded before.
 
     Returns: JSON with outcome opened, updated, replayed or already_resolved, and the case.
-        replayed means this source was recorded before and nothing was added.
+        replayed and already_resolved mean this source was recorded before and nothing was
+        added: if it is the same matter, nothing more is needed. The code
+        source_used_for_other_matter means it was recorded under another topic; again nothing
+        more is needed if it is the same matter.
         ok false means that nothing was stored; code and detail say why.
     """
     def work(user):
@@ -119,8 +123,9 @@ def open_case(company_id: str, topic: str, subject: str, summary: str, source_sy
                 'Nothing was stored. This matter has an open case about another topic. Call again with '
                 'different_topic=same_matter to add your finding to it, or new_case to open a second case.'))
         elif result.outcome in ('replayed', 'already_resolved'):
-            reply['detail'] = ('This source was recorded before; nothing was added. If you found a second matter '
-                               'in it, add # and a word to source_ref and call again.')
+            reply['detail'] = (f'{services.SAME_MATTER}: this source was recorded before, and nothing was added '
+                               'now. Only if it holds a second, separate matter, add # and a word to source_ref '
+                               'and call again.')
         return reply
     agent_gate.observe(tool='open_case', verb='create', collection='case', request_key=idempotency_key)
     return _answer(work)
