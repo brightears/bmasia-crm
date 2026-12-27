@@ -1208,7 +1208,7 @@ export interface TicketCase {
   reason: string;
   assigned_at: string;
   told: {
-    state: 'told' | 'waiting' | 'off' | 'not_needed' | 'no_address' | 'failed' | 'unconfirmed';
+    state: 'told' | 'waiting' | 'off' | 'not_needed' | 'no_address' | 'no_link' | 'failed' | 'unconfirmed';
     at: string | null;
     reminded_at: string | null;
   };
@@ -1257,6 +1257,8 @@ export interface CaseRoutingStatus {
   routing_enabled: boolean;
   notifications_enabled: boolean;
   topics: { value: string; label: string }[];
+  /** Accounts that may be the agent of a rule. */
+  agents: { value: string; label: string }[];
   problems: string[];
 }
 

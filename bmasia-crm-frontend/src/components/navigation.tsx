@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { canSeeMenuPath } from '../utils/access';
 import {
   TodayOutlined,
@@ -54,6 +54,43 @@ export interface NavGroup {
   items: NavItem[];
 }
 
+/** What the server last said about case routing; read when the menu is built. */
+let caseRoutingAvailable = false;
+
+/**
+ * Asks the server once, with `read`, whether it has case routing, so that the menu offers the page only then.
+ * Any failure, such as a server without the feature, counts as no. Call it above the menu: its
+ * answer renders the menu again. With `ask` false nothing is read; only administrators may.
+ */
+export const useCaseRoutingAvailable = (ask: boolean, read: () => Promise<any>): boolean => {
+  const [available, setAvailable] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const answer = (value: boolean) => {
+      if (!alive) return;
+      caseRoutingAvailable = value;
+      setAvailable(value);
+    };
+    answer(false);
+    if (ask) {
+      (async () => {
+        try {
+          answer(typeof (await read())?.routing_enabled === 'boolean');
+        } catch {
+          answer(false);
+        }
+      })();
+    }
+    return () => {
+      alive = false;
+      caseRoutingAvailable = false;
+    };
+  }, [ask, read]);
+
+  return available;
+};
+
 /**
  * Menu structure in plain business words. Only labels and grouping change; every item
  * still opens the same page as before.
@@ -61,7 +98,9 @@ export interface NavGroup {
 export const buildNavGroups = (
   aiDraftsPendingCount: number,
   /** The Review entry appears only while suggestions are switched on. */
-  review?: { enabled: boolean; openCount: number }
+  review?: { enabled: boolean; openCount: number },
+  /** Case routing appears once the server has it. */
+  caseRouting = caseRoutingAvailable
 ): NavGroup[] => [
   {
     id: 'home',
@@ -148,7 +187,7 @@ export const buildNavGroups = (
     title: 'Admin',
     items: [
       { text: 'Users', icon: <ManageAccountsOutlined />, path: '/users' },
-      { text: 'Case routing', icon: <AltRouteOutlined />, path: '/case-routing' },
+      ...(caseRouting ? [{ text: 'Case routing', icon: <AltRouteOutlined />, path: '/case-routing' }] : []),
       { text: 'Contract templates', icon: <ArticleOutlined />, path: '/contract-templates' },
       { text: 'Seasonal email dates', icon: <CalendarMonthOutlined />, path: '/settings', formerly: 'Settings' },
     ],

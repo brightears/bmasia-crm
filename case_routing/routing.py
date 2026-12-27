@@ -110,8 +110,8 @@ def route(company, topic) -> Route:
 
 def setup_problems() -> list[str]:
     """What an administrator still has to fix, in plain words."""
-    from case_routing.policy import address_allowed
-    problems = []
+    from case_routing.policy import NO_LINK_DETAIL, address_allowed, is_agent_account, link_base
+    problems = [] if link_base() else [NO_LINK_DETAIL]
     rules = list(_rules())
     fallback = next((rule for rule in rules if rule.is_fallback), None)
     if fallback is None or _active(fallback.person) is None:
@@ -124,6 +124,9 @@ def setup_problems() -> list[str]:
     for rule in rules:
         if _active(rule.agent) is None and _active(rule.person) is None:
             problems.append(f'“{rule.name}” names no active account.')
+        if _active(rule.agent) and not is_agent_account(rule.agent):
+            problems.append(f'“{rule.name}”: {rule.agent.username} is not an agent account, so nobody would '
+                            'be emailed about its cases. Choose the account as the person instead.')
         person = _active(rule.person)
         if person and not address_allowed(person.email):
             problems.append(f'“{rule.name}”: the person has no email address on an allowed domain and '

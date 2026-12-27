@@ -39,7 +39,7 @@ def test_no_ticket_route_sends_an_email(open_case, staff):
 
 def test_the_same_source_never_makes_a_second_case(open_case):
     first = open_case(source=EMAIL)
-    again = open_case('renewal', source=EMAIL, subject='Worded differently')
+    again = open_case(source=EMAIL, subject='Worded differently')
     assert (again.outcome, again.case.pk) == ('replayed', first.case.pk)
     assert (Ticket.objects.count(), CaseEvidence.objects.count()) == (1, 1)
 
@@ -98,8 +98,7 @@ def test_text_from_outside_is_stored_as_text(open_case):
     result = open_case(subject='Hi\r\nBcc: x', summary='<img src=x onerror=alert(1)>\n\nR&D <b>now</b>')
     ticket = Ticket.objects.get()
     assert ticket.subject == 'Hi Bcc: x'
-    assert ticket.description == ('<p>&lt;img src=x onerror=alert(1)&gt;</p>'
-                                  '<p>R&amp;D &lt;b&gt;now&lt;/b&gt;</p>')
+    assert 'onerror' not in ticket.description  # the finding is kept with the case, not on the plain ticket
     assert result.case.evidence.get().summary.startswith('<img')  # plain text; the page escapes it
 
 

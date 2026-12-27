@@ -12,13 +12,16 @@ from rest_framework.views import APIView
 from case_routing import policy
 from case_routing.models import CaseQuietDay, CaseRoutingRule
 from case_routing.routing import setup_problems
-from case_routing.serializers import CaseQuietDaySerializer, CaseRoutingRuleSerializer
+from case_routing.serializers import CaseQuietDaySerializer, CaseRoutingRuleSerializer, person_name
 from crm_app.models import AuditLog
 from crm_app.permissions import IsAdminRole, PersonSignedInToWebsite
 
 
 class PersonOnly(PersonSignedInToWebsite):
     message = 'Case routing is set up by a person signed in to the website.'
+
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and not policy.acts_as_agent(request)
 
 
 ADMINISTRATOR = [IsAuthenticated, IsAdminRole, PersonOnly]
@@ -69,7 +72,7 @@ class CaseQuietDayViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins
 
 
 class CaseRoutingStatusView(APIView):
-    """Switches, topics and what is still missing."""
+    """Switches, topics, agent accounts and what is still missing."""
     permission_classes = ADMINISTRATOR
 
     def get(self, request):
@@ -77,5 +80,6 @@ class CaseRoutingStatusView(APIView):
             'routing_enabled': policy.routing_enabled(),
             'notifications_enabled': policy.notifications_enabled(),
             'topics': [{'value': value, 'label': label} for value, label in policy.TOPIC_CHOICES],
+            'agents': [{'value': str(user.pk), 'label': person_name(user)} for user in policy.agent_accounts()],
             'problems': setup_problems(),
         })

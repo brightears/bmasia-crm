@@ -26,6 +26,10 @@ class CaseRoutingRule(models.Model):
     name = models.CharField(max_length=100)
     topic = models.CharField(max_length=20, choices=TOPIC_CHOICES, blank=True, default='',
                              help_text='Empty means every topic (company rules only)')
+    # PROTECT: a company with a rule is not deleted, so its cases never slip back to the topic rules
+    # unnoticed. A merge of two companies has to move the rules to the company that stays (or switch
+    # one off where both have a rule for the same topic) before it deletes the other one, move the
+    # tickets, and then call case_routing.services.rekey_moved_cases(company_that_stays).
     company = models.ForeignKey('crm_app.Company', on_delete=models.PROTECT, null=True, blank=True,
                                 related_name='case_routing_rules',
                                 help_text='Also covers the companies below it in the group')
@@ -36,7 +40,7 @@ class CaseRoutingRule(models.Model):
     team = models.CharField(max_length=20, choices=CrmUser.TEAM_CHOICES, blank=True, default='')
     tell_person = models.BooleanField(
         default=True, help_text='Email the person when a case is opened. If off and there is an agent, '
-                                'the person hears only when the case stays unanswered.')
+                                'the person hears only when the case is urgent or stays unanswered.')
     is_active = models.BooleanField(default=True)
     note = models.CharField(max_length=500, blank=True, default='')
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
@@ -80,7 +84,10 @@ class RoutedCase(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     ticket = models.OneToOneField('crm_app.Ticket', on_delete=models.CASCADE, related_name='routed_case')
     topic = models.CharField(max_length=20, choices=TOPIC_CHOICES)
-    matter_key = models.CharField(max_length=200)
+    matter_key = models.CharField(max_length=220)
+    # The company the keys and the owner were worked out for. Differs from the ticket's company
+    # when the ticket was moved past Ticket.save(). No foreign key: only compared.
+    company_ref = models.UUIDField()
     # Hash of company and matter while the case is open, empty once it is closed: the
     # database allows one open case per matter.
     open_key = models.CharField(max_length=64, unique=True, null=True, blank=True)
@@ -95,6 +102,8 @@ class RoutedCase(models.Model):
     assignment_no = models.PositiveIntegerField(default=1, help_text='Goes up when the case changes hands')
     assigned_at = models.DateTimeField()
     status_when_assigned = models.CharField(max_length=20, default='assigned')
+    news_no = models.PositiveIntegerField(default=0, help_text='Goes up with new information the holder must hear of')
+    news_at = models.DateTimeField(null=True, blank=True)
     previous_case = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
                                       help_text='The earlier, closed case about the same matter')
     opened_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
@@ -123,6 +132,7 @@ class CaseEvidence(models.Model):
     """Where a finding came from. The text is copied from outside: data, never instructions."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     case = models.ForeignKey(RoutedCase, on_delete=models.CASCADE, related_name='evidence')
+    topic = models.CharField(max_length=20, choices=TOPIC_CHOICES, help_text='The topic it was recorded under')
     source_system = models.CharField(max_length=20, choices=SOURCE_CHOICES)
     source_ref = models.CharField(max_length=500)
     source_url = models.CharField(max_length=500, blank=True, default='')
@@ -142,7 +152,7 @@ class CaseEvidence(models.Model):
 
 class CaseNotification(models.Model):
     """One email line to a person: written before sending, so it can never go out twice."""
-    KIND_CHOICES = [('assigned', 'Case assigned'), ('reminder', 'Reminder')]
+    KIND_CHOICES = [('assigned', 'Case assigned'), ('update', 'New information'), ('reminder', 'Reminder')]
     STATUS_CHOICES = [
         ('sending', 'Being sent'), ('sent', 'Sent'), ('failed', 'Not sent'),
         ('unconfirmed', 'Outcome unknown; not repeated'),
@@ -151,6 +161,7 @@ class CaseNotification(models.Model):
     case = models.ForeignKey(RoutedCase, on_delete=models.CASCADE, related_name='notifications')
     kind = models.CharField(max_length=10, choices=KIND_CHOICES)
     assignment_no = models.PositiveIntegerField()
+    news_no = models.PositiveIntegerField(default=0)
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
                                   related_name='+')
     address = models.CharField(max_length=254)
@@ -159,11 +170,22 @@ class CaseNotification(models.Model):
     error = models.CharField(max_length=200, blank=True, default='')
     batch_id = models.UUIDField(help_text='The email this line was part of')
     created_at = models.DateTimeField(auto_now_add=True)
+    attempted_at = models.DateTimeField()
     sent_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ['created_at']
         constraints = [
-            models.UniqueConstraint(fields=['case', 'kind', 'assignment_no'], name='case_notice_once'),
+            models.UniqueConstraint(fields=['case', 'kind', 'assignment_no', 'news_no'], name='case_notice_once'),
         ]
-        indexes = [models.Index(fields=['recipient', '-sent_at'], name='case_notice_recipient')]
+        indexes = [models.Index(fields=['recipient', '-attempted_at'], name='case_notice_recipient')]
+
+
+class CaseNotificationRun(models.Model):
+    """One row: which run is sending now, and how long to leave the mail server alone after an outage."""
+    ROW = 1
+    id = models.PositiveSmallIntegerField(primary_key=True, default=ROW)
+    token = models.UUIDField(null=True, blank=True)
+    until = models.DateTimeField(null=True, blank=True, help_text='The lock ends here even if the run died')
+    mail_failures = models.PositiveIntegerField(default=0)
+    mail_retry_at = models.DateTimeField(null=True, blank=True)

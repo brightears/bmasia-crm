@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import CaseRouting from './CaseRouting';
 import TicketCaseCard from '../components/TicketCaseCard';
+import { buildNavGroups, useCaseRoutingAvailable } from '../components/navigation';
 import ApiService from '../services/api';
 import { TicketCase } from '../types';
 
@@ -24,6 +25,7 @@ beforeEach(() => {
   Object.values(api).forEach((fn: any) => fn.mockReset());
   api.getCaseRoutingStatus.mockResolvedValue({
     routing_enabled: false, notifications_enabled: false, problems: ['Add a rule for unclear cases.'],
+    agents: [{ value: 'u-2', label: 'Music agent' }],
     topics: [{ value: 'technical', label: 'Technical' }, { value: 'unclear', label: 'Unclear' }],
   });
   api.getCaseRoutingRules.mockResolvedValue([rule]);
@@ -56,6 +58,51 @@ test('adds a rule and shows the reason when the server refuses it', async () => 
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 });
 
+test('after a failed load there is no empty list and no Add rule, until it loads', async () => {
+  api.getCaseRoutingRules.mockRejectedValueOnce({ response: { status: 500 } });
+  render(<CaseRouting />);
+  const again = await screen.findByRole('button', { name: 'Try again' });
+  expect(screen.queryByText('No rules yet')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Add rule' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Add day' })).not.toBeInTheDocument();
+  fireEvent.click(again);
+  expect(await screen.findByText('Ann Test')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add rule' })).toBeInTheDocument();
+});
+
+test('only agent accounts are offered as the agent', async () => {
+  render(<CaseRouting />);
+  await screen.findByText('Ann Test');
+  fireEvent.click(screen.getByRole('button', { name: 'Add rule' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.mouseDown(within(dialog).getByRole('combobox', { name: 'Agent' }));
+  expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['None', 'Music agent']);
+});
+
+// As in the app: the wrapper asks, and the menu below it is built without being told the answer.
+const Menu = () => <p>{buildNavGroups(0).some((g) => g.items.some((i) => i.path === '/case-routing')) ? 'shown' : 'hidden'}</p>;
+const Probe = ({ ask }: { ask: boolean }) => {
+  useCaseRoutingAvailable(ask, api.getCaseRoutingStatus);
+  return <Menu />;
+};
+
+test('the menu entry waits for the server to report the feature', async () => {
+  const { unmount } = render(<Probe ask />);
+  expect(screen.getByText('hidden')).toBeInTheDocument();
+  expect(await screen.findByText('shown')).toBeInTheDocument();
+  unmount();
+  api.getCaseRoutingStatus.mockRejectedValue({ response: { status: 404 } });
+  render(<Probe ask />);
+  await waitFor(() => expect(api.getCaseRoutingStatus).toHaveBeenCalledTimes(2));
+  expect(screen.getByText('hidden')).toBeInTheDocument();
+});
+
+test('an account that may not open the page does not ask', () => {
+  render(<Probe ask={false} />);
+  expect(api.getCaseRoutingStatus).not.toHaveBeenCalled();
+  expect(screen.getByText('hidden')).toBeInTheDocument();
+});
+
 const item: TicketCase = {
   topic: 'technical', topic_label: 'Technical', agent: 'u-2', agent_name: 'Music agent', person: 'u-1', person_name: 'Ann Test',
   reason: 'Rule “Group”: all cases for Example Group.', assigned_at: '2026-12-07T03:00:00Z',
@@ -75,6 +122,14 @@ test('the case card says who holds it, why, who was told and what it is based on
   expect(screen.getByText(/Ann Test was told by email 7 Dec 2026/)).toBeInTheDocument();
   expect(screen.getByText('“<b>No music</b>”')).toBeInTheDocument(); // text, not markup
   expect(screen.getByRole('link', { name: 'Open the source' })).toHaveAttribute('rel', 'noopener noreferrer');
+});
+
+test('a case that waits says so without promising a time, and a missing link address is named', () => {
+  const { unmount } = card({ ...item, told: { state: 'waiting', at: null, reminded_at: null } });
+  expect(screen.getByText(/Ann Test has not been told yet. The email is waiting to go out/)).toBeInTheDocument();
+  unmount();
+  card({ ...item, told: { state: 'no_link', at: null, reminded_at: null } });
+  expect(screen.getByText(/address of the CRM website/)).toBeInTheDocument();
 });
 
 test('a source that is not a web address is not a link', () => {

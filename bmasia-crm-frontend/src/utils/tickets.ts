@@ -40,8 +40,9 @@ export const toldText = (item: TicketCase): string => {
   const reminded = reminded_at ? ` Reminded ${formatDateTime(reminded_at)}.` : '';
   switch (state) {
     case 'told': return `${item.person_name} was told by email ${formatDateTime(at)}.${reminded}`;
-    case 'waiting': return `${item.person_name} has not been told yet. The email goes out with the next run.`;
+    case 'waiting': return `${item.person_name} has not been told yet. The email is waiting to go out.`;
     case 'off': return `${item.person_name} has not been told. Emails about cases are switched off.`;
+    case 'no_link': return `${item.person_name} cannot be told: the address of the CRM website is not set on the server.`;
     case 'no_address': return `${item.person_name} cannot be told: there is no office email address on the account.`;
     case 'failed': return `The email to ${item.person_name} could not be sent.`;
     case 'unconfirmed': return `It is not certain that the email reached ${item.person_name}.`;

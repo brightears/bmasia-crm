@@ -25,6 +25,7 @@ const CaseRouting: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [companies, setCompanies] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [form, setForm] = useState<RuleForm | null>(null);
@@ -40,9 +41,11 @@ const CaseRouting: React.FC = () => {
       setStatus(nextStatus);
       setRules(nextRules);
       setDays(nextDays);
+      setLoaded(true);
       setError('');
     } catch (err) {
       logApiError('Failed to load case routing:', err);
+      setLoaded(false); // what is on screen may be old, so nothing is changed from it
       setError(apiErrorMessage(err, 'Case routing could not be loaded.'));
     } finally {
       setLoading(false);
@@ -88,23 +91,28 @@ const CaseRouting: React.FC = () => {
     }
   };
 
-  const account = (label: string, key: 'agent' | 'person', help: string) => form && (
+  const account = (label: string, key: 'agent' | 'person', help: string, options: { value: string; label: string }[]) => form && (
     <FormControl fullWidth>
       <InputLabel id={`rule-${key}`} shrink>{label}</InputLabel>
       <Select labelId={`rule-${key}`} label={label} displayEmpty notched value={form[key] || ''} onChange={(e) => change({ [key]: e.target.value || null })}>
         <MenuItem value="">None</MenuItem>
-        {peopleOptions(users, form[key], form[`${key}_name` as 'agent_name' | 'person_name'] || null).map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+        {options.map((option) => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
       </Select>
       <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>{help}</Typography>
     </FormControl>
   );
+
+  const agents = status?.agents || [];
+  const agentOptions = form?.agent && !agents.some((option) => option.value === form.agent)
+    ? [{ value: form.agent, label: form.agent_name || 'Current agent' }, ...agents]
+    : agents;
 
   return (
     <Box>
       <PageHeader
         title="Case routing"
         subtitle="Who gets a case when an agent or the CRM finds something. A rule for a company comes before a rule for a topic."
-        actions={<Button variant="contained" startIcon={<Add />} onClick={() => openForm(emptyRule)}>Add rule</Button>}
+        actions={loaded ? <Button variant="contained" startIcon={<Add />} onClick={() => openForm(emptyRule)}>Add rule</Button> : undefined}
       />
       {error && <Alert severity="error" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={load}>Try again</Button>}>{error}</Alert>}
       {status && (
@@ -118,7 +126,7 @@ const CaseRouting: React.FC = () => {
         </Alert>
       )}
 
-      <Box sx={{ display: 'grid', gap: 2.5 }}>
+      {(loading || loaded) && <Box sx={{ display: 'grid', gap: 2.5 }}>
         <SectionCard title="Rules" disablePadding>
           <TableContainer sx={{ borderRadius: 0 }}>
             <Table aria-label="Routing rules">
@@ -148,7 +156,7 @@ const CaseRouting: React.FC = () => {
                     </TableCell>
                     <TableCell>{rule.agent_name || '—'}</TableCell>
                     <TableCell>{rule.person_name || '—'}</TableCell>
-                    <TableCell sx={hideBelowMd}>{!rule.person ? '—' : rule.tell_person || !rule.agent ? 'When a case is opened' : 'Only when the agent does not answer'}</TableCell>
+                    <TableCell sx={hideBelowMd}>{!rule.person ? '—' : rule.tell_person || !rule.agent ? 'When a case is opened' : 'When it is urgent or the agent does not answer'}</TableCell>
                     <TableCell align="right">
                       <IconButton size="small" aria-label={`Edit ${rule.name}`} onClick={() => openForm(rule)}><EditOutlined fontSize="small" /></IconButton>
                     </TableCell>
@@ -167,12 +175,12 @@ const CaseRouting: React.FC = () => {
             </Box>
           ))}
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.5, mt: days.length ? 2 : 0 }}>
-            <TextField label="Date" type="date" size="small" value={day.date} onChange={(e) => setDay({ ...day, date: e.target.value })} InputLabelProps={{ shrink: true }} />
+            <TextField label="Date" type="date" size="small" sx={{ colorScheme: (theme) => theme.palette.mode }} value={day.date} onChange={(e) => setDay({ ...day, date: e.target.value })} InputLabelProps={{ shrink: true }} />
             <TextField label="Name" size="small" value={day.name} onChange={(e) => setDay({ ...day, name: e.target.value })} />
             <Button variant="outlined" disabled={!day.date} onClick={() => changeDays(() => ApiService.addCaseQuietDay(day), 'Quiet day added')}>Add day</Button>
           </Box>
         </SectionCard>
-      </Box>
+      </Box>}
 
       <Dialog open={Boolean(form)} onClose={(_, reason) => { if (reason !== 'backdropClick') setForm(null); }} maxWidth="sm" fullWidth aria-labelledby="rule-dialog">
         <DialogTitle id="rule-dialog">{form?.id ? 'Edit rule' : 'Add rule'}</DialogTitle>
@@ -194,15 +202,15 @@ const CaseRouting: React.FC = () => {
                 renderOption={(props, option) => <li {...props} key={option.id}>{option.name}</li>}
                 renderInput={(params) => <TextField {...params} label="Company" helperText="Leave empty for a rule about a topic. Also covers the companies below it in the group." />}
               />
-              {account('Agent', 'agent', 'Fetches the case itself and gets no email.')}
-              {account('Person', 'person', 'Gets the case, or stands behind the agent.')}
+              {account('Agent', 'agent', 'Fetches the case itself and gets no email.', agentOptions)}
+              {account('Person', 'person', 'Gets the case, or stands behind the agent.', peopleOptions(users, form.person, form.person_name))}
               <FormControl fullWidth>
                 <InputLabel id="rule-team" shrink>Team on the ticket</InputLabel>
                 <Select labelId="rule-team" label="Team on the ticket" displayEmpty notched value={form.team} onChange={(e) => change({ team: e.target.value })}>
                   {TEAMS.map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
                 </Select>
               </FormControl>
-              <FormControlLabel control={<Switch checked={form.tell_person} onChange={(e) => change({ tell_person: e.target.checked })} />} label="Email the person when a case is opened, also when an agent works on it" />
+              <FormControlLabel control={<Switch checked={form.tell_person} onChange={(e) => change({ tell_person: e.target.checked })} />} label="Email the person about every new case, also when an agent works on it. If off, only urgent and unanswered ones." />
               <FormControlLabel control={<Switch checked={form.is_active} onChange={(e) => change({ is_active: e.target.checked })} />} label="Rule is on" />
             </Box>
             {formError && <Alert severity="error" sx={{ mt: 2 }}>{formError}</Alert>}

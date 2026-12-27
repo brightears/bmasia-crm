@@ -10,6 +10,7 @@ amount or any record other than its own ticket.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import uuid
 from dataclasses import dataclass
@@ -17,13 +18,15 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
-from django.utils.html import escape
 
 from case_routing import policy
 from case_routing.models import SOURCE_CHOICES, CaseEvidence, RoutedCase
-from case_routing.routing import NoOwner, route
+from case_routing.routing import NoOwner, fallback_rule, route
 from crm_app.models import AuditLog, Company, Contact, Ticket, TicketComment, Zone
+
+logger = logging.getLogger(__name__)
 
 PRIORITIES = ('low', 'medium', 'high', 'urgent')
 SOURCES = frozenset(value for value, _ in SOURCE_CHOICES)
@@ -31,20 +34,29 @@ _CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f\u2028\u2029]')
 _ATTEMPTS = 6  # a ticket number or a matter taken by another writer in the same moment
 
 
-class CaseError(ValueError):
-    """A refused request: ``code`` for programs, ``detail`` in plain words."""
+# What the plain ticket says. Every CRM account can read a ticket, agents included, so the finding
+# itself is kept with the case, where only people and the holder read it.
+DESCRIPTION = ('<p>This ticket was opened from a finding. What was found and where it comes from is under '
+               '“Case” on this page.</p>')
+DIFFERENT_TOPIC = ('', 'same_matter', 'new_case')
+_KIN = '~'  # joins a matter and a topic when one thread holds several cases
 
-    def __init__(self, code, detail):
+
+class CaseError(ValueError):
+    """A refused request: ``code`` for programs, ``detail`` in plain words, ``case`` if one is meant."""
+
+    def __init__(self, code, detail, case=None):
         super().__init__(detail)
-        self.code, self.detail = code, detail
+        self.code, self.detail, self.case = code, detail, case
 
 
 @dataclass(frozen=True)
 class CaseSource:
     """Where a finding was seen. ``ref`` identifies it in its system, for email the Message-ID.
 
-    One source belongs to one case per company. When one email holds two separate matters,
-    give each its own ref, for example ``<message-id>#renewal``.
+    One source belongs to one matter per company. When one email holds two separate matters, open
+    a case for each and add ``#`` and a word to the ref of the second: ``<message-id>#renewal``.
+    A Message-ID may come with or without its angle brackets.
     """
     system: str
     ref: str
@@ -55,7 +67,8 @@ class CaseSource:
 
 @dataclass(frozen=True)
 class CaseResult:
-    """``outcome``: opened, updated, replayed, already_resolved, noted, handed_over, resolved, disabled."""
+    """``outcome``: opened, updated, replayed, already_resolved, topic_differs, noted, handed_over,
+    resolved, disabled. After topic_differs and disabled nothing was stored."""
     outcome: str
     case: RoutedCase | None = None
 
@@ -87,6 +100,27 @@ def matter_hash(company_id, matter_key):
     return _hash('matter', company_id, matter_key)
 
 
+_MESSAGE_ID = re.compile(r'(?P<open><)?(?P<local>[^<>\s@]+)@(?P<domain>[^<>\s@#]+)(?(open)>)(?P<part>#.*)?')
+
+
+def source_identity(system, ref):
+    """The ref as it is compared. For email, two spellings of one Message-ID are the same: with or
+    without angle brackets, and the domain in any case. The part before the @ is compared exactly."""
+    ref = str(ref).strip()
+    found = _MESSAGE_ID.fullmatch(ref) if system == 'gmail' else None
+    return f"{found['local']}@{found['domain'].lower()}{found['part'] or ''}" if found else ref
+
+
+def source_hash(company_id, system, ref):
+    return _hash('source', company_id, system, source_identity(system, ref))
+
+
+def _matter_of(key):
+    """The matter as its caller named it, without the topic added for a second case in one thread."""
+    matter, joined, topic = key.rpartition(_KIN)
+    return matter if joined and topic in policy.TOPICS else key
+
+
 def _checked_source(source):
     if not isinstance(source, CaseSource):
         raise CaseError('invalid', 'source must be a CaseSource.')
@@ -114,12 +148,6 @@ def _checked_actor(actor):
     if actor is None or not getattr(actor, 'pk', None) or not actor.is_active:
         raise CaseError('invalid', 'An active account is needed to work on cases.')
     return actor
-
-
-def _description(text):
-    """Plain text as the ticket page expects it. Markup in the text stays visible text."""
-    return ''.join('<p>' + escape(part).replace('\n', '<br>') + '</p>'
-                   for part in re.split(r'\n{2,}', text) if part.strip())
 
 
 def get_case(case) -> RoutedCase:
@@ -171,25 +199,34 @@ def is_open(case) -> bool:
 
 
 def open_or_update_case(*, actor, company, topic, subject, summary, source, matter_key='',
-                        idempotency_key='', priority='medium', contact=None, zone=None) -> CaseResult:
+                        idempotency_key='', priority='medium', contact=None, zone=None,
+                        different_topic='') -> CaseResult:
     """Record a finding: a new open case, or one more piece of evidence on the open one.
 
     actor            the account recording it (a service or agent account).
     company          Company or its id; required.
     topic            one of policy.TOPICS. Use 'unclear' when in doubt.
-    subject          one line, at most 200 characters.
-    summary          plain text: what was found and what is needed.
+    subject          one line, at most 200 characters. Every CRM account can read it.
+    summary          plain text: what was found and what is needed. People and the holder read it.
     source           CaseSource.
     matter_key       names the matter, for example the email thread; two findings with the same
                      key belong to one case while it is open. Default: the source itself.
     idempotency_key  the same key always answers with the same case. Default: company and source.
     priority         low, medium, high or urgent. An update can raise it, never lower it.
     contact, zone    optional, of the same company.
+    different_topic  what to do when the matter has an open case about another topic:
+                     '' asks (outcome 'topic_differs'), 'same_matter' adds to that case,
+                     'new_case' opens a second one. Ignored when there is no such case.
 
-    Outcomes: 'opened', 'updated', 'replayed' (this source is already on the case) and
-    'already_resolved' (this source belongs to a closed case; nothing is opened again). A new
-    source for a matter whose case is closed opens a new case that points to the earlier one.
-    Raises CaseError, with the code 'no_owner' when no rule names an active account.
+    Outcomes: 'opened', 'updated', 'replayed' (this source is already on the case),
+    'already_resolved' (this source belongs to a closed case; nothing is opened again) and
+    'topic_differs' (nothing was stored; ``case`` is the open one: call again with
+    different_topic). A new source for a matter whose case is closed opens a new case that points
+    to the earlier one.
+
+    Raises CaseError. Codes: 'no_owner' when no rule names an active account;
+    'source_used_for_other_matter' when this source was recorded for another topic or matter (add
+    '#word' to its ref for a second matter); 'busy' when too many writers got in the way (try again).
     """
     if not policy.routing_enabled():
         return DISABLED
@@ -198,6 +235,8 @@ def open_or_update_case(*, actor, company, topic, subject, summary, source, matt
         raise CaseError('invalid', f'The topic must be one of: {", ".join(sorted(policy.TOPICS))}.')
     if priority not in PRIORITIES:
         raise CaseError('invalid', f'The priority must be one of: {", ".join(PRIORITIES)}.')
+    if different_topic not in DIFFERENT_TOPIC:
+        raise CaseError('invalid', 'different_topic can be same_matter or new_case, or left empty.')
     subject, summary = _line(subject, 200), _text(summary)
     if not subject or not summary:
         raise CaseError('invalid', 'A case needs a subject and a summary.')
@@ -205,32 +244,50 @@ def open_or_update_case(*, actor, company, topic, subject, summary, source, matt
     company_id = _record_id(company, Company, 'company')
     contact_id = _of_company(contact, Contact, company_id, 'contact')
     zone_id = _of_company(zone, Zone, company_id, 'zone')
-    matter_key = str(matter_key or '').strip() or f'{source.system}:{_hash(source.ref)}'
+    named_matter = str(matter_key or '').strip()
+    matter_key = named_matter or f'{source.system}:{_hash(source_identity(source.system, source.ref))}'
     if len(matter_key) > 200:
         raise CaseError('invalid', 'matter_key may have at most 200 characters.')
-    source_key = _hash('source', company_id, source.system, source.ref)
+    source_key = source_hash(company_id, source.system, source.ref)
     idempotency_key = str(idempotency_key or '').strip() or f'source:{source_key}'
     if len(idempotency_key) > 200:
         raise CaseError('invalid', 'idempotency_key may have at most 200 characters.')
+    finding = _Finding(actor, topic, summary, source, source_key, idempotency_key, priority)
 
-    for attempt in range(_ATTEMPTS):
+    for _ in range(_ATTEMPTS):
         try:
             with transaction.atomic():
                 _lock_company(company_id)
-                known = _by_source(source_key, idempotency_key)
+                known = _by_source(finding, named_matter)
                 if known:
                     return known
-                case = _open_case(company_id, matter_key)
-                if case is not None:
-                    case = _locked(case)
-                    if is_open(case):  # it may have been closed while we waited for it
-                        return _update(case, actor, summary, source, source_key, idempotency_key, priority)
-                return _create(company_id, contact_id, zone_id, actor, topic, subject, summary, source,
-                               matter_key, source_key, idempotency_key, priority)
+                case, same_topic = _open_case(company_id, matter_key, topic)
+                if case is not None and not same_topic:
+                    if not different_topic:
+                        return CaseResult('topic_differs', get_case(case.pk))
+                    if different_topic == 'new_case':
+                        case, matter_key = None, f'{_matter_of(matter_key)}{_KIN}{topic}'
+                if case is None:
+                    return _create(company_id, contact_id, zone_id, subject, matter_key, finding)
+                case = _locked(case)
+                if is_open(case):
+                    return _update(case, finding)
+                # It was closed while we waited for it: look again.
         except IntegrityError:  # another writer took the ticket number or the matter first
-            if attempt == _ATTEMPTS - 1:
-                raise
-    raise AssertionError('unreachable')
+            logger.info('case_routing: a finding for company %s is tried again', company_id)
+    raise CaseError('busy', 'Too many cases were being opened at the same moment. Nothing was stored; '
+                            'try again.')
+
+
+@dataclass(frozen=True)
+class _Finding:
+    actor: object
+    topic: str
+    summary: str
+    source: CaseSource
+    source_key: str
+    idempotency_key: str
+    priority: str
 
 
 def _record_id(value, model, name):
@@ -249,62 +306,98 @@ def _of_company(value, model, company_id, name):
     return pk
 
 
-def _by_source(source_key, idempotency_key):
+def _by_source(finding, named_matter):
     rows = CaseEvidence.objects.select_related('case__ticket__company', 'case__agent', 'case__person')
-    row = rows.filter(idempotency_key=idempotency_key).first()
-    if row is not None and row.source_key != source_key:  # never lose a finding behind someone else's key
+    row = rows.filter(idempotency_key=finding.idempotency_key).first()
+    if row is not None and row.source_key != finding.source_key:
+        # never lose a finding behind someone else's key
         raise CaseError('idempotency_conflict', 'This idempotency key was used for another source or company.')
-    row = row or rows.filter(source_key=source_key).first()
+    row = row or rows.filter(source_key=finding.source_key).first()
     if row is None:
         return None
-    return CaseResult('replayed' if is_open(row.case) else 'already_resolved', row.case)
+    case = row.case
+    if (finding.topic not in (row.topic, case.topic, policy.UNCLEAR)
+            or (named_matter and named_matter not in (case.matter_key, _matter_of(case.matter_key)))):
+        raise CaseError(
+            'source_used_for_other_matter',
+            f'This source is already recorded on case {case.ticket.ticket_number}, about another matter or '
+            'topic. Nothing was stored. If the source holds a second matter, add # and a word to its '
+            'reference, for example <message-id>#invoice, and open the case again.', case)
+    return CaseResult('replayed' if is_open(case) else 'already_resolved', case)
 
 
-def _open_case(company_id, matter_key):
-    return RoutedCase.objects.filter(open_key=matter_hash(company_id, matter_key)).first()
+def _open_case(company_id, matter_key, topic):
+    """(open case of the matter, whether it is about this topic). A thread can hold one case per topic.
+
+    A case also counts as being about every topic its evidence was recorded under: after a handover
+    by topic the next email of the thread still finds it under the old topic and under the new one.
+    """
+    keys = [matter_key, *(f'{matter_key}{_KIN}{name}' for name in sorted(policy.TOPICS))]
+    hashes = [matter_hash(company_id, key) for key in keys]
+    found = RoutedCase.objects.filter(open_key__in=hashes).prefetch_related('evidence')
+    cases = sorted(found, key=lambda case: hashes.index(case.open_key))
+    if not cases:
+        return None, False
+    if topic == policy.UNCLEAR:  # no other topic is claimed, so it stays with the matter
+        return cases[0], True
+    for case in cases:
+        if topic in {row.topic for row in case.evidence.all()}:
+            return case, True
+    for case in cases:
+        if topic == case.topic:
+            return case, True
+    return cases[0], False
 
 
-def _add_evidence(case, actor, summary, source, source_key, idempotency_key):
+def _add_evidence(case, finding):
+    source = finding.source
     CaseEvidence.objects.create(
-        case=case, source_system=source.system, source_ref=source.ref, source_url=source.url, quote=source.quote,
-        summary=summary, occurred_at=source.occurred_at, source_key=source_key, idempotency_key=idempotency_key,
-        recorded_by_username=actor.username,
+        case=case, topic=finding.topic, source_system=source.system, source_ref=source.ref,
+        source_url=source.url, quote=source.quote, summary=finding.summary, occurred_at=source.occurred_at,
+        source_key=finding.source_key, idempotency_key=finding.idempotency_key,
+        recorded_by_username=finding.actor.username,
     )
 
 
-def _update(case, actor, summary, source, source_key, idempotency_key, priority):
-    _add_evidence(case, actor, summary, source, source_key, idempotency_key)
+def _update(case, finding):
+    _add_evidence(case, finding)
     ticket = case.ticket
-    raised = PRIORITIES.index(priority) > PRIORITIES.index(ticket.priority)
+    raised = PRIORITIES.index(finding.priority) > PRIORITIES.index(ticket.priority)
     if raised:
-        ticket.priority = priority
+        ticket.priority = finding.priority
     ticket.save(update_fields=['priority', 'updated_at'])
-    _audit(actor, 'UPDATE', case, 'evidence added', source=source.system, priority_raised=raised)
+    if raised or ticket.status == 'pending':
+        # The holder may have put the case aside, so this has to be announced and answered again.
+        case.news_no, case.news_at = case.news_no + 1, timezone.now()
+        case.status_when_assigned = ticket.status
+        case.save(update_fields=['news_no', 'news_at', 'status_when_assigned', 'updated_at'])
+    _audit(finding.actor, 'UPDATE', case, 'evidence added', source=finding.source.system, priority_raised=raised)
     return CaseResult('updated', case)
 
 
-def _create(company_id, contact_id, zone_id, actor, topic, subject, summary, source, matter_key, source_key,
-            idempotency_key, priority):
+def _create(company_id, contact_id, zone_id, subject, matter_key, finding):
+    actor, topic = finding.actor, finding.topic
     company = Company.objects.select_related('parent_company').get(pk=company_id)
     try:
         placed = route(company, topic)
     except NoOwner as exc:
         raise CaseError('no_owner', str(exc)) from None
-    previous = (RoutedCase.objects.filter(ticket__company_id=company_id, matter_key=matter_key)
+    previous = (RoutedCase.objects.filter(ticket__company_id=company_id, ticket__status__in=policy.CLOSED_STATUSES,
+                                          matter_key__in=[matter_key, _matter_of(matter_key)])
                 .order_by('-created_at').first())
     ticket = Ticket.objects.create(
-        subject=subject, description=_description(summary), status='assigned', priority=priority,
+        subject=subject, description=DESCRIPTION, status='assigned', priority=finding.priority,
         category=policy.TOPIC_TICKET[topic][0], company=company, contact_id=contact_id, zone_id=zone_id,
         assigned_to=placed.holder, assigned_team=placed.team, created_by=actor,
     )
     case = RoutedCase.objects.create(
         ticket=ticket, topic=topic, matter_key=matter_key, open_key=matter_hash(company_id, matter_key),
-        rule=placed.rule, agent=placed.agent, person=placed.person, tell_person=placed.tell_person,
-        reason=placed.reason, assigned_at=timezone.now(), previous_case=previous,
+        company_ref=company_id, rule=placed.rule, agent=placed.agent, person=placed.person,
+        tell_person=placed.tell_person, reason=placed.reason, assigned_at=timezone.now(), previous_case=previous,
         opened_by=actor, opened_by_username=actor.username,
     )
-    _add_evidence(case, actor, summary, source, source_key, idempotency_key)
-    _audit(actor, 'CREATE', case, 'opened', topic=topic, holder=placed.holder.username, source=source.system)
+    _add_evidence(case, finding)
+    _audit(actor, 'CREATE', case, 'opened', topic=topic, holder=placed.holder.username, source=finding.source.system)
     return CaseResult('opened', case)
 
 
@@ -401,7 +494,13 @@ def _route_or_error(company, topic):
         raise CaseError('no_owner', str(exc)) from None
 
 
-def give_to(case, *, reason, team='', assigned_by_person=False, save_ticket=True, **changes):
+SAVE = 'save'          # change the case and save its ticket
+IN_SIGNAL = 'signal'   # the same from inside Ticket.save(), which must not be entered again
+CASE_ONLY = 'case'     # the ticket already names the holder
+PREVIEW = 'preview'    # in memory only, for a dry run
+
+
+def give_to(case, *, reason, team='', assigned_by_person=False, how=SAVE, **changes):
     """Change who holds the case, on the case and on its ticket. The new holder starts afresh."""
     for name, value in changes.items():
         setattr(case, name, value)
@@ -409,97 +508,206 @@ def give_to(case, *, reason, team='', assigned_by_person=False, save_ticket=True
     case.assigned_by_person = assigned_by_person
     case.assignment_no += 1
     case.assigned_at = timezone.now()
+    case.news_no, case.news_at = 0, None
     ticket = case.ticket
-    back_to_start = save_ticket and ticket.status in ('new', 'in_progress', 'pending')
-    case.status_when_assigned = 'assigned' if back_to_start else ticket.status
-    case.save()
-    if not save_ticket:
+    back_to_start = {CASE_ONLY: (), IN_SIGNAL: ('new',)}.get(how, ('new', 'in_progress', 'pending'))
+    if ticket.status in back_to_start:
+        ticket.status = 'assigned'
+    case.status_when_assigned = ticket.status
+    if how != PREVIEW:
+        case.save()
+    if how == CASE_ONLY:
         return
     ticket.assigned_to = case.agent or case.person
-    if team:
-        ticket.assigned_team = team
-    ticket.status = case.status_when_assigned
-    ticket.save()
+    ticket.assigned_team = team or ticket.assigned_team
+    if how == SAVE:
+        ticket.save()
+    elif how == IN_SIGNAL:
+        _write_holder(ticket)
+
+
+def _write_holder(ticket):
+    ticket.updated_at = timezone.now()
+    Ticket.objects.filter(pk=ticket.pk).update(
+        assigned_to=ticket.assigned_to, assigned_team=ticket.assigned_team, status=ticket.status,
+        updated_at=ticket.updated_at)
 
 
 # ------------------------------------------------------------------ keeping case and ticket in step
 
 
 def follow_ticket(ticket):
-    """Bring the case in line with its ticket after any change, wherever it was made.
+    """Bring the case in line with its ticket after a save, wherever it was made.
 
-    People work on the ticket page, so the ticket leads: closing it frees the matter, and a new
-    assignee becomes the holder. An open case that loses its assignee goes back to the person for
+    People work on the ticket page, so the ticket leads: closing it frees the matter, a new
+    assignee becomes the holder, and another company sends the case through the rules again unless
+    a person chose its holder. An open case that loses its assignee goes back to the person for
     unclear cases, or stays where it was when there is none: it always has an owner.
     """
     case = RoutedCase.objects.select_related('agent', 'person').filter(ticket_id=ticket.pk).first()
     if case is None:
         return
     case.ticket = ticket
-    still_open = is_open(case)
-    wanted = matter_hash(ticket.company_id, case.matter_key) if still_open else None
-    if wanted != case.open_key:
-        if wanted and RoutedCase.objects.filter(open_key=wanted).exclude(pk=case.pk).exists():
-            wanted = None  # reopened although a newer case about the matter is open
-        case.open_key = wanted
-        RoutedCase.objects.filter(pk=case.pk).update(open_key=wanted, updated_at=timezone.now())
-    if ticket.assigned_to_id == case.holder_id and case.holder_id:
+    moved = _refresh_keys(case)
+    if ticket.assigned_to_id and ticket.assigned_to_id != case.holder_id:
+        _taken_over(case, CASE_ONLY)
+    elif not is_open(case):
         return
-    if ticket.assigned_to_id is None:
-        if still_open:
-            _find_owner(case)
-        return
-    holder = ticket.assigned_to
+    elif ticket.assigned_to_id is None:
+        if not _to_unclear(case, 'The case had no assignee', IN_SIGNAL) and case.holder_id:
+            ticket.assigned_to = case.agent or case.person
+            _write_holder(ticket)
+    elif moved and not case.assigned_by_person:
+        _route_again(case)
+
+
+def _taken_over(case, how):
+    """The ticket names someone else than the case: a colleague gave it to them."""
+    holder = case.ticket.assigned_to
     if policy.is_agent_user(holder):
-        person = None if case.person_id == holder.pk else case.person
-        changes = dict(agent=holder, person=person)
+        changes = dict(agent=holder, person=None if case.person_id == holder.pk else case.person)
     else:
         changes = dict(agent=None, person=holder, tell_person=True)
     name = holder.get_full_name() or holder.username
-    give_to(case, reason=f'A colleague gave this case to {name}.', assigned_by_person=True,
-            save_ticket=False, **changes)
+    give_to(case, reason=f'A colleague gave this case to {name}.', assigned_by_person=True, how=how, **changes)
 
 
-def _find_owner(case, why='The case had no assignee'):
-    ticket = case.ticket
+def _to_unclear(case, why, how) -> bool:
     try:
-        placed = route(ticket.company, policy.UNCLEAR)
+        placed = route(case.ticket.company, policy.UNCLEAR)
     except NoOwner:
-        placed = None
-    if placed is not None and placed.holder.pk != case.holder_id:
-        give_to(case, reason=f'{why}. {placed.reason}', save_ticket=False, agent=placed.agent,
-                person=placed.person, rule=placed.rule, tell_person=placed.tell_person)
-        team = placed.team
-    else:
-        team = placed.team if placed else ticket.assigned_team
-    holder = case.agent or case.person
-    if holder is None:
+        return False
+    if how == IN_SIGNAL and placed.holder.pk == case.holder_id:
+        return False  # it stays with its holder
+    give_to(case, reason=f'{why}. {placed.reason}', team=placed.team, how=how, agent=placed.agent,
+            person=placed.person, rule=placed.rule, tell_person=placed.tell_person)
+    return True
+
+
+def _route_again(case):
+    try:
+        placed = route(case.ticket.company, case.topic)
+    except NoOwner:
         return
-    ticket.assigned_to = holder
-    ticket.assigned_team = team or ticket.assigned_team
-    if ticket.status == 'new':
-        ticket.status = 'assigned'
-    # Not ticket.save(): this runs inside the save that took the assignee away.
-    Ticket.objects.filter(pk=ticket.pk).update(
-        assigned_to=holder, assigned_team=ticket.assigned_team, status=ticket.status)
+    changes = dict(agent=placed.agent, person=placed.person, rule=placed.rule, tell_person=placed.tell_person)
+    reason = f'The ticket moved to {case.ticket.company.name}. {placed.reason}'
+    if placed.holder.pk != case.holder_id:
+        give_to(case, reason=reason, team=placed.team, how=IN_SIGNAL, **changes)
+        return
+    for name, value in changes.items():
+        setattr(case, name, value)
+    case.reason = reason[:300]
+    case.save()
 
 
-def repair_owner(case):
-    """For the notification run: changes made past the signal, and holders whose account was closed."""
+def _refresh_keys(case) -> bool:
+    """Work out the case's keys for its ticket's company and status. True if the company changed."""
+    company_id = case.ticket.company_id
+    moved = case.company_ref != company_id
+    wanted = matter_hash(company_id, case.matter_key) if is_open(case) else None
+    if wanted and wanted != case.open_key and RoutedCase.objects.filter(open_key=wanted).exclude(pk=case.pk).exists():
+        wanted = None  # another case about the matter is open; that one collects what is new
+    if moved:
+        for row in case.evidence.all():
+            key = source_hash(company_id, row.source_system, row.source_ref)
+            if key == row.source_key or CaseEvidence.objects.filter(source_key=key).exists():
+                continue  # the company already has this source on another case, which answers for it
+            if row.idempotency_key == f'source:{row.source_key}':
+                row.idempotency_key = f'source:{key}'
+            row.source_key = key
+            row.save(update_fields=['source_key', 'idempotency_key'])
+    if moved or wanted != case.open_key:
+        case.open_key, case.company_ref = wanted, company_id
+        RoutedCase.objects.filter(pk=case.pk).update(
+            open_key=wanted, company_ref=company_id, updated_at=timezone.now())
+    return moved
+
+
+def rekey_moved_cases(company) -> dict:
+    """For a company merge, after its tickets were moved with ``.update()``: make their cases known
+    under ``company``, so that the next finding or a repeated source finds them.
+
+    Keys only. Nobody new gets a case and nobody is told; move the routing rules first
+    (CaseRoutingRule.company). Safe to repeat. ``conflicts`` lists ticket numbers whose matter
+    already has an open case at this company: both stay open, a person decides which one goes.
+    """
+    report = {'cases': 0, 'conflicts': []}
+    with transaction.atomic():
+        company_id = _record_id(company, Company, 'company')
+        _lock_company(company_id)
+        for case in RoutedCase.objects.filter(ticket__company_id=company_id).exclude(
+                company_ref=company_id).order_by('created_at'):
+            case = _locked(case)
+            _refresh_keys(case)
+            report['cases'] += 1
+            if is_open(case) and case.open_key is None:
+                report['conflicts'].append(case.ticket.ticket_number)
+    return report
+
+
+# ------------------------------------------------------------------ closed accounts
+
+GONE = 'The earlier holder no longer has an active account'
+
+
+def repair_owners(*, account=None, orphaned=False, write=True) -> dict:
+    """Give every open case an active owner again. Independent of both switches; sends nothing.
+
+    Runs by itself when an account is closed or deleted, and through ``manage.py
+    repair_case_owners`` for changes made past the signals. One failing case does not stop the rest.
+    """
+    rows = (RoutedCase.objects.exclude(ticket__status__in=policy.CLOSED_STATUSES)
+            .select_related('ticket__company', 'ticket__assigned_to', 'agent', 'person').order_by('assigned_at'))
+    if account is not None:
+        rows = rows.filter(Q(agent=account) | Q(person=account) | Q(ticket__assigned_to=account))
+    if orphaned:
+        rows = rows.filter(Q(ticket__assigned_to=None) | Q(person=None))
+    report = {'repaired': [], 'errors': []}
+    for case in list(rows):
+        before = (case.agent_id, case.person_id, case.ticket.assigned_to_id)
+        try:
+            after = repair_owner(case, write=write)
+        except Exception as exc:
+            logger.exception('case_routing: the owner of case %s could not be repaired', case.pk)
+            report['errors'].append({'number': case.ticket.ticket_number, 'case_id': case.pk,
+                                     'error': type(exc).__name__})
+            continue
+        if before != (after.agent_id, after.person_id, after.ticket.assigned_to_id):
+            holder = after.agent or after.person
+            report['repaired'].append({'number': after.ticket.ticket_number,
+                                       'holder': holder.username if holder else ''})
+    return report
+
+
+def repair_owner(case, *, write=True):
+    """The case with an active owner. With ``write`` off only the object in memory changes."""
+    if not write:
+        _settle(case, PREVIEW)
+        return case
     with transaction.atomic():
         case = _locked(case)
-        follow_ticket(case.ticket)
-        case = RoutedCase.objects.select_related('agent', 'person', 'ticket__company').get(pk=case.pk)
-        if not is_open(case):
-            return case
-        agent = case.agent if case.agent and case.agent.is_active else None
-        person = case.person if case.person and case.person.is_active else None
-        if (agent, person) == (case.agent, case.person) and (agent or person):
-            return case
-        if agent or person:
-            give_to(case, reason='The earlier holder no longer has an active account.', agent=agent, person=person,
-                    tell_person=case.tell_person or agent is None)
-        else:
-            case.agent = case.person = None
-            _find_owner(case, 'The earlier holder no longer has an active account')
+        if is_open(case):
+            _refresh_keys(case)
+            _settle(case, SAVE)
         return case
+
+
+def _settle(case, how):
+    ticket = case.ticket
+    if ticket.assigned_to_id and ticket.assigned_to_id != case.holder_id and ticket.assigned_to.is_active:
+        _taken_over(case, PREVIEW if how == PREVIEW else CASE_ONLY)
+    agent = case.agent if case.agent and case.agent.is_active else None
+    person = case.person if case.person and case.person.is_active else None
+    if agent is None and person is None:
+        _to_unclear(case, GONE, how)
+        return
+    if (agent or person).pk != ticket.assigned_to_id:
+        give_to(case, reason=f'{GONE}.', how=how, agent=agent, person=person,
+                tell_person=case.tell_person or agent is None)
+    if person is None:  # someone has to hear when the agent does not answer
+        fallback = fallback_rule()
+        behind = fallback.person if fallback and fallback.person and fallback.person.is_active else None
+        if behind is not None and behind.pk != agent.pk:
+            case.person, case.tell_person = behind, False
+            if how != PREVIEW:
+                case.save(update_fields=['person', 'tell_person', 'updated_at'])

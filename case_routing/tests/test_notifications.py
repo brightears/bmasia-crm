@@ -220,7 +220,8 @@ def test_a_clear_refusal_is_tried_again_and_then_given_up(open_case, at):
     assert send.call_count == 3
     assert told_state(RoutedCase.objects.get(pk=case.pk))['state'] == 'failed'
     at(18, 11, run)
-    assert mail.outbox == []
+    message, = mail.outbox  # the first email is given up, the reminder makes up for it
+    assert 'Reminder' in message.subject
 
 
 def test_an_unknown_outcome_is_never_repeated(open_case, at):
@@ -229,9 +230,12 @@ def test_an_unknown_outcome_is_never_repeated(open_case, at):
         with pytest.raises(CommandError):
             at(MONDAY, 10, lambda: call_command('send_case_notifications', stdout=StringIO()))
     at(MONDAY, 12, run)
-    at(18, 12, run)
     assert mail.outbox == []
     assert CaseNotification.objects.get().status == 'unconfirmed'
+    at(18, 12, run)
+    at(21, 12, run)
+    message, = mail.outbox
+    assert 'Reminder' in message.subject
 
 
 def test_quotes_are_escaped_in_the_email(open_case, at):

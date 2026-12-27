@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from email.utils import parseaddr
+from urllib.parse import urlsplit
 
 from django.conf import settings
 
@@ -74,6 +75,11 @@ def minimum_gap() -> timedelta:
     return timedelta(minutes=_whole_number('CASE_NOTIFICATION_MIN_GAP_MINUTES', 60))
 
 
+def mail_timeout() -> int:
+    """Seconds to wait for the mail server at each step (CASE_NOTIFICATION_MAIL_TIMEOUT_SECONDS, at most 60)."""
+    return min(_whole_number('CASE_NOTIFICATION_MAIL_TIMEOUT_SECONDS', 20) or 20, 60)
+
+
 def address_allowed(address) -> bool:
     """One plain address on a domain of CASE_NOTIFICATION_ALLOWED_DOMAINS (exact, no sub-domains)."""
     address = str(address or '')
@@ -87,25 +93,49 @@ def address_allowed(address) -> bool:
     return bool(local) and domain.lower() in allowed
 
 
+def link_base() -> str:
+    """The website's address from CASE_LINK_BASE_URL, or '' when it is missing or no web address."""
+    base = str(getattr(settings, 'CASE_LINK_BASE_URL', '') or '').strip().rstrip('/')
+    try:
+        parts = urlsplit(base)
+        return base if parts.scheme in ('http', 'https') and parts.hostname else ''
+    except ValueError:
+        return ''
+
+
+NO_LINK_DETAIL = 'The address of the CRM website is not set (CASE_LINK_BASE_URL), so no email can be sent.'
+
+
 def case_link(ticket_id) -> str:
-    base = str(getattr(settings, 'CASE_LINK_BASE_URL', '') or '').rstrip('/')
-    return f'{base}/tickets/{ticket_id}'
+    return f'{link_base()}/tickets/{ticket_id}'
 
 
 # ------------------------------------------------------------------ agents and people
 #
 # Agent accounts have the Admin role today, so the role says nothing. An account is an
-# agent here when it is an agent by name (agent_inbox.policy) or the agent of a rule.
+# agent here when it is an agent by name (agent_inbox.policy) or the agent of an active rule.
+# Rules accept agents by name only, so a person cannot become one by a wrong choice.
+
+
+def is_agent_account(user) -> bool:
+    """An account that may be the agent of a rule."""
+    from agent_inbox.policy import is_agent_by_name
+    return is_agent_by_name(user)
+
+
+def agent_accounts() -> list:
+    from django.contrib.auth import get_user_model
+    users = get_user_model().objects.filter(is_active=True).order_by('username')
+    return [user for user in users if is_agent_account(user)]
 
 
 def is_agent_user(user) -> bool:
     if user is None or not getattr(user, 'pk', None):
         return False
-    from agent_inbox.policy import is_agent_by_name
-    if is_agent_by_name(user):
+    if is_agent_account(user):
         return True
     from case_routing.models import CaseRoutingRule
-    return CaseRoutingRule.objects.filter(agent_id=user.pk).exists()
+    return CaseRoutingRule.objects.filter(agent_id=user.pk, is_active=True).exists()
 
 
 def acts_as_agent(request) -> bool:

@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from case_routing.models import CaseQuietDay, CaseRoutingRule, RoutedCase
 from case_routing.notifications import told_state
+from case_routing.policy import is_agent_account
 
 # For TicketViewSet.get_queryset, so that a page of tickets needs no query per row.
 TICKET_SELECT = ('routed_case__agent', 'routed_case__person', 'routed_case__previous_case__ticket')
@@ -83,6 +84,8 @@ class CaseRoutingRuleSerializer(serializers.ModelSerializer):
                 errors[name] = 'This account is not active.'
             elif name in attrs and user is not None and user.role == 'Owner':
                 errors[name] = 'This account may read sales totals only and cannot hold cases.'
+            elif name == 'agent' and name in attrs and user is not None and not is_agent_account(user):
+                errors[name] = 'This is not an agent account. Choose it as the person instead.'
         if agent is not None and agent == person:
             errors['person'] = 'The agent and the person must be two accounts.'
         if value('is_active', True):
