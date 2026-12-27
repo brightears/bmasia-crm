@@ -111,6 +111,10 @@ export interface ProposalSnapshot {
   current_values: Record<string, unknown>;
   expected_version: string;
   target_changed_at: string | null;
+  /** Later backends: why this waits for a person, read again when a decision was refused. */
+  wait_code?: string;
+  wait_detail?: string;
+  click_reasons?: string[];
 }
 
 export interface ReviewSettings {

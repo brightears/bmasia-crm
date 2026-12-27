@@ -663,13 +663,13 @@ export const supportsUndo = (settings: ReviewSettings | null | undefined): boole
 export const undoEffect = (p: ChangeProposal): string => {
   switch (p.kind) {
     case 'new_contact':
-      return 'The contact is marked inactive, not deleted. If somebody worked on it since, nothing happens and you are told.';
+      return 'The contact was added as inactive and stays inactive; a line in its notes says it was undone. It is not deleted, and anything that already points to it, such as a task, still does. If it was edited or activated since, nothing happens and you are told.';
     case 'task':
-      return 'The task is cancelled, not deleted. If somebody worked on it since, nothing happens and you are told.';
+      return 'The task is cancelled, not deleted. If it was edited since, nothing happens and you are told.';
     case 'note':
       return 'The added text is taken out of the notes. If the notes were edited since, nothing happens and you are told.';
     default:
-      return 'The earlier values are put back. If they were changed again since, nothing happens and you are told.';
+      return 'The earlier values are put back on this record. Emails or documents that already used the new values are not changed. If the values were changed again since, nothing happens and you are told.';
   }
 };
 

@@ -1010,13 +1010,14 @@ const ReviewQueue: React.FC = () => {
     return (
       <Box data-testid="review-off">
         {header()}
-        <Paper variant="outlined">
+        <Paper variant="outlined" sx={{ mb: 3 }}>
           <EmptyState
             icon={<ToggleOffOutlined />}
             title="Suggestions are not switched on yet"
             description="Once they are, changes that agents and jobs suggest from email, chat and calls will wait here for a person to accept or reject them."
           />
         </Paper>
+        {supportsUndo(settings) && <AutoApplied readOnly={pageReadOnly} switchedOn={false} proposalsOff />}
       </Box>
     );
   }

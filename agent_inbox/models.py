@@ -289,6 +289,11 @@ class ChangeProposal(models.Model):
         help_text='Why this was not applied automatically when it was stored',
     )
     wait_detail = models.CharField(max_length=WAIT_DETAIL_MAX, blank=True, default='', db_default='')
+    click_reasons = models.JSONField(
+        null=True, blank=True,
+        help_text='Why this change needs a person, as last shown (policy.click_reasons). Null on rows from before '
+                  'this was kept',
+    )
     auto_applied_at = models.DateTimeField(
         null=True, blank=True, help_text='Set only when the change was applied without a person',
     )

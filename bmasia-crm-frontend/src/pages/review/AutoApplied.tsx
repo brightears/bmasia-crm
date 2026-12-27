@@ -17,10 +17,12 @@ interface AutoAppliedProps {
   readOnly: string | null;
   /** Whether agents' changes are applied automatically right now; undo works either way. */
   switchedOn: boolean;
+  /** Suggestions as a whole are switched off, so there is no Open tab to point to. */
+  proposalsOff?: boolean;
 }
 
 /** What agents changed without a person: the change, what it rests on, and a way to take it back. */
-const AutoApplied: React.FC<AutoAppliedProps> = ({ readOnly, switchedOn }) => {
+const AutoApplied: React.FC<AutoAppliedProps> = ({ readOnly, switchedOn, proposalsOff = false }) => {
   const [rows, setRows] = useState<ChangeProposal[]>([]);
   const [count, setCount] = useState(0);
   const [page, setPage] = useState(1);
@@ -79,8 +81,10 @@ const AutoApplied: React.FC<AutoAppliedProps> = ({ readOnly, switchedOn }) => {
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         Changes agents made without waiting for a person, newest first.{' '}
         {switchedOn
-          ? 'Amounts, billing details, contracts and closing a deal always wait for a person.'
-          : 'Automatic changes are switched off now, so new suggestions wait in the Open tab. You can still undo earlier ones.'}
+          ? 'These always wait for a person: amounts; the address, phone, email and billing details of a company; the name, email and phone numbers of a contact who is the primary or billing contact, a decision maker, or receives contracts, quotes, renewals, invoices or payment emails; the email of a contact in an email sequence; closing, reopening or moving back a deal; and emptying a field. Contracts, quotes and invoices cannot be changed this way at all.'
+          : proposalsOff
+            ? 'Suggestions are switched off now, so no new ones arrive. Earlier automatic changes can still be undone.'
+            : 'Automatic changes are switched off now, so new suggestions wait in the Open tab. Earlier ones can still be undone.'}
       </Typography>
       {readOnly && (
         <Typography

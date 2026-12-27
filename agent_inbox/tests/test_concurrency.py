@@ -10,7 +10,7 @@ from django.utils import timezone
 from agent_inbox.activities import record_activity
 from agent_inbox.models import Activity, ChangeProposal
 from agent_inbox.proposals import create_proposal
-from agent_inbox.tests.conftest import PROPOSALS, activity_body, iso_ago, seen_of, session_client
+from agent_inbox.tests.conftest import PROPOSALS, activity_body, make_user, seen_of, session_client
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -78,58 +78,78 @@ def test_concurrent_accepts_apply_once(agent, person, company):
 # ------------------------------------------------------------------ applied automatically
 
 
-def _automatic(company, patch, kind='field_update'):
+AUTOMATIC = override_settings(
+    AGENT_AUTO_APPLY_ENABLED=True, AGENT_AUTO_APPLY_USERNAMES=['theo', 'lyra'],
+    AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=['mail-reader'])
+
+
+def _captured(company):
+    """One message as the server's mail reader would record it."""
+    return record_activity(make_user('mail-reader'), activity_body(
+        company, idempotency_key='test:race-00001', source_ref='race-1@mail.example.com', body='as written'),
+        via='job')[0]
+
+
+def _automatic(company, message, patch, kind='field_update'):
     target = ({'company_id': str(company.pk)} if kind == 'task'
               else {'target_collection': 'company', 'target_id': str(company.pk)})
     return {'kind': kind, **target, 'patch': patch, 'evidence_quote': 'as written',
-            'evidence_source_system': 'google_chat', 'evidence_occurred_at': iso_ago(hours=2)}
+            'activity_id': str(message.pk)}
 
 
 def _settle(company):
-    type(company).objects.filter(pk=company.pk).update(updated_at=timezone.now() - timedelta(days=90))
+    from crm_app.models import AuditLog
+    long_ago = timezone.now() - timedelta(days=90)
+    type(company).objects.filter(pk=company.pk).update(updated_at=long_ago)
+    row = AuditLog.objects.create(action='CREATE', model_name='Company', record_id=str(company.pk),
+                                  changes={'website': {'old': None, 'new': company.website}})
+    AuditLog.objects.filter(pk=row.pk).update(timestamp=long_ago)
 
 
-@override_settings(AGENT_AUTO_APPLY_ENABLED=True)
+@AUTOMATIC
 def test_the_same_automatic_task_at_once_is_created_once(agent, company):
     from crm_app.models import Task
-    body = _automatic(company, {'title': 'Call back'}, kind='task')
+    body = _automatic(company, _captured(company), {'title': 'Call back'}, kind='task')
     run_together(lambda: create_proposal(agent, dict(body), via='job'))
     assert Task.objects.count() == 1
 
 
-@override_settings(AGENT_AUTO_APPLY_ENABLED=True)
+@AUTOMATIC
 def test_two_agents_writing_one_field_at_once_never_overwrite_unseen(agent, other_agent, company):
     from crm_app.models import AuditLog
     _settle(company)
-    numbers = iter([(agent, '+66 2 111 1111'), (other_agent, '+66 2 222 2222'), (agent, '+66 2 333 3333'),
-                    (other_agent, '+66 2 444 4444'), (agent, '+66 2 555 5555'), (other_agent, '+66 2 666 6666')])
+    message = _captured(company)
+    sites = iter([(user, f'https://site-{n}.example.com') for n, user in enumerate([agent, other_agent] * 3)])
     lock = threading.Lock()
 
     def write():
         with lock:
-            user, phone = next(numbers)
-        return create_proposal(user, _automatic(company, {'phone': phone}), via='job')
+            user, site = next(sites)
+        return create_proposal(user, _automatic(company, message, {'website': site}), via='job')
     run_together(write)
     company.refresh_from_db()
-    rows = list(AuditLog.objects.filter(model_name='Company', record_id=str(company.pk)).order_by('timestamp'))
-    seen = '+66 2 000 0000'
+    rows = list(AuditLog.objects.filter(
+        model_name='Company', record_id=str(company.pk), action='UPDATE').order_by('timestamp'))
+    seen = 'https://riverside.example.com'
     for row in rows:  # each write started from what the one before it left
-        assert row.changes['phone']['before'] == seen
-        seen = row.changes['phone']['after']
-    assert company.phone == seen
+        assert row.changes['website']['before'] == seen
+        seen = row.changes['website']['after']
+    assert company.website == seen
     assert ChangeProposal.objects.filter(status='auto_applied').count() == len(rows)
 
 
-@override_settings(AGENT_AUTO_APPLY_ENABLED=True, AGENT_AUTO_APPLY_DAILY_CAP='2')
+@AUTOMATIC
+@override_settings(AGENT_AUTO_APPLY_DAILY_CAP='2')
 def test_the_cap_holds_when_requests_arrive_at_once(agent, company):
     from crm_app.models import Task
+    message = _captured(company)
     titles = iter([f'Call {n}' for n in range(THREADS)])
     lock = threading.Lock()
 
     def write():
         with lock:
             title = next(titles)
-        return create_proposal(agent, _automatic(company, {'title': title}, kind='task'), via='job')
+        return create_proposal(agent, _automatic(company, message, {'title': title}, kind='task'), via='job')
     run_together(write)
     assert Task.objects.count() == 2
     assert ChangeProposal.objects.filter(wait_code='daily_cap').count() == THREADS - 2

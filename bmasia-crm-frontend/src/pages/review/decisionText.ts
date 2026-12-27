@@ -149,6 +149,13 @@ export const outcomeOf = (p: ChangeProposal, error: ReviewApiError): ErrorOutcom
           },
         };
       }
+      case 'click_reasons_changed':
+        return {
+          kind: 'notice',
+          refresh: true,
+          snapshot: snap,
+          notice: { tone: 'warning', text: detail },
+        };
       case 'not_acceptable':
         return {
           kind: 'notice',

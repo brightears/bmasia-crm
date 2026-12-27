@@ -7,11 +7,16 @@ the agent, the proposal and the record:
 - the change is in the automatic class (``policy.classify``, with the record as it is now);
 - AGENT_AUTO_APPLY_ENABLED is on and the proposer is an active agent by name
   (``policy.may_apply_automatically``; never decided by role);
-- it carries a quote, where the quote comes from, and when the source said it;
+- it rests on a message the server itself read and stored: the quote was found in a
+  linked activity that ``policy.is_trusted_evidence`` accepts. The date is that
+  message's own, never the agent's claim;
 - the record is there, active, with the company it was proposed for, and has the
   values the proposal was compared with;
 - nobody changed the same fields after the source said it, except an earlier
-  automatic change that rests on an older source;
+  automatic change that rests on an older source, and the record's history says
+  where the values that would be replaced came from;
+- no person has rejected or undone the same value on that record, or the same
+  contact or task at that company;
 - no other open proposal wants to change the same thing;
 - the agent is under its daily cap.
 
@@ -31,6 +36,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import unicodedata
 from datetime import timedelta
 
 from django.db import transaction
@@ -42,8 +49,9 @@ from agent_inbox.models import (
     ChangeProposal,
 )
 from agent_inbox.proposals import (
-    _apply, _as_caller, _check_seen, _collection, _duplicate_answer, _history, _join_notes, _keys_by_company, _locked,
-    _plain, _Refusal, _require_person, _state_of, _tag_audit, _tool_outcome, conflicts_for, snapshot,
+    _apply, _as_caller, _check_seen, _collection, _duplicate_answer, _fingerprint_value, _history, _join_notes,
+    _keys_by_company, _locked, _plain, _Refusal, _require_person, _same, _state_of, _tag_audit, _tool_outcome,
+    conflicts_for, snapshot,
     target_state_reason,
 )
 from agent_inbox.validation import ServiceError, payload_sha256, strict_object, text_field
@@ -59,9 +67,10 @@ NEEDS_CLICK = 'needs_click'
 
 _FIXED_DETAIL = {
     SWITCHED_OFF: 'Automatic changes are switched off, so a person decides.',
-    'not_an_agent': 'Only changes from a known agent account are applied automatically.',
-    'no_evidence': 'It does not say which source it rests on (a quote and where it comes from).',
-    'no_evidence_date': 'It does not say when the source said this, so a later change by a person cannot be ruled out.',
+    'not_an_agent': 'This account is not on the list of agents whose changes are applied automatically.',
+    'untrusted_evidence': 'It does not rest on a message the CRM read from its source itself.',
+    'unexplained_value': 'The history of the record does not show where the current value came from.',
+    'refused_before': 'A person rejected or undid the same thing before.',
     'conflict': 'Another open suggestion changes the same thing.',
     'already_applied': 'The same change was made a moment ago.',
     'record_changed': 'The record changed while this was being applied.',
@@ -114,13 +123,12 @@ def _may_touch(changes, fields):
     return True
 
 
-def _writes_since(model, record_id, since):
+def _writes_since(model, record_id, since=None):
     from crm_app.models import AuditLog
 
-    return AuditLog.objects.filter(
-        model_name=model.__name__, record_id=str(record_id), timestamp__gte=since,
-        action__in=('CREATE', 'UPDATE', 'DELETE'),
-    )
+    rows = AuditLog.objects.filter(
+        model_name=model.__name__, record_id=str(record_id), action__in=('CREATE', 'UPDATE', 'DELETE'))
+    return rows if since is None else rows.filter(timestamp__gte=since)
 
 
 def _rests_on_older_source(row, evidence_at):
@@ -153,6 +161,90 @@ def _check_untouched_since(model, instance, fields, evidence_at):
                     'The record was saved after the source said this, and its history does not show what changed.')
 
 
+def _recorded_value(row, model, field):
+    """(known, value) of ``field`` after this audit row."""
+    changes = row.changes if isinstance(row.changes, dict) else {}
+    entry = changes.get(field)
+    if isinstance(entry, dict):
+        for key in ('new', 'after'):
+            if key in entry:
+                return True, entry[key]
+    if row.action == 'CREATE' and changes and field not in changes:
+        # The record was added without it, so it had the field's default.
+        return True, _plain(model._meta.get_field(field).get_default())
+    return False, None
+
+
+def _check_explained(model, serializer_class, instance, current, fields):
+    """Raise _Wait when the history does not say where one of the values to be replaced came from.
+
+    A bulk write or an import can change a value without a history row and without
+    moving updated_at. So the latest row that may concern the field has to name the
+    value the record has now.
+    """
+    rows = list(_writes_since(model, instance.pk).order_by('-timestamp'))
+    for field in fields:
+        row = next((row for row in rows if row.action == 'CREATE' or _may_touch(row.changes, {field})), None)
+        known, value = _recorded_value(row, model, field) if row is not None else (False, None)
+        if not known or not _same(serializer_class, field, current.get(field), value):
+            raise _Wait('unexplained_value')
+
+
+# ------------------------------------------------------------------ what a person has said no to
+
+
+def _content(value):
+    """Text compared by its letters and digits only."""
+    return re.sub(r'[\W_]+', ' ', unicodedata.normalize('NFKC', str(value or ''))).strip().casefold()
+
+
+def _comparable(key, value):
+    if key in ('phone', 'mobile'):
+        return re.sub(r'\D', '', str(value or ''))
+    if key in ('notes', 'name', 'title', 'description'):
+        return _content(value)
+    value = _fingerprint_value(key, value)
+    return value.casefold() if isinstance(value, str) else value or ''
+
+
+def refused_part(row):
+    """The fields and values of an earlier proposal that a person said no to."""
+    patch = row.patch or {}
+    if row.status in ('rejected', UNDONE_STATUS):
+        return patch
+    if row.status == 'edited':
+        applied = row.applied_patch or {}
+        return {key: value for key, value in patch.items() if key not in applied or applied[key] != value}
+    if row.status in APPLIED_STATUSES:
+        return {}
+    # Reopened after a rejection and never accepted: the rejection is the last word.
+    return patch if any(entry.get('action') == 'rejected' for entry in row.history or []) else {}
+
+
+# What makes a new contact or task the same one again.
+_SAME_RECORD = {'new_contact': (('name',), ('email',), ('phone', 'mobile')), 'task': (('title',), ('description',))}
+
+
+def _same_again(kind, wanted, refused):
+    if kind in policy.UPDATE_KINDS:
+        return any(key in refused and _comparable(key, value) == _comparable(key, refused[key])
+                   for key, value in wanted.items())
+
+    def values(patch, keys):
+        return {_comparable(key, patch.get(key)) for key in keys} - {''}
+    return any(values(wanted, keys) & values(refused, keys) for keys in _SAME_RECORD[kind])
+
+
+def _check_not_refused_before(proposal):
+    earlier = ChangeProposal.objects.filter(kind=proposal.kind, company_id=proposal.company_id)
+    if proposal.kind in policy.UPDATE_KINDS:
+        earlier = ChangeProposal.objects.filter(
+            kind=proposal.kind, target_collection=proposal.target_collection, target_id=proposal.target_id)
+    rows = earlier.exclude(pk=proposal.pk).only('status', 'patch', 'applied_patch', 'history')
+    if any(_same_again(proposal.kind, proposal.patch, refused_part(row)) for row in rows):
+        raise _Wait('refused_before')
+
+
 # ------------------------------------------------------------------ applying
 
 
@@ -161,14 +253,16 @@ def _check_class(proposal, instance):
     if answer.name == policy.REFUSED:
         raise _Wait(NEEDS_CLICK, 'It changes something that is not on the list of allowed changes.')
     if answer.name != policy.AUTOMATIC:
-        raise _Wait(NEEDS_CLICK, f'Always decided by a person: {"; ".join(dict.fromkeys(answer.click))}.')
+        raise _Wait(NEEDS_CLICK, policy.click_detail(answer.click))
 
 
 def _check_evidence(proposal):
-    if not proposal.evidence_quote or not proposal.evidence_source_system:
-        raise _Wait('no_evidence')
-    if proposal.evidence_occurred_at is None:
-        raise _Wait('no_evidence_date')
+    """The time the source said it. Raises _Wait unless a trusted, stored message carries the quote."""
+    activity = proposal.activity
+    if (not proposal.evidence_verified or not policy.is_trusted_evidence(activity)
+            or activity.company_id != proposal.company_id):
+        raise _Wait('untrusted_evidence')
+    return activity.occurred_at
 
 
 def _check_state(proposal, instance):
@@ -214,7 +308,7 @@ def _evidence_reference(proposal):
         'applied_by_agent': proposal.proposer_username,
         'evidence_source_system': proposal.evidence_source_system,
         'evidence_source_ref': proposal.evidence_source_ref,
-        'evidence_occurred_at': proposal.evidence_occurred_at.isoformat(),
+        'evidence_occurred_at': proposal.activity.occurred_at.isoformat(),
         'evidence_activity_id': str(proposal.activity_id or ''),
     }
 
@@ -257,17 +351,20 @@ def _apply_now(proposal_id, user_id):
         raise _Wait(SWITCHED_OFF)
     if not policy.may_apply_automatically(user):
         raise _Wait('not_an_agent')
-    _check_evidence(proposal)
+    said_at = _check_evidence(proposal)
     if updating:
         _check_state(proposal, instance)
     elif proposal.company.is_active is False:
         raise _Wait('inactive', 'The company is marked inactive.')
+    # In this order: a suggestion that is rejected in between is seen by the second check.
     _check_no_rival(proposal)
+    _check_not_refused_before(proposal)
     before = {}
     if updating:
-        if proposal.kind == 'field_update':
-            _check_untouched_since(model, instance, set(proposal.patch), proposal.evidence_occurred_at)
         current = _plain(serializer_class(instance).data)
+        if proposal.kind == 'field_update':
+            _check_untouched_since(model, instance, set(proposal.patch), said_at)
+            _check_explained(model, serializer_class, instance, current, sorted(proposal.patch))
         before = {key: current.get(key) for key in proposal.patch}
     _check_cap(proposal)
 
@@ -370,12 +467,14 @@ def _undo_patch(request, proposal, current):
 def undo(request, proposal_id, body):
     """A listed reviewer takes back a change that was applied automatically.
 
-    Works while AGENT_AUTO_APPLY_ENABLED is off. ``body``: {note, seen_version}.
+    Works while AGENT_AUTO_APPLY_ENABLED or CHANGE_PROPOSALS_ENABLED is off. ``body``: {note, seen_version}.
+    A contact added automatically stays, inactive as it was created; whatever
+    already points to it (a task, say) goes on doing so.
     """
     from crm_app.mcp import update_record
     from crm_app.models import AuditLog
 
-    _require_person(request)
+    _require_person(request, needs_switch=False)
     strict_object(body, {'note', 'seen_version'}, required=('note', 'seen_version'))
     note = text_field(body, 'note', DECISION_NOTE_MAX, required=True, multiline=True)
     with transaction.atomic():

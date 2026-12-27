@@ -23,7 +23,13 @@ Rules a reviewer of this module should know:
   in ``policy.CHANGE_CLASSES``.
 - A deal is moved to Won or Lost, or has its value changed, only by a person's
   click: ``_apply`` gives the write path its authorization for that change alone,
-  and never gives one for an automatic change.
+  and never gives one for an automatic change. Reopening a deal takes its closing
+  date away, and every close brings its own.
+- Accepting sorts the change again, with the record as it is then. When the reasons
+  it needs a person are not the ones the reviewer was shown, nothing is applied and
+  the reviewer gets the fresh view.
+- Values the record already has are left out of a field update before it is stored,
+  so they cannot make a rejected change look like a new one.
 - A newer proposal replaces an older open one only when both come from the
   same proposer and the newer one's evidence is not older. Proposals from
   different proposers for the same fields stay open side by side and are
@@ -45,9 +51,9 @@ from django.utils import timezone
 
 from agent_inbox import policy
 from agent_inbox.models import (
-    APPLIED_STATUSES, APPLY_ERROR_MAX, AUTO_APPLIED_STATUS, DECIDED_STATUSES, DECISION_NOTE_MAX, EVIDENCE_QUOTE_MAX, MODEL_NAME_MAX, OPEN_STATUS,
-    PATCH_VALUE_MAX, PROPOSER_KIND_CHOICES, RATIONALE_MAX, SOURCE_REF_MAX, SOURCE_SYSTEM_CHOICES,
-    SOURCE_URL_MAX, UNDONE_STATUS, Activity, ChangeProposal, ProposalRefusal,
+    APPLIED_STATUSES, APPLY_ERROR_MAX, AUTO_APPLIED_STATUS, DECIDED_STATUSES, DECISION_NOTE_MAX, EVIDENCE_QUOTE_MAX,
+    MODEL_NAME_MAX, OPEN_STATUS, PATCH_VALUE_MAX, PROPOSER_KIND_CHOICES, RATIONALE_MAX, SOURCE_REF_MAX,
+    SOURCE_SYSTEM_CHOICES, SOURCE_URL_MAX, UNDONE_STATUS, WAIT_DETAIL_MAX, Activity, ChangeProposal, ProposalRefusal,
 )
 from agent_inbox.validation import (
     ServiceError, bad, batch_field, checked_url, choice, has_control, optional_uuid, past_datetime, payload_sha256,
@@ -313,7 +319,7 @@ def seen_version(proposal):
         'id': str(proposal.pk), 'status': proposal.status, 'kind': proposal.kind,
         'target': [proposal.target_collection, proposal.target_id], 'patch': proposal.patch,
         'current_values': proposal.current_values, 'target_state': stored_state(proposal),
-        'target_changed_at': _iso(proposal.target_changed_at),
+        'target_changed_at': _iso(proposal.target_changed_at), 'click_reasons': proposal.click_reasons or [],
         # Every decision and reopening adds a history entry, so a view loaded
         # before a rejection and reopening no longer matches.
         'decisions': len(proposal.history or []),
@@ -326,6 +332,8 @@ def snapshot(proposal):
         'patch': proposal.patch, 'current_values': proposal.current_values,
         'expected_version': proposal.expected_version, 'target_state': stored_state(proposal),
         'target_changed_at': _iso(proposal.target_changed_at),
+        'wait_code': proposal.wait_code, 'wait_detail': proposal.wait_detail,
+        'click_reasons': proposal.click_reasons or [],
     }
 
 
@@ -414,12 +422,40 @@ def _check_opportunity(instance, patch):
     if patch.get('lost_reason') == instance.DUPLICATE:
         raise unprocessable('invalid_value', 'Marking a deal as a duplicate is done by a person on the deal page')
     stage = patch.get('stage') or instance.stage
-    if patch.get('stage') in policy.CLOSED_DEAL_STAGES and not (
-            patch.get('actual_close_date') or instance.actual_close_date):
+    if patch.get('stage') in policy.CLOSED_DEAL_STAGES and not patch.get('actual_close_date'):
+        # A date the deal already has is from an earlier close.
         raise unprocessable('close_date_required',
                             f'Moving a deal to {stage} needs actual_close_date: the day it was {stage.lower()}')
+    if _reopens(instance, patch) and (patch.get('actual_close_date') or (
+            instance.actual_close_date and 'actual_close_date' not in patch)):
+        raise unprocessable('invalid_value', 'Reopening a deal clears actual_close_date; it cannot be kept or set')
     if patch.get('lost_reason') and stage != 'Lost':
         raise unprocessable('invalid_value', 'lost_reason applies only to a deal that is Lost')
+
+
+def _reopens(instance, patch):
+    """Whether this update takes a deal from Won or Lost back to an open stage."""
+    return (instance.stage in policy.CLOSED_DEAL_STAGES and bool(patch.get('stage'))
+            and patch['stage'] not in policy.CLOSED_DEAL_STAGES)
+
+
+def _only_changes(serializer_class, instance, current, patch):
+    """The part of a field update that would change the record, with what a deal's stage brings along.
+
+    A closing date stays with a close even when the record already has it, and a
+    reopening clears it, so the reviewer sees both.
+    """
+    changes = {key: value for key, value in patch.items()
+               if not _same(serializer_class, key, current.get(key), value)}
+    if instance._meta.model_name == 'opportunity':
+        if changes.get('stage') in policy.CLOSED_DEAL_STAGES and patch.get('actual_close_date'):
+            changes['actual_close_date'] = patch['actual_close_date']
+        if _reopens(instance, changes):
+            if patch.get('actual_close_date'):
+                changes['actual_close_date'] = patch['actual_close_date']  # refused by _check_opportunity
+            elif instance.actual_close_date:
+                changes['actual_close_date'] = None
+    return changes
 
 
 _PHONE_PUNCTUATION = re.compile(r'[\s().\-/]')
@@ -591,13 +627,23 @@ def _confidence(body):
     return float(value)
 
 
-def _own_automatic(fingerprint, user, evidence):
-    """The caller's own change that was already applied automatically on this very evidence (a retry), or None."""
-    return ChangeProposal.objects.filter(
-        fingerprint=fingerprint, proposer=user, status=AUTO_APPLIED_STATUS,
+def _own_automatic(kind, collection, target_id, company_id, patch, changes, user, evidence):
+    """The caller's own change that was already applied automatically on this very evidence (a retry), or None.
+
+    ``patch`` is the request, ``changes`` the part of it the record does not have. A
+    retry asks for what was applied, plus at most values the record already had.
+    """
+    rows = ChangeProposal.objects.filter(
+        kind=kind, target_collection=collection, target_id=target_id, company_id=company_id,
+        proposer=user, status=AUTO_APPLIED_STATUS,
         evidence_quote=evidence['evidence_quote'], evidence_occurred_at=evidence['evidence_occurred_at'],
         evidence_source_system=evidence['evidence_source_system'], evidence_source_ref=evidence['evidence_source_ref'],
-    ).order_by('-created_at').first()
+    ).order_by('-created_at')
+    for row in rows:
+        asked = {key: value for key, value in patch.items() if key in row.patch or key in changes}
+        if _fingerprint(kind, collection, target_id, company_id, asked) == row.fingerprint:
+            return row
+    return None
 
 
 def _said_again(decided, evidence):
@@ -607,7 +653,8 @@ def _said_again(decided, evidence):
     value (that is refused earlier), so the newer statement is a new change.
     """
     applied_at = decided.auto_applied_at or decided.reviewed_at
-    occurred_at = evidence['evidence_occurred_at']
+    # Only a stored message has a date; one the agent states is a claim.
+    occurred_at = evidence['activity'].occurred_at if evidence['activity'] is not None else None
     return (decided.kind == 'field_update' and decided.status in APPLIED_STATUSES
             and applied_at is not None and occurred_at is not None and occurred_at > applied_at)
 
@@ -691,12 +738,16 @@ def _create(user, body, via):
     confidence = _confidence(body)
     batch_key = batch_field(body)
 
-    fingerprint = _fingerprint(kind, collection, target_id, company.pk, patch)
-    retried = _own_automatic(fingerprint, user, evidence)
+    _, serializer_class = _collection(collection)
+    asked, current = patch, {}
+    if instance is not None:
+        current = _plain(serializer_class(instance).data)
+        if kind == 'field_update':
+            patch = _only_changes(serializer_class, instance, current, patch)
+    retried = _own_automatic(kind, collection, target_id, company.pk, asked, patch, user, evidence)
     if retried is not None:
         return retried, True
 
-    _, serializer_class = _collection(collection)
     current_values, expected_version = {}, ''
     if instance is not None:
         target_state = _state_of(instance, company.pk)
@@ -707,11 +758,10 @@ def _create(user, body, via):
     if instance is not None:
         if collection == 'opportunity':
             _check_opportunity(instance, patch)
-        current = _plain(serializer_class(instance).data)
         current_values = {key: current.get(key) for key in patch}
         expected_version = str(current.get('updated_at') or '')
         if kind == 'field_update':
-            if all(_same(serializer_class, key, current_values[key], value) for key, value in patch.items()):
+            if not patch:
                 raise unprocessable('no_change', 'The record already has these values')
             _serializer_check(serializer_class(instance, data=patch, partial=True))
         else:
@@ -722,6 +772,7 @@ def _create(user, body, via):
             _check_task_relations(company.pk, patch)
         _serializer_check(serializer_class(data={'company': str(company.pk), **patch}))
 
+    fingerprint = _fingerprint(kind, collection, target_id, company.pk, patch)
     replayed = _existing_outcome(fingerprint, user, is_agent, evidence)
     if replayed is not None:
         return replayed, True
@@ -737,6 +788,7 @@ def _create(user, body, via):
                 current_values=current_values,
                 expected_version=expected_version,
                 target_state=target_state,
+                click_reasons=list(policy.click_reasons(kind, collection, patch, instance)),
                 rationale=rationale,
                 proposer=user,
                 proposer_username=str(user.username)[:150],
@@ -915,8 +967,8 @@ class _Refusal(Exception):
         self.error = error
 
 
-def _require_person(request, proposal=None):
-    if not policy.proposals_enabled():
+def _require_person(request, proposal=None, *, needs_switch=True):
+    if needs_switch and not policy.proposals_enabled():
         raise _not_enabled()
     refusal = policy.review_refusal(request, proposal)
     if refusal:
@@ -1071,6 +1123,24 @@ def _needs_acknowledgement(proposal):
                         proposal=_plain(snapshot(proposal)))
 
 
+def _check_click_reasons(proposal, instance):
+    """Refuse when the reasons a person must decide are not the ones the reviewer was shown."""
+    reasons = list(policy.click_reasons(proposal.kind, proposal.target_collection, proposal.patch, instance))
+    if reasons == (proposal.click_reasons or []):
+        return
+    proposal.click_reasons = reasons
+    if reasons:
+        proposal.wait_code, proposal.wait_detail = 'needs_click', policy.click_detail(reasons)[:WAIT_DETAIL_MAX]
+        detail = f'Why this change needs a person is not what you were shown. {proposal.wait_detail}'
+    else:
+        proposal.wait_code = proposal.wait_detail = ''
+        detail = 'The reason this change needed a person no longer holds.'
+    proposal.save()
+    raise _Refusal(ServiceError(409, 'click_reasons_changed',
+                                f'{detail} Nothing was applied; look at it again and decide.',
+                                proposal=_plain(snapshot(proposal))))
+
+
 def _keep_error(proposal, error):
     proposal.last_apply_error = str(error.detail)[:APPLY_ERROR_MAX]
     proposal.save()
@@ -1135,6 +1205,8 @@ def _apply(request, proposal, applied, acknowledged=frozenset(), *, automatic=No
             raise _Refusal(_not_acceptable(proposal))
         if state in ACKNOWLEDGE_STATES and ACKNOWLEDGE_STATES[state] not in acknowledged:
             raise _Refusal(_needs_acknowledgement(proposal))
+        if automatic is None:
+            _check_click_reasons(proposal, instance)
         if proposal.target_collection == 'opportunity':
             try:
                 _check_opportunity(instance, applied)

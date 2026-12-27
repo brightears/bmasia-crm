@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 import ReviewQueue from './ReviewQueue';
 import reviewApi, { ReviewApiError, ReviewSettings } from '../../services/reviewApi';
 import { makeProposal, settingsOn } from './testFixtures';
+import ChangePreview from './ChangePreview';
+import { outcomeOf } from './decisionText';
 import { undoEffect, validateValue } from './reviewModel';
 
 jest.mock('../../services/authService', () => ({
@@ -145,8 +147,68 @@ it('says on an open card why it waits', async () => {
 });
 
 it('explains undo per kind and checks opportunity dates', () => {
-  expect(undoEffect(makeProposal({ kind: 'new_contact' }))).toMatch('marked inactive, not deleted');
+  const contact = undoEffect(makeProposal({ kind: 'new_contact' }));
+  expect(contact).toMatch('was added as inactive and stays inactive');
+  expect(contact).toMatch('anything that already points to it, such as a task, still does');
   expect(undoEffect(makeProposal({ kind: 'task' }))).toMatch('cancelled, not deleted');
+  expect(undoEffect(makeProposal())).toMatch('documents that already used the new values are not changed');
   expect(validateValue('opportunity', 'follow_up_date', '2027-02-01')).toBeNull();
   expect(validateValue('opportunity', 'follow_up_date', '1 Feb')).toBe('Not a date.');
+});
+
+it('says what always waits while automatic changes are on', async () => {
+  api.listAutoApplied.mockResolvedValue(page([]));
+  show(canUndo);
+  const text = await screen.findByTestId('auto-applied');
+  for (const part of [
+    'the address, phone, email and billing details of a company',
+    'the name, email and phone numbers of a contact who is the primary or billing contact, a decision maker',
+    'closing, reopening or moving back a deal',
+    'emptying a field',
+    'Contracts, quotes and invoices cannot be changed this way at all',
+  ]) {
+    expect(text).toHaveTextContent(part);
+  }
+});
+
+it('still lists and undoes automatic changes while suggestions are switched off', async () => {
+  const p = applied();
+  api.listAutoApplied.mockResolvedValue(page([p]));
+  api.undo.mockResolvedValue({ ...p, status: 'undone' });
+  show({ ...canUndo, proposals_enabled: false, auto_apply_enabled: false });
+  expect(await screen.findByText('Suggestions are not switched on yet')).toBeInTheDocument();
+  expect(screen.getByTestId('auto-applied')).toHaveTextContent('Suggestions are switched off now');
+  await sendUndo();
+  await waitFor(() => expect(api.undo).toHaveBeenCalledTimes(1));
+});
+
+it('describes an applied value and note as done, not as a suggestion', () => {
+  const { rerender } = render(<ChangePreview proposal={{ ...applied(), watched_fields: ['phone'] }} />);
+  expect(screen.getByText('Applied')).toBeInTheDocument();
+  expect(screen.getByTestId('before-header')).toHaveTextContent('Before');
+  expect(screen.getByTestId('row-role-phone')).toHaveTextContent(/^Changed$/);
+  expect(screen.queryByText('Suggested')).not.toBeInTheDocument();
+  const note = {
+    ...applied(),
+    kind: 'note' as const,
+    watched_fields: [],
+    patch: { notes: 'Closed on Mondays' },
+    current_values: { notes: 'Earlier note' },
+  };
+  rerender(<ChangePreview proposal={note} />);
+  expect(screen.getByText('Text added to the notes')).toBeInTheDocument();
+  expect(screen.getByTestId('note-wording')).toHaveTextContent('Notes before it was added:');
+  expect(screen.queryByText(/when you accept/)).not.toBeInTheDocument();
+  rerender(<ChangePreview proposal={{ ...note, status: 'undone' }} />);
+  expect(screen.getByTestId('note-wording')).toHaveTextContent('taken out again');
+});
+
+it('shows the fresh reasons when a change has come to need more care', () => {
+  const fresh = { seen_version: 'new', wait_detail: 'Always decided by a person: the tax ID.' };
+  const detail = 'This change needs more care than when it was suggested.';
+  const outcome = outcomeOf(
+    makeProposal(),
+    new ReviewApiError(409, 'click_reasons_changed', detail, { proposal: fresh }),
+  );
+  expect(outcome).toMatchObject({ kind: 'notice', refresh: true, notice: { tone: 'warning', text: detail } });
 });

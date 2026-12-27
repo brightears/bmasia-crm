@@ -55,6 +55,15 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name='changeproposal',
+            name='click_reasons',
+            field=models.JSONField(
+                blank=True, null=True,
+                help_text='Why this change needs a person, as last shown (policy.click_reasons). '
+                          'Null on rows from before this was kept',
+            ),
+        ),
+        migrations.AddField(
+            model_name='changeproposal',
             name='auto_applied_at',
             field=models.DateTimeField(
                 blank=True, null=True, help_text='Set only when the change was applied without a person',
