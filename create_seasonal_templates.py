@@ -4,6 +4,7 @@ Create Seasonal Email Templates for BMAsia CRM
 Creates 7 professional seasonal campaign templates via the API
 """
 
+import os
 import requests
 import json
 from datetime import datetime
@@ -11,16 +12,19 @@ from datetime import datetime
 # Configuration
 API_BASE_URL = "https://bmasia-crm.onrender.com/api/v1"
 USERNAME = "admin"
-PASSWORD = "bmasia123"
+PASSWORD_ENV_VAR = "CRM_ADMIN_PASSWORD"  # no default: never write the password in this file
 
 # BMAsia brand colors
 BMASIA_ORANGE = "#FFA500"
 
 def get_auth_token():
     """Authenticate and get JWT token"""
+    password = os.environ.get(PASSWORD_ENV_VAR)
+    if not password:
+        raise SystemExit(f"Set {PASSWORD_ENV_VAR} to the CRM admin password first.")
     response = requests.post(
         f"{API_BASE_URL}/auth/login/",
-        json={"username": USERNAME, "password": PASSWORD}
+        json={"username": USERNAME, "password": password}
     )
     if response.status_code == 200:
         return response.json()['access']

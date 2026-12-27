@@ -163,7 +163,7 @@ Integrated ContractDocuments component for viewing/managing attachments.
 ### Managing Templates (Admin)
 
 1. Go to https://bmasia-crm.onrender.com/admin/
-2. Login (admin / bmasia123)
+2. Login (admin / [password removed])
 3. Under "CRM_APP":
    - **Contract templates** - Edit/add template text
    - **Service package items** - Edit/add service items

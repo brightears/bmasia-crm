@@ -60,7 +60,7 @@ All emails use professionally designed templates with BMAsia branding.
 ### Django Admin (Advanced)
 
 **Admin Panel**: https://bmasia-crm.onrender.com/admin/
-- Login: admin / bmasia123
+- Login: admin / [password removed]
 - Navigate to: CRM_APP → Email templates
 - Full HTML editing access
 
@@ -196,7 +196,7 @@ Variables are automatically replaced with real data when emails are sent:
 ### Via Django Admin
 
 1. Go to https://bmasia-crm.onrender.com/admin/
-2. Login: admin / bmasia123
+2. Login: admin / [password removed]
 3. Navigate to: CRM_APP → Email templates
 4. Click on a template to edit
 5. Edit the HTML directly in the body_html field
