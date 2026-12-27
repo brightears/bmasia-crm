@@ -14,7 +14,7 @@ This guide shows you how to configure email credentials for your team members (P
 
 Before you start, you need:
 - ✅ Admin access to Django admin panel
-- ✅ Admin credentials (username: `admin`, password: `bmasia123`)
+- ✅ Admin credentials (username: `admin`, password: `[password removed]`)
 - ✅ Team member's Gmail address (e.g., `pom@bmasiamusic.com`)
 - ✅ Team member has 2-Step Verification enabled on their Google account
 
@@ -75,7 +75,7 @@ The team member should send you the 16-character password securely:
 1. Open browser and go to: **https://bmasia-crm.onrender.com/admin/**
 2. Login with:
    - Username: `admin`
-   - Password: `bmasia123`
+   - Password: `[password removed]`
 3. You'll see the Django administration panel
 
 #### 2. Navigate to Users
@@ -174,7 +174,7 @@ abcdefghijklmnop
 ### Admin Credentials
 
 - **Username**: `admin`
-- **Password**: `bmasia123`
+- **Password**: `[password removed]`
 
 ### Team Email Addresses
 

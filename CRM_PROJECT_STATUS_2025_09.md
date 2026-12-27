@@ -158,7 +158,7 @@ BMAsia CRM/
 - **Frontend App**: https://bmasia-crm-frontend.onrender.com/
 
 ### Credentials
-- **Admin User**: admin / bmasia123
+- **Admin User**: admin / [password removed]
 
 ### Environment Variables
 ```

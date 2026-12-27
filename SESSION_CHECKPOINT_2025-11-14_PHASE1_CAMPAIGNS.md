@@ -896,7 +896,7 @@ DEFAULT_FROM_EMAIL=BMAsia Music <norbert@bmasiamusic.com>
 
 ### Admin Credentials
 - **Username**: admin
-- **Password**: bmasia123
+- **Password**: [password removed]
 - **Email**: admin@bmasiamusic.com
 
 ### Render API

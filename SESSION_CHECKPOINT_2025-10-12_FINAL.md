@@ -21,7 +21,7 @@ This session achieved all planned objectives:
 - **Backend**: https://bmasia-crm.onrender.com
 - **Frontend**: https://bmasia-crm-frontend.onrender.com
 - **Admin Panel**: https://bmasia-crm.onrender.com/admin/
-- **Admin Credentials**: username `admin`, password `bmasia123`
+- **Admin Credentials**: username `admin`, password `[password removed]`
 
 ### Database
 - **PostgreSQL on Render**: dpg-d3cbikd6ubrc73el0ke0-a (bmasia-crm-db)
@@ -180,7 +180,7 @@ This session achieved all planned objectives:
 
 ### Current User Configuration Status
 
-**Admin User (admin / bmasia123)**:
+**Admin User (admin / [password removed])**:
 - ⚠️ NO smtp_email or smtp_password configured
 - Falls back to EMAIL_SENDERS['admin'] → norbert@bmasiamusic.com
 - Uses system SMTP credentials from .env (EMAIL_HOST_USER, EMAIL_HOST_PASSWORD)
@@ -287,7 +287,7 @@ From PHASE3_SMTP_IMPLEMENTATION.md:
 
 ### 1. Send Emails via Web UI ✅
 1. Go to https://bmasia-crm-frontend.onrender.com
-2. Login with credentials (e.g., admin / bmasia123)
+2. Login with credentials (e.g., admin / [password removed])
 3. Navigate to Contracts or Quotes page
 4. Click action menu (⋮) on any item
 5. Click "Send Email"
@@ -301,7 +301,7 @@ From PHASE3_SMTP_IMPLEMENTATION.md:
 # Get JWT token
 TOKEN=$(curl -s -X POST "https://bmasia-crm.onrender.com/api/v1/auth/login/" \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' | jq -r .access)
+  -d '{"username":"admin","password":"[password removed]"}' | jq -r .access)
 
 # Send contract email
 curl -X POST "https://bmasia-crm.onrender.com/api/v1/contracts/{contract_id}/send/" \
@@ -440,7 +440,7 @@ All issues from previous sessions have been resolved:
 
 ### Admin User Important Note
 
-The admin user (username: admin, password: bmasia123) currently has:
+The admin user (username: admin, password: [password removed]) currently has:
 - ❌ NO smtp_email configured
 - ❌ NO smtp_password configured
 - ✅ Falls back to EMAIL_SENDERS['admin'] → norbert@bmasiamusic.com
@@ -470,7 +470,7 @@ When admin sends emails, they come from norbert@bmasiamusic.com using the system
 - **Gmail App Passwords**: https://myaccount.google.com/apppasswords
 
 ### Credentials
-- **Admin**: username `admin`, password `bmasia123`
+- **Admin**: username `admin`, password `[password removed]`
 - **Email**: admin@bmasiamusic.com
 - **System SMTP**: norbert@bmasiamusic.com (configured in .env)
 

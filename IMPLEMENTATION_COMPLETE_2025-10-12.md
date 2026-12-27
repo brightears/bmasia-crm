@@ -392,10 +392,10 @@ If issues arise during production deployment or testing:
 **Deployed**:
 - Backend: https://bmasia-crm.onrender.com
 - Frontend: https://bmasia-crm-frontend.onrender.com
-- Admin: https://bmasia-crm.onrender.com/admin/ (admin / bmasia123)
+- Admin: https://bmasia-crm.onrender.com/admin/ (admin / [password removed])
 
 **Admin User Note**:
-- Username: admin (password: bmasia123)
+- Username: admin (password: [password removed])
 - Currently has NO smtp_email/smtp_password configured
 - Falls back to EMAIL_SENDERS['admin'] → norbert@bmasiamusic.com
 - This is intentional and working as expected

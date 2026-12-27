@@ -10,6 +10,7 @@ pip install requests
 ### Step 2: Run the Script
 ```bash
 cd "/Users/benorbe/Library/Mobile Documents/com~apple~CloudDocs/Documents/Coding Projects/BMAsia CRM"
+read -rs CRM_ADMIN_PASSWORD && export CRM_ADMIN_PASSWORD   # type the CRM admin password, then Enter
 python3 create_seasonal_templates.py
 ```
 
@@ -164,7 +165,7 @@ pwd
 ```
 
 ### Authentication Error
-- Verify admin credentials: username=`admin`, password=`bmasia123`
+- The script signs in as `admin` with the password in `CRM_ADMIN_PASSWORD`; check that it is the current one
 - Check API is accessible: https://bmasia-crm.onrender.com/api/v1/
 - Ensure backend service is running on Render
 

@@ -370,7 +370,7 @@ f0b02f9 - Add Settings page with email automation controls
 
 ### Admin Credentials
 - **Username**: admin
-- **Password**: bmasia123
+- **Password**: [password removed]
 - **Email**: admin@bmasiamusic.com
 
 ### Render API

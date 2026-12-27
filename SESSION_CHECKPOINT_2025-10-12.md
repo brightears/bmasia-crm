@@ -144,7 +144,7 @@ curl -X POST "https://bmasia-crm.onrender.com/api/v1/contracts/{id}/send/" \
 - Each person logs in with their credentials
 - When they send email, system uses their SMTP config
 - If no SMTP configured, falls back to EMAIL_SENDERS default
-- Admin user (admin / bmasia123) currently has NO SMTP → uses fallback to norbert@bmasiamusic.com
+- Admin user (admin / [password removed]) currently has NO SMTP → uses fallback to norbert@bmasiamusic.com
 - Replies go to the correct person's inbox
 - Professional, clean email delivery
 
@@ -219,7 +219,7 @@ If conversation is restarted:
 
 **Admin Credentials**:
 - Username: admin
-- Password: bmasia123
+- Password: [password removed]
 - Email: admin@bmasiamusic.com
 
 **Database**:

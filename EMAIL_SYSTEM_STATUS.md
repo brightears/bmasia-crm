@@ -224,7 +224,7 @@ BUSINESS_HOURS_END = 18
 - **Latest Migration**: 0019_update_service_types.py
 - **Admin Credentials**: 
   - Username: admin
-  - Password: bmasia123
+  - Password: [password removed]
 
 ### Deployment Information
 - **Live URL**: https://bmasia-crm.onrender.com

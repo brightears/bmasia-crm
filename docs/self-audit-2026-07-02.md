@@ -6,7 +6,7 @@ Report (visual): claude.ai artifact `audit-v1`.
 
 ## Shipped during the audit
 - `a5f33bc` — MCP `update_record`/`create_record` surface silently-dropped patch keys (read-back of persisted values + `warning_ignored_keys` with did-you-mean hints; all-dropped patch refused). Ends the false-success class for agent writers.
-- `5b8c2e0` — **security: 3 live unauthenticated holes closed.** (1) `/reset-admin/` + `/setup-admin/` — anon superuser takeover recreating admin with fixed pwd `bmasia123` (routes removed, view disabled). (2) `StaticDocumentViewSet` AllowAny→IsAuthenticated (anon could publish forged legal T&Cs served on every contract pack). (3) `AutomationViewSet` AllowAny→IsAuthenticated (anon `test-run` could email customers). **ACTION: rotate the admin password — `bmasia123` is compromised.**
+- `5b8c2e0` — **security: 3 live unauthenticated holes closed.** (1) `/reset-admin/` + `/setup-admin/` — anon superuser takeover recreating admin with fixed pwd `[password removed]` (routes removed, view disabled). (2) `StaticDocumentViewSet` AllowAny→IsAuthenticated (anon could publish forged legal T&Cs served on every contract pack). (3) `AutomationViewSet` AllowAny→IsAuthenticated (anon `test-run` could email customers). **ACTION: rotate the admin password — `[password removed]` is compromised.**
 - `f90d466` — **renewal endpoint fixed.** `duplicate_for_renewal` referenced 8 nonexistent Contract fields → HTTP 500 on every call since 2026-01-14 (the native renewal flow never worked; BR3's Draft fix `2904baa` edited a block that always crashed). Now real field names + copies service_items (M2M), service_locations, line_items; sets `lifecycle_type='renewal'`. **Verify on a live test renewal.**
 
 ## Confirmed bugs still open

@@ -499,7 +499,7 @@ All features deployed to:
 - `SESSION_CHECKPOINT_*.md` - Session checkpoints
 
 ### Production URLs
-- Admin Panel: https://bmasia-crm.onrender.com/admin/ (admin/bmasia123)
+- Admin Panel: https://bmasia-crm.onrender.com/admin/ (admin/[password removed])
 - Frontend: https://bmasia-crm-frontend.onrender.com
 - API Docs: https://bmasia-crm.onrender.com/api/v1/
 
