@@ -8,7 +8,8 @@
 import { authApi } from './authService';
 
 export type ProposalKind = 'field_update' | 'new_contact' | 'note' | 'task' | 'link' | 'other';
-export type ProposalStatus = 'proposed' | 'accepted' | 'edited' | 'rejected' | 'expired' | 'superseded' | 'failed';
+export type ProposalStatus =
+  'proposed' | 'accepted' | 'edited' | 'rejected' | 'expired' | 'superseded' | 'failed' | 'auto_applied' | 'undone';
 export type EvidenceState = 'verified_captured' | 'verified_agent_recorded' | 'unverified';
 export type ProposerKind = 'agent' | 'ai' | 'job' | 'human';
 export type PatchValue = string | null;
@@ -40,7 +41,7 @@ export interface ChangeProposal {
   seen_version: string;
   company_id: string;
   company_name: string;
-  target_collection: 'company' | 'contact' | 'task';
+  target_collection: 'company' | 'contact' | 'task' | 'opportunity';
   target_id: string;
   kind: ProposalKind;
   patch: Record<string, PatchValue>;
@@ -90,6 +91,13 @@ export interface ChangeProposal {
   target_state_reason?: string;
   watched_fields?: string[];
   apply_note?: string;
+  /** Later backends: why this waits for a person, when it was applied without one, and how it was undone. */
+  wait_code?: string;
+  wait_detail?: string;
+  auto_applied_at?: string | null;
+  undone_by_username?: string;
+  undone_at?: string | null;
+  undo_note?: string;
   /** Later backend versions may flag mixed scripts directly. */
   mixed_script?: boolean | string[] | Record<string, unknown>;
 }
@@ -113,6 +121,9 @@ export interface ReviewSettings {
   you_can_review?: boolean;
   review_refusal?: string | null;
   reviewing_configured?: boolean;
+  /** Later backend versions: what the server understands ('undo'), and whether agents' safe changes apply at once. */
+  supports?: string[];
+  auto_apply_enabled?: boolean;
 }
 
 export interface Page<T> {
@@ -230,6 +241,15 @@ const reviewApi = {
       ordering: sort === 'expiring' ? 'expires_at' : '-created_at',
     }),
 
+  /** What agents changed without a person, undone ones included, latest first. */
+  listAutoApplied: (page: number, pageSize: number): Promise<Page<ChangeProposal>> =>
+    reviewApi.list({
+      status: ['auto_applied', 'undone'],
+      page,
+      page_size: pageSize,
+      ordering: '-auto_applied_at',
+    }),
+
   openCount: async (company?: string): Promise<number> =>
     (await reviewApi.list({ status: ['proposed'], company, page_size: 1 })).count,
 
@@ -267,6 +287,15 @@ const reviewApi = {
 
   reopen: (id: string, seenVersion: string, note: string): Promise<ChangeProposal> =>
     call(() => authApi.post<ChangeProposal>(`${BASE}${id}/reopen/`, { seen_version: seenVersion, note })),
+
+  /** Take back a change that was applied automatically. */
+  undo: (id: string, seenVersion: string, note: string): Promise<ChangeProposal> =>
+    call(() =>
+      authApi.post<ChangeProposal>(`${BASE}${id}/undo/`, {
+        seen_version: seenVersion,
+        note,
+      }),
+    ),
 
   bulkReject: (items: { id: string; seen_version: string }[], reason: string): Promise<BulkRejectResult> =>
     call(() => authApi.post<BulkRejectResult>(`${BASE}bulk-reject/`, { items, reason })),

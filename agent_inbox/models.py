@@ -25,6 +25,7 @@ PARTICIPANT_ADDRESS_MAX = 320
 EVIDENCE_QUOTE_MAX = 2_000
 RATIONALE_MAX = 1_000
 DECISION_NOTE_MAX = 1_000
+WAIT_DETAIL_MAX = 500
 PATCH_VALUE_MAX = 5_000
 MODEL_NAME_MAX = 100
 BATCH_KEY_MAX = 100
@@ -76,6 +77,7 @@ PROPOSAL_TARGET_CHOICES = [
     ('company', 'Company'),
     ('contact', 'Contact'),
     ('task', 'Task'),
+    ('opportunity', 'Opportunity'),
 ]
 PROPOSER_KIND_CHOICES = [
     ('agent', 'Agent'),
@@ -91,6 +93,9 @@ PROPOSAL_STATUS_CHOICES = [
     ('expired', 'Expired'),
     ('superseded', 'Superseded'),
     ('failed', 'Failed'),
+    # Applied without a person (agent_inbox/auto_apply.py), and one of those undone by a reviewer.
+    ('auto_applied', 'Applied automatically'),
+    ('undone', 'Applied automatically, then undone'),
 ]
 # The target as last compared with the suggestion. For an update: the record is
 # there, was made inactive (is_active false), moved to another company (a contact)
@@ -108,7 +113,11 @@ TARGET_STATE_CHOICES = [
 # Only one open proposal per fingerprint (enforced by a partial unique index).
 # An agent may not raise again a fingerprint that was decided; a person may.
 OPEN_STATUS = 'proposed'
-DECIDED_STATUSES = ('accepted', 'edited', 'rejected')
+AUTO_APPLIED_STATUS = 'auto_applied'
+UNDONE_STATUS = 'undone'
+# The change is in the record now, put there by a reviewer or automatically.
+APPLIED_STATUSES = ('accepted', 'edited', AUTO_APPLIED_STATUS)
+DECIDED_STATUSES = (*APPLIED_STATUSES, 'rejected', UNDONE_STATUS)
 
 
 class Activity(models.Model):
@@ -201,11 +210,15 @@ class Activity(models.Model):
 
 
 class ChangeProposal(models.Model):
-    """A proposed change to one CRM record, waiting for a person to decide.
+    """A proposed change to one CRM record, applied by a person's click or automatically.
 
-    Nothing is applied when a proposal is stored. Accepting it applies
-    ``applied_patch`` through the guarded MCP write path as the reviewer; the
-    resulting AuditLog row id is kept in ``applied_audit_id``.
+    Accepting it applies ``applied_patch`` through the guarded MCP write path as
+    the reviewer; the resulting AuditLog row id is kept in ``applied_audit_id``.
+
+    With AGENT_AUTO_APPLY_ENABLED on, a change in the automatic class is applied
+    through the same path as the agent, right after it is stored. Such a row has
+    status ``auto_applied`` and ``auto_applied_at``, and never a reviewer. When it
+    waits instead, ``wait_code`` and ``wait_detail`` say why.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -271,6 +284,25 @@ class ChangeProposal(models.Model):
     last_apply_error = models.CharField(max_length=APPLY_ERROR_MAX, blank=True, default='')
     applied_record_id = models.CharField(max_length=64, blank=True, default='')
     applied_audit_id = models.UUIDField(null=True, blank=True)
+    wait_code = models.CharField(
+        max_length=40, blank=True, default='', db_default='',
+        help_text='Why this was not applied automatically when it was stored',
+    )
+    wait_detail = models.CharField(max_length=WAIT_DETAIL_MAX, blank=True, default='', db_default='')
+    auto_applied_at = models.DateTimeField(
+        null=True, blank=True, help_text='Set only when the change was applied without a person',
+    )
+    undo_data = models.JSONField(
+        null=True, blank=True,
+        help_text='For an automatic change: the values before and after it, and the version of a created record',
+    )
+    undone_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
+    )
+    undone_by_username = models.CharField(max_length=150, blank=True, default='', db_default='')
+    undone_at = models.DateTimeField(null=True, blank=True)
+    undo_note = models.CharField(max_length=DECISION_NOTE_MAX, blank=True, default='', db_default='')
+    undo_audit_id = models.UUIDField(null=True, blank=True)
     superseded_by = models.ForeignKey(
         'self', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )
@@ -289,6 +321,7 @@ class ChangeProposal(models.Model):
             models.Index(fields=['proposer', '-created_at'], name='inbox_prop_proposer_time'),
             models.Index(fields=['batch_key'], name='inbox_prop_batch'),
             models.Index(fields=['target_collection', 'target_id'], name='inbox_prop_target'),
+            models.Index(fields=['proposer', 'auto_applied_at'], name='inbox_prop_auto_time'),
         ]
         constraints = [
             models.UniqueConstraint(

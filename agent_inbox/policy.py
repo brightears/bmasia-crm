@@ -4,6 +4,8 @@ Everything a reviewer of this app needs to approve sits in this one file.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from django.conf import settings
 
 # ------------------------------------------------------------------ switches
@@ -17,6 +19,15 @@ def activity_writes_enabled() -> bool:
 def proposals_enabled() -> bool:
     """CHANGE_PROPOSALS_ENABLED; anything but a real True is off."""
     return getattr(settings, 'CHANGE_PROPOSALS_ENABLED', False) is True
+
+
+def auto_apply_enabled() -> bool:
+    """AGENT_AUTO_APPLY_ENABLED; anything but a real True is off.
+
+    This is the stop: while it is off every proposal waits for a person. Undoing a
+    change that was applied automatically keeps working.
+    """
+    return getattr(settings, 'AGENT_AUTO_APPLY_ENABLED', False) is True
 
 
 ACTIVITY_DISABLED_DETAIL = 'Agent activity writes are not enabled on this server (AGENT_ACTIVITY_WRITES_ENABLED is off).'
@@ -53,47 +64,145 @@ def activity_daily_cap() -> int:
     return _positive_int('AGENT_ACTIVITY_DAILY_CAP', 2000)
 
 
+def auto_apply_daily_cap() -> int:
+    """Changes applied automatically per agent in any rolling 24 hours (AGENT_AUTO_APPLY_DAILY_CAP, default 100).
+
+    Changes over the cap wait for a person. 0 means none.
+    """
+    value = getattr(settings, 'AGENT_AUTO_APPLY_DAILY_CAP', 100)
+    if value == 0 and not isinstance(value, bool) or (isinstance(value, str) and value.strip() == '0'):
+        return 0
+    return _positive_int('AGENT_AUTO_APPLY_DAILY_CAP', 100)
+
+
 # ------------------------------------------------------------------ the allowlist
 #
-# PROPOSAL_ALLOWLIST is the only list of what a ChangeProposal may change:
-# kind -> target collection -> fields. Anything not listed is refused when the
-# proposal is made and again when it is accepted. Deliberately absent tonight:
-# every contract, quote and invoice field (status, money, prices, tax, discount,
-# term dates, numbers), company identity and billing fields (name, legal name,
-# tax id, branch, billing entity), contact email preferences and is_primary,
-# task status and assignment, and any delete or merge. Widening it is a reviewed
-# code change.
+# CHANGE_CLASSES is the only list of what a ChangeProposal may change, and of who
+# decides: kind -> target collection -> field -> class.
+#
+#   AUTOMATIC  applied at once when AGENT_AUTO_APPLY_ENABLED is on and every check
+#              in agent_inbox/auto_apply.py passes; otherwise it waits.
+#   CLICK      always waits for a listed reviewer.
+#   (absent)   refused when the proposal is made and again when it is accepted.
+#
+# The line was drawn by Norbert on 27 December 2026: "All but money: agents may
+# update the CRM on their own except amounts, contracts, cancellations, merges and
+# deletions, which wait for a click." One CLICK field makes the whole proposal wait.
+# Two fields depend on the record as well: see _click_reason.
+#
+# Refused altogether, by any route through this app: every contract, quote and
+# invoice field, cancelling, merging, deleting, a company's name, branch and
+# parent, contact email preferences, contact type and is_primary, marking a deal
+# as a duplicate, a deal's kind, probability and owner, and changes to an existing
+# task. Widening the list is a reviewed code change.
 #
 # kind 'note' appends its text to the record's notes (never replaces them).
 # kind 'new_contact' and 'task' create a record on the proposal's company.
-PROPOSAL_ALLOWLIST = {
+AUTOMATIC = 'automatic'
+CLICK = 'click'
+REFUSED = 'refused'
+
+
+def _all(change_class, *fields):
+    return {field: change_class for field in fields}
+
+
+_CONTACT_DETAILS = ('name', 'email', 'phone', 'mobile', 'title', 'department',
+                    'preferred_contact_method', 'linkedin_url')
+CHANGE_CLASSES = {
     'field_update': {
-        'contact': frozenset({
-            'name', 'email', 'phone', 'mobile', 'title', 'department',
-            'preferred_contact_method', 'linkedin_url',
-        }),
-        'company': frozenset({
-            'phone', 'email', 'website', 'address_line1', 'address_line2',
-            'city', 'state', 'postal_code', 'country',
-        }),
+        'contact': _all(AUTOMATIC, *_CONTACT_DETAILS),  # email: see _click_reason
+        'company': {
+            **_all(AUTOMATIC, 'phone', 'email', 'website', 'address_line1', 'address_line2',
+                   'city', 'state', 'postal_code', 'country'),
+            **_all(CLICK, 'legal_entity_name', 'tax_id', 'billing_entity'),
+        },
+        'opportunity': {
+            **_all(AUTOMATIC, 'stage', 'follow_up_date'),  # stage: see _click_reason
+            **_all(CLICK, 'expected_value', 'currency', 'actual_close_date', 'lost_reason'),
+        },
     },
     'note': {
-        'contact': frozenset({'notes'}),
-        'company': frozenset({'notes'}),
+        'contact': _all(AUTOMATIC, 'notes'),
+        'company': _all(AUTOMATIC, 'notes'),
     },
     'new_contact': {
-        'contact': frozenset({
-            'name', 'email', 'phone', 'mobile', 'title', 'department',
-            'preferred_contact_method', 'linkedin_url', 'notes',
-        }),
+        'contact': _all(AUTOMATIC, *_CONTACT_DETAILS, 'notes'),
     },
     'task': {
-        'task': frozenset({
-            'title', 'description', 'priority', 'task_type', 'due_date',
-            'related_contact', 'related_contract', 'related_opportunity',
-        }),
+        'task': _all(AUTOMATIC, 'title', 'description', 'priority', 'task_type', 'due_date',
+                     'related_contact', 'related_contract', 'related_opportunity'),
     },
 }
+# The same list without the classes: what may be proposed at all.
+PROPOSAL_ALLOWLIST = {
+    kind: {collection: frozenset(fields) for collection, fields in targets.items()}
+    for kind, targets in CHANGE_CLASSES.items()
+}
+
+# Contact flags that make a contact a recipient of invoices, receipts or payment emails.
+BILLING_RECIPIENT_FLAGS = ('receives_invoice_emails', 'receives_payment_emails')
+CLOSED_DEAL_STAGES = frozenset({'Won', 'Lost'})
+
+
+def steers_money(contact) -> bool:
+    """Whether changing this contact's email could redirect invoices or payment emails."""
+    wanted = contact.notification_types if isinstance(contact.notification_types, list) else []
+    return (any(getattr(contact, flag, False) for flag in BILLING_RECIPIENT_FLAGS)
+            or bool(contact.is_primary) or contact.contact_type == 'Billing'
+            or bool({'invoice', 'payment'} & {str(value) for value in wanted}))
+
+
+def _click_reason(kind, collection, field, value, instance):
+    """Why an AUTOMATIC field needs a click on this record after all, or ''."""
+    if kind == 'field_update' and collection == 'contact' and field == 'email':
+        if instance is None or steers_money(instance):
+            return ('the email address of a contact who receives invoices or payment emails, '
+                    'or is the billing or primary contact')
+    if collection == 'opportunity' and field == 'stage':
+        if value in CLOSED_DEAL_STAGES:
+            return 'moving a deal to Won or Lost'
+        if instance is None or instance.stage in CLOSED_DEAL_STAGES:
+            return 'reopening a deal that is Won or Lost'
+    return ''
+
+
+_CLICK_FIELD_TEXT = {
+    'legal_entity_name': 'the legal name', 'tax_id': 'the tax ID', 'billing_entity': 'the billing entity',
+    'expected_value': 'the value of a deal', 'currency': 'the currency of a deal',
+    'actual_close_date': 'the closing date of a deal', 'lost_reason': 'why a deal was lost',
+}
+
+
+@dataclass(frozen=True)
+class ChangeClass:
+    """The answer of ``classify``: the class of the whole change, and what decided it."""
+
+    name: str
+    click: tuple = ()    # plain-English reasons, one per field that needs a person
+    refused: tuple = ()  # the fields that may not be changed at all
+
+
+def classify(kind, collection, patch, instance=None) -> ChangeClass:
+    """Sort one change into automatic, click or refused. The strictest field decides for all.
+
+    ``instance`` is the record as it is now; without it a field that depends on
+    the record needs a click.
+    """
+    classes = CHANGE_CLASSES.get(kind, {}).get(collection, {})
+    refused = tuple(sorted(set(patch) - set(classes)))
+    if refused or not patch:
+        return ChangeClass(REFUSED, refused=refused)
+    reasons = []
+    for field in sorted(patch):
+        if classes[field] == AUTOMATIC:
+            reason = _click_reason(kind, collection, field, patch[field], instance)
+        else:
+            reason = _CLICK_FIELD_TEXT.get(field, field)
+        if reason:
+            reasons.append(reason)
+    return ChangeClass(CLICK if reasons else AUTOMATIC, click=tuple(reasons))
+
 
 # Fields a creating proposal must carry.
 PROPOSAL_REQUIRED_FIELDS = {
@@ -192,6 +301,21 @@ def is_agent_by_name(user) -> bool:
     if user is None or not getattr(user, 'is_authenticated', False):
         return False
     return _agent_name(getattr(user, 'username', ''))
+
+
+def may_apply_automatically(user) -> bool:
+    """Whether this account's changes may be applied without a person.
+
+    Stricter than is_agent_account: the account must be an active agent by name
+    (crm_app.agent_policy or AGENT_INBOX_AGENT_USERNAMES), not a retired one.
+    Holding an API token is not enough, and the role is never looked at.
+    """
+    from crm_app import agent_policy
+
+    if not is_agent_by_name(user) or not getattr(user, 'is_active', False):
+        return False
+    principal = agent_policy.principal_for_username(_name(user.username))
+    return principal is None or not principal.retired
 
 
 def is_listed_reviewer(user) -> bool:

@@ -134,6 +134,9 @@ export const recordLink = (p: ChangeProposal): { href: string; label: string } =
   if (p.target_collection === 'contact' || p.kind === 'new_contact') {
     return { href: `/companies/${p.company_id}`, label: 'Open company contacts' };
   }
+  if (p.target_collection === 'opportunity' && p.target_id) {
+    return { href: `/opportunities/${p.target_id}`, label: 'Open opportunity' };
+  }
   return { href: `/companies/${p.company_id}`, label: 'Open company' };
 };
 
@@ -168,6 +171,13 @@ const targetLabel = (p: ChangeProposal, contact?: ContactInfo): React.ReactNode 
     return (
       <>
         {contact?.name ? <PlainText value={contact.name} /> : 'A contact'} at <PlainText value={p.company_name} />
+      </>
+    );
+  }
+  if (p.target_collection === 'opportunity') {
+    return (
+      <>
+        An opportunity at <PlainText value={p.company_name} />
       </>
     );
   }
@@ -405,6 +415,12 @@ const ProposalCard: React.FC<ProposalCardProps> = (props) => {
         {!open && <Chip size="small" color={STATUS_TONE[p.status]} label={STATUS_LABEL[p.status] || p.status} />}
       </Box>
 
+      {open && p.wait_detail && p.wait_code !== 'switched_off' && (
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }} data-testid="wait-reason">
+          Why it waits for you: <PlainText value={p.wait_detail} />
+        </Typography>
+      )}
+
       {/* Warnings that must be seen before deciding */}
       <Box sx={{ display: 'grid', gap: 1, mt: 1.5 }}>
         {open && expired && (
@@ -593,14 +609,14 @@ const ProposalCard: React.FC<ProposalCardProps> = (props) => {
             This is the customer’s {contact?.is_primary ? 'primary' : 'billing'} contact. Check the change with extra
             care.
             {changesEmail
-              ? ' The server refuses email changes for this contact; a person has to change it on the contact.'
+              ? ' Invoices may go to this address: confirm a new one with the customer by phone before accepting.'
               : ''}
           </Alert>
         )}
         {open && !roleContact && billingRecipient && changesEmail && (
           <Alert severity="warning" data-testid="billing-email">
-            This contact receives invoices or payment emails, so the server will refuse this email change. A person has
-            to change it on the contact.
+            This contact receives invoices or payment emails. Confirm the new address with the customer by phone before
+            accepting.
           </Alert>
         )}
         {open && needsSourceCheck(p) && (

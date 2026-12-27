@@ -35,14 +35,19 @@ def test_a_new_contact_is_not_primary_even_when_the_company_has_none(agent, pers
     {'receives_invoice_emails': False, 'receives_payment_emails': False, 'is_primary': True},
     {'receives_invoice_emails': False, 'receives_payment_emails': False, 'contact_type': 'Billing'},
 ])
-def test_email_of_a_billing_recipient_is_changed_by_a_person_only(agent, contact, flags):
+def test_email_of_a_billing_recipient_waits_for_a_click(agent, person, contact, flags):
     Contact.objects.filter(pk=contact.pk).update(**flags)
     response = token_client(agent).post(PROPOSALS, {
         'kind': 'field_update', 'target_collection': 'contact', 'target_id': str(contact.pk),
         'patch': {'email': 'pat.new@riverside.example.com'}, 'evidence_quote': 'my new address',
     }, format='json')
-    assert response.status_code == 422 and response.json()['code'] == 'person_only_change'
-    assert 'contact page' in response.json()['detail']
+    assert response.status_code == 201 and response.json()['status'] == 'proposed'
+    before = contact.email
+    contact.refresh_from_db()
+    assert contact.email == before
+    assert decide(session_client(person), response.json()['id'], 'accept').status_code == 200
+    contact.refresh_from_db()
+    assert contact.email != before
 
 
 def test_other_fields_of_a_billing_recipient_may_still_be_proposed(agent, person, contact):
@@ -53,17 +58,3 @@ def test_other_fields_of_a_billing_recipient_may_still_be_proposed(agent, person
     }, format='json')
     assert response.status_code == 201
     assert decide(session_client(person), response.json()['id'], 'accept').status_code == 200
-
-
-def test_the_rule_is_checked_again_at_accept(agent, person, contact):
-    Contact.objects.filter(pk=contact.pk).update(receives_invoice_emails=False, receives_payment_emails=False)
-    proposal, _ = create_proposal(agent, {
-        'kind': 'field_update', 'target_collection': 'contact', 'target_id': str(contact.pk),
-        'patch': {'email': 'pat.new@riverside.example.com'}, 'evidence_quote': 'q',
-    }, via='rest')
-    # The contact becomes an invoice recipient without the proposed field changing.
-    Contact.objects.filter(pk=contact.pk).update(receives_invoice_emails=True)
-    response = decide(session_client(person), proposal.pk, 'accept')
-    assert response.status_code == 422 and response.json()['code'] == 'person_only_change'
-    contact.refresh_from_db()
-    assert contact.email == 'pat@riverside.example.com'
