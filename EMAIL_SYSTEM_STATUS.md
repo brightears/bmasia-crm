@@ -45,7 +45,7 @@
 **Environment Variables (ALL MUST BE SET TOGETHER)**:
 - `DATABASE_URL`: postgresql://bmasia_crm_user:...@dpg-d3cbikd6ubrc73el0ke0-a/bmasia_crm (internal connection)
 - `EMAIL_HOST_USER`: norbert@bmasiamusic.com
-- `EMAIL_HOST_PASSWORD`: fblgduekghmvixse (Gmail App Password)
+- `EMAIL_HOST_PASSWORD`: [password removed] (Gmail App Password)
 - `DEFAULT_FROM_EMAIL`: BMAsia Music <norbert@bmasiamusic.com>
 
 **Latest Successful Test** (Oct 12, 2025):

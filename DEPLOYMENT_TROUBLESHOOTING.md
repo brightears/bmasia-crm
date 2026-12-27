@@ -38,7 +38,7 @@ curl -X PUT \
   -d '[
     {"key":"DATABASE_URL","value":"postgresql://bmasia_crm_user:IUEmiG1IFKkzZOsR9HBpYoRGM7zhoI7v@dpg-d3cbikd6ubrc73el0ke0-a/bmasia_crm"},
     {"key":"EMAIL_HOST_USER","value":"norbert@bmasiamusic.com"},
-    {"key":"EMAIL_HOST_PASSWORD","value":"fblgduekghmvixse"},
+    {"key":"EMAIL_HOST_PASSWORD","value":"[password removed]"},
     {"key":"DEFAULT_FROM_EMAIL","value":"BMAsia Music <norbert@bmasiamusic.com>"}
   ]' \
   "https://api.render.com/v1/services/srv-d13ukt8gjchc73fjat0g/env-vars"
@@ -243,7 +243,7 @@ Typical deployment takes 4-6 minutes:
 |----------|-------|---------|
 | `DATABASE_URL` | `postgresql://bmasia_crm_user:IUEmiG1IFKkzZOsR9HBpYoRGM7zhoI7v@dpg-d3cbikd6ubrc73el0ke0-a/bmasia_crm` | Internal PostgreSQL connection |
 | `EMAIL_HOST_USER` | `norbert@bmasiamusic.com` | SMTP authentication username |
-| `EMAIL_HOST_PASSWORD` | `fblgduekghmvixse` | Gmail App Password |
+| `EMAIL_HOST_PASSWORD` | `[password removed]` | Gmail App Password |
 | `DEFAULT_FROM_EMAIL` | `BMAsia Music <norbert@bmasiamusic.com>` | Default sender for emails |
 
 ### Render Service IDs

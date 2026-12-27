@@ -26,7 +26,7 @@
 ## 📧 Gmail Configuration - COMPLETE ✅
 
 ### Status:
-- ✅ App Password: `fblg duek ghmv ixse` (configured)
+- ✅ App Password: `[password removed]` (configured)
 - ✅ Email: norbert@bmasiamusic.com
 - ✅ .env updated (local)
 - ✅ Render environment variables added
@@ -231,7 +231,7 @@ ENABLE_AI_EMAIL_DRAFTING=True
 
 ## ⚠️ Important Notes
 
-1. **Gmail App Password configured** - fblg duek ghmv ixse (stored securely)
+1. **Gmail App Password configured** - [password removed] (stored securely)
 2. **Templates are editable** - Go to `/admin/crm_app/emailtemplate/`
 3. **System works without templates** - Has fallback text
 4. **Migrations applied** - 0025 is latest

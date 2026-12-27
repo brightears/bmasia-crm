@@ -26,7 +26,7 @@ curl -X PUT -H "Authorization: Bearer $RENDER_API_KEY" \
   -d '[
     {"key":"DATABASE_URL","value":"postgresql://bmasia_crm_user:IUEmiG1IFKkzZOsR9HBpYoRGM7zhoI7v@dpg-d3cbikd6ubrc73el0ke0-a/bmasia_crm"},
     {"key":"EMAIL_HOST_USER","value":"norbert@bmasiamusic.com"},
-    {"key":"EMAIL_HOST_PASSWORD","value":"fblgduekghmvixse"},
+    {"key":"EMAIL_HOST_PASSWORD","value":"[password removed]"},
     {"key":"DEFAULT_FROM_EMAIL","value":"BMAsia Music <norbert@bmasiamusic.com>"}
   ]' \
   "https://api.render.com/v1/services/srv-d13ukt8gjchc73fjat0g/env-vars"
@@ -111,7 +111,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
   },
   {
     "key": "EMAIL_HOST_PASSWORD",
-    "value": "fblgduekghmvixse"
+    "value": "[password removed]"
   },
   {
     "key": "DEFAULT_FROM_EMAIL",
@@ -335,7 +335,7 @@ git pull origin main
 
 ### SMTP Configuration
 - **Email**: norbert@bmasiamusic.com
-- **App Password**: fblgduekghmvixse
+- **App Password**: [password removed]
 
 ---
 

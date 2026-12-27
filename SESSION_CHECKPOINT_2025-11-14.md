@@ -173,7 +173,7 @@
 [
   {"key": "DATABASE_URL", "value": "postgresql://bmasia_crm_user:IUEmiG1IFKkzZOsR9HBpYoRGM7zhoI7v@dpg-d3cbikd6ubrc73el0ke0-a/bmasia_crm"},
   {"key": "EMAIL_HOST_USER", "value": "norbert@bmasiamusic.com"},
-  {"key": "EMAIL_HOST_PASSWORD", "value": "fblgduekghmvixse"},
+  {"key": "EMAIL_HOST_PASSWORD", "value": "[password removed]"},
   {"key": "DEFAULT_FROM_EMAIL", "value": "BMAsia Music <norbert@bmasiamusic.com>"}
 ]
 ```
@@ -379,7 +379,7 @@ f0b02f9 - Add Settings page with email automation controls
 
 ### SMTP Configuration
 - **Email**: norbert@bmasiamusic.com
-- **App Password**: fblgduekghmvixse
+- **App Password**: [password removed]
 - **From**: BMAsia Music <norbert@bmasiamusic.com>
 
 ---

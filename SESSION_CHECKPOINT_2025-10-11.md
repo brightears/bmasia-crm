@@ -85,7 +85,7 @@ POST /api/contracts/{id}/send_renewal_notice/
 #### 1. Gmail App Password Setup
 - User: norbert@bmasiamusic.com
 - App Name: BMAsia CRM 2025
-- Password: `fblg duek ghmv ixse` (stored securely)
+- Password: `[password removed]` (stored securely)
 
 #### 2. Local .env File Updated
 **Added**:
@@ -95,7 +95,7 @@ EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
 EMAIL_USE_TLS=True
 EMAIL_HOST_USER=norbert@bmasiamusic.com
-EMAIL_HOST_PASSWORD=fblgduekghmvixse
+EMAIL_HOST_PASSWORD=[password removed]
 DEFAULT_FROM_EMAIL=BMAsia Music <norbert@bmasiamusic.com>
 
 # Multi-user senders
