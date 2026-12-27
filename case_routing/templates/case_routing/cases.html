@@ -1,0 +1,15 @@
+<div style="font-family: Arial, sans-serif; max-width: 600px; color: #1f2937; line-height: 1.5;">
+  <p>Hi {{ name }},</p>
+  <p>{% if cases|length == 1 %}{% if cases.0.reminder %}This case is still waiting for an answer.{% else %}A case in the CRM needs you.{% endif %}{% else %}These cases in the CRM are waiting for you.{% endif %}</p>
+  {% for case in cases %}
+  <div style="border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; margin: 0 0 12px;">
+    <p style="margin: 0 0 4px; font-weight: bold;">{% if case.reminder %}Reminder: {% endif %}{{ case.subject }}</p>
+    <p style="margin: 0 0 8px; color: #6b7280; font-size: 14px;">{{ case.company }} · {{ case.number }} · {{ case.priority }} priority · since {{ case.since|date:"j M Y, H:i" }}</p>
+    {% if case.agent %}<p style="margin: 0 0 8px; font-size: 14px;">The agent {{ case.agent }} is working on it.</p>{% endif %}
+    <p style="margin: 0 0 8px; font-size: 14px;">{{ case.reason }}</p>
+    {% if case.quote %}<p style="margin: 0 0 12px; padding-left: 12px; border-left: 3px solid #e5e7eb; font-size: 14px; color: #4b5563;">From the source: “{{ case.quote }}”</p>{% endif %}
+    <p style="margin: 0;"><a href="{{ case.link }}" style="color: #1f2937; font-weight: bold;">Open the case</a></p>
+  </div>
+  {% endfor %}
+  <p style="color: #6b7280; font-size: 13px;">Please answer in the case. Replies to this email are not read.</p>
+</div>

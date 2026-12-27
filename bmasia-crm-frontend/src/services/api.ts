@@ -1102,6 +1102,34 @@ class ApiService {
     await authApi.delete(`/ticket-attachments/${id}/`);
   }
 
+  // Case routing: who gets which case (administrators)
+  async getCaseRoutingStatus(): Promise<any> {
+    return (await authApi.get('/case-routing/status/')).data;
+  }
+
+  async getCaseRoutingRules(): Promise<any[]> {
+    return (await authApi.get('/case-routing/rules/')).data;
+  }
+
+  async saveCaseRoutingRule(id: string | null, data: Partial<any>): Promise<any> {
+    const response = id
+      ? await authApi.patch(`/case-routing/rules/${id}/`, data)
+      : await authApi.post('/case-routing/rules/', data);
+    return response.data;
+  }
+
+  async getCaseQuietDays(): Promise<any[]> {
+    return (await authApi.get('/case-routing/quiet-days/')).data;
+  }
+
+  async addCaseQuietDay(data: { date: string; name: string }): Promise<any> {
+    return (await authApi.post('/case-routing/quiet-days/', data)).data;
+  }
+
+  async deleteCaseQuietDay(id: number): Promise<void> {
+    await authApi.delete(`/case-routing/quiet-days/${id}/`);
+  }
+
   // Knowledge Base API methods
   async getKBCategories(): Promise<any> {
     const response = await authApi.get('/kb/categories/', { params: { page_size: 1000 } });

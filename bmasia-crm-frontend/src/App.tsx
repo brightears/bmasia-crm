@@ -47,6 +47,7 @@ import ClientTechDetails from './pages/ClientTechDetails';
 import Users from './pages/Users';
 import MyProfile from './pages/MyProfile';
 import Settings from './pages/Settings';
+import CaseRouting from './pages/CaseRouting';
 import RevenueDashboard from './pages/RevenueDashboard';
 import AccountsReceivable from './pages/AccountsReceivable';
 import AccountsPayable from './pages/AccountsPayable';
@@ -612,6 +613,15 @@ function App() {
           element={
             <ProtectedRoute requiredModule="users">
               <Users />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/case-routing"
+          element={
+            <ProtectedRoute requiredModule="case-routing">
+              <CaseRouting />
             </ProtectedRoute>
           }
         />

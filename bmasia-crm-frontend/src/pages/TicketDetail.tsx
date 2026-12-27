@@ -7,6 +7,7 @@ import { DeleteOutline, FileDownloadOutlined, LockOutlined } from '@mui/icons-ma
 import { formatDistanceToNow } from 'date-fns';
 import { Link as RouterLink, useNavigate, useParams } from 'react-router-dom';
 import SafeHtml from '../components/SafeHtml';
+import TicketCaseCard from '../components/TicketCaseCard';
 import { ConfirmDialog, DetailField, EmptyState, PageHeader, ProductChip, SectionCard } from '../components/ui';
 import ApiService from '../services/api';
 import { formatDate, formatDateTime, initialsOf, statusTone } from '../theme';
@@ -162,6 +163,7 @@ const TicketDetail: React.FC = () => {
         </Box>
 
         <Box sx={{ display: 'grid', gap: 2.5, minWidth: 0 }}>
+          {ticket.case && <TicketCaseCard item={ticket.case} />}
           <SectionCard title="Details">
             <Box sx={{ display: 'grid', gap: 2 }}>
               <FormControl size="small" fullWidth disabled={saving}>
@@ -179,7 +181,8 @@ const TicketDetail: React.FC = () => {
                   labelId="ticket-assignee" label="Assignee" displayEmpty notched value={ticket.assigned_to || ''}
                   onChange={(e) => change(() => assignTicket(ticket, e.target.value || null), e.target.value ? 'Ticket assigned' : 'Ticket unassigned', 'The assignee could not be changed.')}
                 >
-                  <MenuItem value="">Unassigned</MenuItem>
+                  {/* A case always has an owner: it can be given to someone else, not to nobody. */}
+                  {!ticket.case && <MenuItem value="">Unassigned</MenuItem>}
                   {peopleOptions(users, ticket.assigned_to, ticket.assigned_to_name).map((person) => <MenuItem key={person.value} value={person.value}>{person.label}</MenuItem>)}
                 </Select>
               </FormControl>

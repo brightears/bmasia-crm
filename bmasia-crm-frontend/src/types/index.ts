@@ -1190,9 +1190,74 @@ export interface Ticket {
   attachments: TicketAttachment[];
   comments_count: number;
   internal_notes_count: number;
+  /** Set for a ticket opened from a finding by an agent or the server. */
+  case?: TicketCase | null;
 
   created_at: string;
   updated_at: string;
+}
+
+/** Who holds a case, why it went there, what it is based on and whether the person knows. */
+export interface TicketCase {
+  topic: string;
+  topic_label: string;
+  agent: string | null;
+  agent_name: string | null;
+  person: string | null;
+  person_name: string | null;
+  reason: string;
+  assigned_at: string;
+  told: {
+    state: 'told' | 'waiting' | 'off' | 'not_needed' | 'no_address' | 'failed' | 'unconfirmed';
+    at: string | null;
+    reminded_at: string | null;
+  };
+  evidence_count: number;
+  /** Only on the ticket page. */
+  evidence: CaseEvidence[] | null;
+  previous_ticket: { id: string; ticket_number: string } | null;
+}
+
+export interface CaseEvidence {
+  id: string;
+  source: string;
+  source_ref: string;
+  source_url: string;
+  quote: string;
+  summary: string;
+  occurred_at: string | null;
+  recorded_by: string;
+  created_at: string;
+}
+
+export interface CaseRoutingRule {
+  id: string;
+  name: string;
+  topic: string;
+  topic_label: string;
+  company: string | null;
+  company_name: string | null;
+  agent: string | null;
+  agent_name: string | null;
+  person: string | null;
+  person_name: string | null;
+  team: string;
+  tell_person: boolean;
+  is_active: boolean;
+  note: string;
+}
+
+export interface CaseQuietDay {
+  id: number;
+  date: string;
+  name: string;
+}
+
+export interface CaseRoutingStatus {
+  routing_enabled: boolean;
+  notifications_enabled: boolean;
+  topics: { value: string; label: string }[];
+  problems: string[];
 }
 
 export interface TicketComment {

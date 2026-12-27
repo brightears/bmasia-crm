@@ -36,6 +36,7 @@ import {
   FactCheckOutlined,
   AutorenewOutlined,
   InsightsOutlined,
+  AltRouteOutlined,
 } from '@mui/icons-material';
 
 export interface NavItem {
@@ -147,6 +148,7 @@ export const buildNavGroups = (
     title: 'Admin',
     items: [
       { text: 'Users', icon: <ManageAccountsOutlined />, path: '/users' },
+      { text: 'Case routing', icon: <AltRouteOutlined />, path: '/case-routing' },
       { text: 'Contract templates', icon: <ArticleOutlined />, path: '/contract-templates' },
       { text: 'Seasonal email dates', icon: <CalendarMonthOutlined />, path: '/settings', formerly: 'Settings' },
     ],

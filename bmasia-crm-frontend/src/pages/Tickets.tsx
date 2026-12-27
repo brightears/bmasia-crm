@@ -16,7 +16,7 @@ import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDate, statusTone, visuallyHidden } from '../theme';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
 import { peopleOptions } from '../utils/people';
-import { assignTicket, labelOf, TICKET_CATEGORIES, TICKET_PRIORITIES, TICKET_STATUSES, ticketTone } from '../utils/tickets';
+import { assignTicket, labelOf, TICKET_CATEGORIES, TICKET_PRIORITIES, TICKET_STATUSES, ticketTone, toldShort } from '../utils/tickets';
 
 const SHOW_OPTIONS = [
   { value: 'all', label: 'All tickets' },
@@ -194,7 +194,16 @@ const Tickets: React.FC = () => {
                   <TableCell sx={hideBelowSm}>
                     <Chip size="small" variant="outlined" label={labelOf(TICKET_PRIORITIES, ticket.priority)} color={statusTone(ticket.priority)} />
                   </TableCell>
-                  <TableCell sx={hideBelowMd}>{ticket.assigned_to_name || <Typography variant="body2" color="text.secondary">Unassigned</Typography>}</TableCell>
+                  <TableCell sx={hideBelowMd}>
+                    {ticket.case?.agent_name || ticket.case?.person_name || ticket.assigned_to_name || <Typography variant="body2" color="text.secondary">Unassigned</Typography>}
+                    {ticket.case && (
+                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 280, overflowWrap: 'anywhere' }}>
+                        {[ticket.case.agent && ticket.case.person_name && `with ${ticket.case.person_name}`, toldShort(ticket.case),
+                          `${ticket.case.evidence_count} ${ticket.case.evidence_count === 1 ? 'source' : 'sources'}`].filter(Boolean).join(' · ')}
+                        <br />{ticket.case.reason}
+                      </Typography>
+                    )}
+                  </TableCell>
                   <TableCell sx={{ ...hideBelowLg, whiteSpace: 'nowrap' }}>
                     {formatDate(ticket.created_at)}
                     <Typography variant="body2" color="text.secondary">{formatDistanceToNow(new Date(ticket.created_at), { addSuffix: true })}</Typography>
@@ -232,7 +241,7 @@ const Tickets: React.FC = () => {
               labelId="assign-person" label="Assignee" displayEmpty notched value={assigning?.userId || ''}
               onChange={(e) => setAssigning((current) => current && { ...current, userId: e.target.value })}
             >
-              <MenuItem value="">Unassigned</MenuItem>
+              {!assigning?.ticket.case && <MenuItem value="">Unassigned</MenuItem>}
               {peopleOptions(users, assigning?.ticket.assigned_to, assigning?.ticket.assigned_to_name).map((person) => (
                 <MenuItem key={person.value} value={person.value}>{person.label}</MenuItem>
               ))}

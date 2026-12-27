@@ -53,6 +53,7 @@ export const MODULE_ROLES = {
   'contract-templates': SALES,
   'seasonal-dates': ADMIN,
   users: ADMIN,
+  'case-routing': ADMIN,
   // The Review page: everyone on the team may open it; the server's reviewer list decides who can act
   // (everyone else sees it read-only, with no count).
   review: TEAM,
@@ -108,6 +109,7 @@ export const MENU_PATH_MODULE: Record<string, PageModule> = {
   '/email-templates': 'campaigns',
   '/segments': 'campaigns',
   '/users': 'users',
+  '/case-routing': 'case-routing',
   '/contract-templates': 'contract-templates',
   '/settings': 'seasonal-dates',
 };

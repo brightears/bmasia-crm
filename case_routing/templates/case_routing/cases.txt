@@ -1,0 +1,15 @@
+{% autoescape off %}Hi {{ name }},
+
+{% if cases|length == 1 %}{% if cases.0.reminder %}This case is still waiting for an answer.{% else %}A case in the CRM needs you.{% endif %}{% else %}These cases in the CRM are waiting for you.{% endif %}
+{% for case in cases %}
+{% if case.reminder %}Reminder: {% endif %}{{ case.subject }}
+{{ case.company }} · {{ case.number }} · {{ case.priority }} priority · since {{ case.since|date:"j M Y, H:i" }}
+{% if case.agent %}The agent {{ case.agent }} is working on it.
+{% endif %}{{ case.reason }}
+{% if case.quote %}From the source: "{{ case.quote }}"
+{% endif %}Open the case: {{ case.link }}
+{% endfor %}
+Please answer in the case. Replies to this email are not read.
+
+BMAsia CRM
+{% endautoescape %}
