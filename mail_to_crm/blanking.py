@@ -50,7 +50,7 @@ _RULES = [re.compile(pattern, re.IGNORECASE | flags) for pattern, flags in (
     # "Login: admin / hotel123"
     (rf'(?P<keep>{_LOGIN}[^\n:=|.]{{0,40}}?\s*[:=|：][ \t]*\n?[ \t]*)(?!{_NOT_A_VALUE})[^\n]+', 0),
     # "user hotel pass bluewhale"
-    (r'(?P<keep>\b(?:user(?:name)?|benutzer(?:name)?|log-?in)\b\s*[:=]?\s*)\S+\s*[,;/]?\s*(?:und |and )?\b(?:pass(?:word|wort|code)?|pwd?|kennwort)\b\s*[:=]?\s*\S+', 0),
+    (rf'(?P<keep>\b(?:user(?:name)?|benutzer(?:name)?|log-?in)\b\s*[:=]?\s*)(?!{_PLAIN_WORD})\S+\s*[,;/]?\s*(?:und |and )?\b(?:pass(?:word|wort|code)?|pwd?|kennwort)\b\s*[:=]?\s*(?!{_PLAIN_WORD})\S+', 0),
     # "the password for the player is ..."
     (rf'(?P<keep>{_LABEL}[^\n:=|.]{{0,40}}?\s(?:is|are|was|will be|would be|has been changed to|remains|ist|sind|lautet|lauten|hei(?:ß|ss)t|wurde geändert (?:auf|zu|in))(?:\s(?:now|jetzt|nun))?\s+)'
      rf'(?!{_NOT_A_VALUE})[^\n]+?(?=[.!?](?:\s|\Z)|\n|\Z)', 0),
