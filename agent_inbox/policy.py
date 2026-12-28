@@ -165,6 +165,10 @@ _DECIDING_CONTACT_TYPES = frozenset({'Primary', 'Billing', 'Decision Maker'})
 # What says who such a contact is and how to reach them: each needs a click.
 _IDENTITY_TEXT = {'name': 'the name', 'email': 'the email address', 'phone': 'the phone number',
                   'mobile': 'the mobile number'}
+# Replacing one of these on any contact waits for a click; filling an empty one does not.
+# A real quote can say the opposite ("please stop using +66 2 111 2222"), and the server
+# cannot tell. Norbert has yet to decide; take a field out here to make it automatic again.
+REPLACING_NEEDS_CLICK = frozenset({'name', 'email', 'phone', 'mobile'})
 CLOSED_DEAL_STAGES = frozenset({'Won', 'Lost'})
 OPEN_DEAL_STAGES = ('Contacted', 'Quotation Sent', 'Contract Sent')  # in order
 
@@ -209,6 +213,8 @@ def _click_reason(kind, collection, field, value, instance):
                     'or receives contracts, quotes, renewals, invoices or payment emails')
         if field == 'email' and _in_a_sequence(instance):
             return 'the email address of a contact who is in an email sequence'
+        if field in REPLACING_NEEDS_CLICK and getattr(instance, field, None) not in (None, ''):
+            return f'replacing {_IDENTITY_TEXT[field]} of a contact'
     if collection == 'opportunity' and field == 'stage':
         return _stage_reason(value, instance)
     return ''
@@ -439,6 +445,9 @@ def _host(field, value) -> str:
     return host.rpartition('@')[2].partition(':')[0]
 
 
+_LINKEDIN_PERSON = re.compile(r'(?:https?://)?(?:[a-z0-9-]+\.)*linkedin\.com/(?:in|pub)/')
+
+
 def own_value_problem(field, value) -> str:
     """'own_value' when this is our own detail, 'own_details_unknown' when that cannot be told, or ''."""
     value = str(value).strip().casefold()
@@ -449,6 +458,9 @@ def own_value_problem(field, value) -> str:
         ours, host = _own_domains(), _host(field, value).rstrip('.')
         found = (any(host == domain or host.endswith(f'.{domain}') for domain in ours)
                  or value in _names('CAPTURE_INTERNAL_ADDRESSES'))
+        # Our own signature links to our company page, which has no address of ours in it.
+        if field == 'linkedin_url' and not found and not _LINKEDIN_PERSON.match(value):
+            return 'own_details_unknown'
     else:
         return ''
     if found:

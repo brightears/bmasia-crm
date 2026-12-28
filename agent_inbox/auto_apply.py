@@ -20,7 +20,7 @@ the agent, the proposal and the record:
   where the values that would be replaced came from;
 - no person has rejected or undone the same value on that record, or the same
   contact or task at that company;
-- no other open proposal wants to change the same thing;
+- no other open proposal wants a different value for the same thing;
 - the agent is under its daily cap.
 
 Otherwise the proposal waits for a person and says why (``wait_code``,
@@ -46,7 +46,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
-from agent_inbox import policy
+from agent_inbox import policy, redaction
 from agent_inbox.models import (
     APPLIED_STATUSES, AUTO_APPLIED_STATUS, DECISION_NOTE_MAX, OPEN_STATUS, UNDONE_STATUS, WAIT_DETAIL_MAX,
     ChangeProposal,
@@ -69,6 +69,7 @@ CREATE_LAG = timedelta(seconds=1)
 
 SWITCHED_OFF = 'switched_off'
 NEEDS_CLICK = 'needs_click'
+ALREADY_APPLIED = 'already_applied'
 
 _FIXED_DETAIL = {
     SWITCHED_OFF: 'Automatic changes are switched off, so a person decides.',
@@ -78,13 +79,13 @@ _FIXED_DETAIL = {
                           "CRM's own mail reader. Remove the token.",
     'not_inbound': 'The message was not sent to us, and a new contact detail has to come from the client.',
     'own_value': 'This is one of our own details, not the client\'s.',
-    'own_details_unknown': 'Our own domains or phone numbers are not set up here, so it cannot be told whether '
-                           'this detail is ours.',
+    'own_details_unknown': 'It cannot be told whether this detail is ours: our own domains or phone numbers are '
+                           "not set up here, or it is a LinkedIn page that is not a person's.",
     'not_in_quote': 'The quote does not say the new value word for word.',
     'unexplained_value': 'The history of the record does not show where the current value came from.',
     'refused_before': 'A person rejected or undid the same thing before.',
     'conflict': 'Another open suggestion changes the same thing.',
-    'already_applied': 'The same change was made a moment ago.',
+    ALREADY_APPLIED: 'The same change was made a moment ago.',
     'record_changed': 'The record changed while this was being applied.',
     'apply_error': 'It could not be applied because of an unexpected error. Nothing was changed.',
 }
@@ -421,9 +422,15 @@ def _check_state(proposal, instance):
         raise _Wait('inactive', 'The company is marked inactive.')
 
 
+def _agree(mine, theirs):
+    """Whether two field updates want the same for every field they share."""
+    return all(_fingerprint_value(key, mine[key]) == _fingerprint_value(key, theirs[key])
+               for key in set(mine) & set(theirs))
+
+
 def _check_no_rival(proposal):
     now = timezone.now()
-    if conflicts_for([proposal]).get(proposal.pk):
+    if any(not _agree(proposal.patch, other.patch) for other in conflicts_for([proposal]).get(proposal.pk, ())):
         raise _Wait('conflict')
     if proposal.kind == 'new_contact':
         rivals = ChangeProposal.objects.filter(
@@ -435,7 +442,7 @@ def _check_no_rival(proposal):
     if proposal.kind != 'field_update' and ChangeProposal.objects.filter(
             fingerprint=proposal.fingerprint, status__in=APPLIED_STATUSES).exists():
         # Two identical requests at the same moment: the first one won.
-        raise _Wait('already_applied')
+        raise _Wait(ALREADY_APPLIED)
 
 
 def _check_cap(proposal):
@@ -463,11 +470,17 @@ def _undo_data(proposal, before, record):
     """What undo needs: the earlier values, the values as written, and a created record's version."""
     if proposal.kind in policy.CREATE_KINDS:
         return {'version': str(record.get('updated_at') or '')}
-    after = {key: record.get(key) for key in before}
     if proposal.kind == 'note':
-        # Only a digest: a purged source must not leave its text here.
-        after = {'notes_sha256': payload_sha256(after['notes'])}
-    return {'before': before, 'after': after}
+        # No text, neither this note's nor an earlier one's: a purged source must not leave a
+        # copy here. How much was added at the end is enough, while the notes are as written.
+        earlier, written, text = before['notes'], record.get('notes') or '', proposal.patch['notes']
+        kept = (earlier or '').rstrip()
+        if not written.endswith(text):
+            raise _Wait('apply_error')
+        return {'before': {'end': None if earlier is None else earlier[len(kept):]},
+                'after': {'notes_sha256': payload_sha256(written),
+                          'added': len(text) + (len(policy.NOTE_SEPARATOR) if kept else 0)}}
+    return {'before': before, 'after': {key: record.get(key) for key in before}}
 
 
 def _apply_now(proposal_id, user_id):
@@ -492,6 +505,14 @@ def _apply_now(proposal_id, user_id):
     else:
         instance = None
         proposal.company = Company.objects.select_for_update().get(pk=proposal.company_id)
+    if proposal.kind == 'field_update':
+        now_there = _plain(serializer_class(instance).data)
+        if all(_same(serializer_class, key, now_there.get(key), value) for key, value in proposal.patch.items()):
+            # Another agent said the same and came first (all of it): nothing is left to do or to decide.
+            proposal.status = 'superseded'
+            proposal.wait_code, proposal.wait_detail = ALREADY_APPLIED, _FIXED_DETAIL[ALREADY_APPLIED]
+            proposal.save()
+            return
     _check_class(proposal, instance)
     if not policy.auto_apply_enabled():
         raise _Wait(SWITCHED_OFF)
@@ -610,6 +631,9 @@ def _undo_patch(request, proposal, current):
                 f'on {timezone.localdate():%d %b %Y}.')
         return {'is_active': False, 'notes': _join_notes(current.get('notes'), line)}
     before = (proposal.undo_data or {}).get('before') or {}
+    if proposal.kind == 'note':
+        notes = current['notes'][:-proposal.undo_data['after']['added']]
+        return {'notes': None if before['end'] is None else notes + before['end']}
     return {key: value for key, value in before.items() if current.get(key) != value}
 
 
@@ -664,5 +688,7 @@ def undo(request, proposal_id, body):
         proposal.undo_note = note
         proposal.undo_audit_id = audit.pk
         _history(proposal, 'undone', request, note)
+        # The source may have been purged while the change stood; what was kept for the undo goes now.
+        redaction.redact_if_purged(proposal)
         proposal.save()
     return proposal

@@ -10,13 +10,16 @@ held here, in one transaction:
   its ids and timestamps stay, marked ``is_redacted``;
 - every proposal that cites it (through such an activity or its own evidence
   source): evidence quote, rationale, evidence link, decision and undo notes and
-  history notes blanked; for a note proposal whose text is not in the record, that
-  text too; open ones are closed as ``superseded`` with the reason in their history;
+  history notes blanked; the proposed values too unless they are in the record now;
+  open ones are closed as ``superseded`` with the reason in their history. One that
+  was applied automatically is blanked when it is undone (``redact_if_purged``);
+- the copy of the record's notes that later note proposals keep, when text from this
+  source was in those notes;
 - a tombstone (``RedactedSource``: system, reference, when, reason; no content),
   so the same message cannot be recorded or cited again.
 
-Text that a note proposal already added to a company's or contact's notes (and
-the audit row of that update) is CRM data now and is not edited here: the
+Text that a proposal already put in the CRM (added notes, a new contact, a task, and
+the audit rows of applying and undoing it) is CRM data now and is not edited here: the
 result lists it as ``applied_text_to_review`` with the record and audit ids, for
 a person to review, and the audit entry says how many there are.
 
@@ -40,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_REASON = 'The source message was purged.'
 CLOSED_DETAIL = 'Closed: the source message was redacted.'
+NOTES_NOT_KEPT = '(Not kept here: a message these notes quoted was deleted. See the record for its notes.)'
 
 
 def _canonical_ref(source_system, source_ref):
@@ -101,13 +105,16 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
         )
         review = []
         for proposal in citing:
-            changed = _redact_proposal(proposal, reason, now, counts)
-            # An undone note is out of the record, but its text is still in the record's history.
-            if proposal.kind == 'note' and proposal.status in (*APPLIED_STATUSES, UNDONE_STATUS):
+            changed = _redact_proposal(proposal, now, counts)
+            # Undoing takes the text out of the notes or retires the record, but the record's history
+            # keeps it, and so does a retired contact or task.
+            if proposal.kind != 'field_update' and proposal.status in (*APPLIED_STATUSES, UNDONE_STATUS):
                 review.append({
                     'proposal_id': str(proposal.pk), 'target_collection': proposal.target_collection,
-                    'target_id': proposal.target_id, 'audit_id': str(proposal.applied_audit_id or ''),
+                    'target_id': _record_id(proposal), 'audit_id': str(proposal.applied_audit_id or ''),
+                    'undo_audit_id': str(proposal.undo_audit_id or ''),
                 })
+                _clear_copied_notes(proposal)
             if changed:
                 proposal.save()
                 counts['proposals'] += 1
@@ -118,8 +125,7 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
                 additional_data={
                     'kind': 'source_redaction', 'source_system': source_system, **counts,
                     'applied_text_to_review_records': [
-                        {'target_collection': item['target_collection'], 'target_id': item['target_id'],
-                         'audit_id': item['audit_id']} for item in review
+                        {key: value for key, value in item.items() if key != 'proposal_id'} for item in review
                     ],
                     'note': ('Text already added to customer records is not changed automatically; '
                              'a person reviews the records listed.') if review else '',
@@ -128,22 +134,45 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
     return {**counts, 'applied_text_to_review': review}
 
 
-def _redact_proposal(proposal, reason, now, counts):
+def _record_id(proposal):
+    return proposal.target_id or proposal.applied_record_id
+
+
+def _clear_copied_notes(proposal):
+    """Note proposals made since keep the record's notes as they were, with this proposal's text in them."""
+    applied_at = proposal.auto_applied_at or proposal.reviewed_at
+    if proposal.kind == 'task' or applied_at is None:
+        return
+    ChangeProposal.objects.filter(
+        kind='note', target_collection=proposal.target_collection, target_id=_record_id(proposal),
+        created_at__gte=applied_at,
+    ).exclude(pk=proposal.pk).exclude(current_values={'notes': ''}).exclude(current_values={'notes': None}).update(
+        current_values={'notes': NOTES_NOT_KEPT})
+
+
+def redact_if_purged(proposal):
+    """Blank a proposal that was just undone when its source was purged before. The caller saves it."""
+    activity = proposal.activity
+    if (activity is not None and activity.is_redacted) or is_redacted_source(proposal.evidence_source_ref):
+        _redact_proposal(proposal, timezone.now(), _empty_counts())
+        _clear_copied_notes(proposal)
+
+
+def _redact_proposal(proposal, now, counts):
     changed = False
     for field in ('evidence_quote', 'rationale', 'evidence_source_url', 'decision_note', 'undo_note'):
         if getattr(proposal, field):
             setattr(proposal, field, '')
             changed = True
     if proposal.status == UNDONE_STATUS and proposal.undo_data is not None:
-        # Needed only to undo, which is done. While a change stands it is kept: it holds
-        # the record's earlier values and, for a note, no text of the message.
+        # Needed only to undo, which is done. While a change stands it is kept.
         proposal.undo_data = None
         changed = True
     history = proposal.history or []
     if any(entry.get('note') for entry in history):
         proposal.history = [{**entry, 'note': ''} for entry in history]
         changed = True
-    if proposal.kind == 'note' and proposal.status not in APPLIED_STATUSES:
+    if proposal.status not in APPLIED_STATUSES:
         if proposal.patch != {} or proposal.applied_patch is not None:
             proposal.patch = {}
             proposal.applied_patch = None

@@ -81,7 +81,7 @@ const AutoApplied: React.FC<AutoAppliedProps> = ({ readOnly, switchedOn, proposa
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         Changes agents made without waiting for a person, newest first.{' '}
         {switchedOn
-          ? 'These always wait for a person: amounts; the address, phone, email and billing details of a company; the name, email and phone numbers of a contact who is the primary or billing contact, a decision maker, or receives contracts, quotes, renewals, invoices or payment emails; the email of a contact in an email sequence; closing, reopening or moving back a deal; and emptying a field. Contracts, quotes and invoices cannot be changed this way at all.'
+          ? 'These always wait for a person: amounts; the address, phone, email and billing details of a company; replacing the name, email or phone numbers of a contact; filling in an empty one when the contact is the primary or billing contact, a decision maker, or receives contracts, quotes, renewals, invoices or payment emails; the email of a contact in an email sequence; closing, reopening or moving back a deal; and emptying a field. Contracts, quotes and invoices cannot be changed this way at all.'
           : proposalsOff
             ? 'Suggestions are switched off now, so no new ones arrive. Earlier automatic changes can still be undone.'
             : 'Automatic changes are switched off now, so new suggestions wait in the Open tab. Earlier ones can still be undone.'}

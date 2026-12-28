@@ -132,13 +132,83 @@ def test_two_agents_writing_one_field_at_once_never_overwrite_unseen(agent, othe
     company.refresh_from_db()
     rows = list(AuditLog.objects.filter(
         model_name='Company', record_id=str(company.pk), action='UPDATE').order_by('timestamp'))
-    assert rows, 'at least the first one is applied'
+    # Stored at the same moment they are rivals, and all wait. One that was applied before the
+    # next was stored may be followed by that one. So there may be no write at all.
     seen = 'https://riverside.example.com'
     for row in rows:  # each write started from what the one before it left
         assert row.changes['website']['before'] == seen
         seen = row.changes['website']['after']
     assert company.website == seen
     assert ChangeProposal.objects.filter(status='auto_applied').count() == len(rows)
+    assert ChangeProposal.objects.count() == THREADS
+    others = ChangeProposal.objects.exclude(status='auto_applied')
+    assert not others.exclude(status='superseded').exclude(status='proposed', wait_code='conflict').exists()
+
+
+@pytest.fixture
+def all_stored_first(monkeypatch):
+    """No change is tried before every one of them is stored: the worst case, every time."""
+    from agent_inbox import auto_apply
+    barrier, attempt = threading.Barrier(THREADS), auto_apply.attempt
+
+    def together(proposal):
+        barrier.wait(20)
+        return attempt(proposal)
+    monkeypatch.setattr(auto_apply, 'attempt', together)
+
+
+def _six_agents():
+    return [make_user(name, role='Admin') for name in AGENTS]
+
+
+AGENTS = ['theo', 'lyra', 'cira', 'vera', 'riff', 'cara']
+
+
+@AUTOMATIC
+@override_settings(AGENT_AUTO_APPLY_USERNAMES=AGENTS)
+def test_different_values_stored_at_once_all_wait_for_a_person(all_stored_first, company):
+    _settle(company)
+    message = _captured(company)
+    turns = iter(zip(_six_agents(), SITES))
+    lock = threading.Lock()
+
+    def write():
+        with lock:
+            user, site = next(turns)
+        return create_proposal(user, _automatic(company, message, {'website': site}), via='job')[0]
+    rows = run_together(write)
+    company.refresh_from_db()
+    assert company.website == 'https://riverside.example.com'
+    assert {(row.status, row.wait_code) for row in rows} == {('proposed', 'conflict')}
+
+
+@AUTOMATIC
+@override_settings(AGENT_AUTO_APPLY_USERNAMES=AGENTS)
+def test_the_same_value_stored_at_once_is_written_once(all_stored_first, company, contact):
+    """All agree on the title. Five of them also want a number, each another one."""
+    from crm_app.models import AuditLog, Contact
+    Contact.objects.filter(pk=contact.pk).update(title='', updated_at=timezone.now() - timedelta(days=90))
+    message = record_activity(make_user('mail-reader'), activity_body(
+        company, idempotency_key='test:race-00002', source_ref='race-2@mail.example.com',
+        body='I am Director now.'), via='job')[0]
+    patches = [{'title': 'Director'}] + [{'title': 'Director', 'mobile': f'+66 2 111 000{n}'} for n in range(5)]
+    turns = iter(zip(_six_agents(), patches))
+    lock = threading.Lock()
+
+    def write():
+        with lock:
+            user, patch = next(turns)
+        return create_proposal(user, {
+            'kind': 'field_update', 'target_collection': 'contact', 'target_id': str(contact.pk), 'patch': patch,
+            'evidence_quote': 'I am Director now.', 'activity_id': str(message.pk)}, via='job')[0]
+    rows = run_together(write)
+    contact.refresh_from_db()
+    # Only the plain title may be written: the numbers differ, and are not in the quote.
+    plain = next(row for row in rows if row.patch == {'title': 'Director'})
+    assert plain.status == 'auto_applied', plain.wait_detail
+    assert (contact.title, contact.mobile) == ('Director', '')
+    assert AuditLog.objects.filter(model_name='Contact', record_id=str(contact.pk), action='UPDATE').count() == 1
+    assert {row.status for row in rows if row.pk != plain.pk} == {'proposed'}
 
 
 @AUTOMATIC

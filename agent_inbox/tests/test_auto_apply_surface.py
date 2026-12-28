@@ -5,14 +5,15 @@ import pytest
 from django.contrib import admin
 from django.test import override_settings
 
-from agent_inbox import mcp_tools, policy, redaction
+from agent_inbox import auto_apply, mcp_tools, policy, redaction
 from agent_inbox.models import ChangeProposal
-from agent_inbox.submit import submit_change
+from agent_inbox.submit import outcome_of, submit_change
 from agent_inbox.tests.conftest import PROPOSALS, decide, jwt_client, make_user, session_client, token_client
 from agent_inbox.tests.test_auto_apply import (  # noqa: F401 (fixtures)
-    OLD_SITE, READER, SITE, automatic_on, evidence, quiet, undo, update, waiting,
+    OLD_SITE, OTHER_SITE, READER, SITE, automatic_on, create, evidence, quiet, undo, update, waiting,
 )
 from agent_inbox.validation import ServiceError
+from crm_app.models import Company
 
 pytestmark = pytest.mark.django_db
 
@@ -129,6 +130,19 @@ def test_server_code_cannot_submit_as_a_person_or_while_proposals_are_off(agent,
     assert not ChangeProposal.objects.exists()
 
 
+def test_the_outcome_when_somebody_was_a_moment_faster(agent, other_agent, person, quiet):
+    company, contact = quiet
+    slower = waiting(agent, contact, {'title': 'Director'})
+    assert update(other_agent, contact, {'title': 'Director', 'department': 'Operations'}).status == 'auto_applied'
+    same = outcome_of(auto_apply.attempt(slower))
+    assert (same.outcome, same.code, same.record_id) == ('applied', 'already_applied', str(contact.pk))
+    assert slower.status == 'superseded'
+    older = waiting(agent, company, {'website': SITE})
+    waiting(agent, company, {'website': OTHER_SITE})
+    replaced = outcome_of(auto_apply.attempt(older))
+    assert (replaced.outcome, replaced.code) == ('refused', 'superseded')
+
+
 def test_the_mcp_tools_say_what_happened(agent, person, quiet, monkeypatch):
     company, _ = quiet
     monkeypatch.setattr(mcp_tools, '_caller', lambda: agent)
@@ -170,6 +184,10 @@ def test_the_admin_shows_automatic_rows_read_only(agent, person, quiet, rf):
 # ------------------------------------------------------------------ redaction
 
 
+def everything_in(proposal):
+    return json.dumps({k: v for k, v in proposal.__dict__.items() if k[0] != '_'}, default=str)
+
+
 def purge(proposal):
     result = redaction.redact_for_source('gmail', proposal.activity.source_ref)
     proposal.refresh_from_db()
@@ -184,9 +202,12 @@ def test_redaction_keeps_what_undoing_an_automatic_note_needs(agent, person, qui
     assert [row['proposal_id'] for row in result['applied_text_to_review']] == [str(proposal.pk)]
     assert proposal.evidence_quote == '' and proposal.patch == {'notes': 'Lobby closes in May'}
     assert 'Lobby closes' not in json.dumps(proposal.undo_data)
-    undo(person, proposal)
+    undone = undo(person, proposal, note='They wrote: Lobby closes in May')
     company.refresh_from_db()
     assert company.notes == 'Existing company note'
+    undone.refresh_from_db()
+    assert 'Lobby closes' not in everything_in(undone), 'the purge does not come back for what the undo needed'
+    assert (undone.status, undone.patch, undone.undo_note, undone.undo_data) == ('undone', {}, '', None)
 
 
 def test_redaction_clears_an_undone_note_and_lists_its_history_for_review(agent, person, quiet):
@@ -197,9 +218,67 @@ def test_redaction_clears_an_undone_note_and_lists_its_history_for_review(agent,
     assert (proposal.status, proposal.patch, proposal.applied_patch) == ('undone', {}, None)
     assert (proposal.undo_note, proposal.undo_data) == ('', None)
     assert [row['audit_id'] for row in result['applied_text_to_review']] == [str(proposal.applied_audit_id)]
-    stored = json.dumps({k: v for k, v in proposal.__dict__.items() if k[0] != '_'}, default=str)
-    assert 'Lobby closes' not in stored
+    assert result['applied_text_to_review'][0]['undo_audit_id'] == str(proposal.undo_audit_id)
+    assert 'Lobby closes' not in everything_in(proposal)
     assert redaction.redact_for_source('gmail', proposal.activity.source_ref)['proposals'] == 0
+
+
+def test_a_later_note_keeps_no_copy_of_a_purged_one_and_can_still_be_undone(agent, person, quiet):
+    company, _ = quiet
+    before = waiting(agent, company, {'notes': 'From before'}, kind='note')
+    first = update(agent, company, {'notes': 'Lobby closes in May'}, kind='note')
+    second = update(agent, company, {'notes': 'New lobby music'}, kind='note')
+    held = waiting(agent, company, {'notes': 'Ask about the pool'}, kind='note')
+    assert 'Lobby closes' not in json.dumps(second.undo_data)
+    purge(first)
+    for row in (before, second, held):
+        row.refresh_from_db()
+        assert 'Lobby closes' not in everything_in(row)
+    assert before.current_values == {'notes': 'Existing company note'}
+    assert second.current_values == held.current_values == {'notes': redaction.NOTES_NOT_KEPT}
+    undo(person, second)
+    company.refresh_from_db()
+    assert company.notes == 'Existing company note\n\nLobby closes in May'
+
+
+@pytest.mark.parametrize('earlier', ['', 'One', 'One\n\nTwo'])
+def test_undoing_a_note_leaves_the_earlier_notes(agent, person, quiet, earlier):
+    company, _ = quiet
+    Company.objects.filter(pk=company.pk).update(notes=earlier)
+    undo(person, update(agent, company, {'notes': 'Three\n\nand more'}, kind='note'))
+    company.refresh_from_db()
+    assert company.notes == earlier
+
+
+@pytest.mark.parametrize('kind, patch', [
+    ('task', {'title': 'Call about the pool bar', 'description': 'They want the pool bar closed'}),
+    ('new_contact', {'name': 'Sam Poolbar', 'email': 'pool@riverside.example.com', 'notes': 'Runs the pool bar'}),
+])
+@pytest.mark.parametrize('undo_first', [True, False])
+def test_a_purged_task_or_contact_is_blanked_once_undone_and_listed(agent, person, quiet, kind, patch, undo_first):
+    proposal = create(agent, kind, quiet[0], patch)
+    assert proposal.status == 'auto_applied', proposal.wait_detail
+    if undo_first:
+        undo(person, proposal)
+    row = purge(proposal)['applied_text_to_review'][0]
+    assert (row['target_collection'], row['target_id']) == (proposal.target_collection, proposal.applied_record_id)
+    assert row['audit_id'] == str(proposal.applied_audit_id) and bool(row['undo_audit_id']) is undo_first
+    if not undo_first:
+        undo(person, proposal)
+        proposal.refresh_from_db()
+    assert (proposal.status, proposal.patch, proposal.applied_patch) == ('undone', {}, None)
+    assert 'pool' not in everything_in(proposal).casefold()
+
+
+def test_a_purged_rejected_change_is_blanked_and_cannot_be_reopened(agent, person, quiet):
+    company, _ = quiet
+    proposal = waiting(agent, company, {'website': SITE})
+    client = session_client(person)
+    assert decide(client, proposal.pk, 'reject', reason='No').status_code == 200
+    purge(proposal)
+    assert (proposal.status, proposal.patch) == ('rejected', {}) and SITE not in everything_in(proposal)
+    reply = decide(client, proposal.pk, 'reopen', note='Look again')
+    assert (reply.status_code, reply.json()['code']) == (409, 'source_redacted')
 
 
 def test_a_redacted_message_no_longer_lets_a_change_through(agent, quiet):

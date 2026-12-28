@@ -79,6 +79,13 @@ def quiet(company, contact):
     return company, contact
 
 
+def emptied(contact, *fields):
+    """The contact without these details: replacing a name, email or number waits, filling an empty one does not."""
+    Contact.objects.filter(pk=contact.pk).update(**dict.fromkeys(fields or policy.REPLACING_NEEDS_CLICK, ''))
+    contact.refresh_from_db()
+    return contact
+
+
 def captured(company, *, by=READER, via='job', quote=QUOTE, **overrides):
     """One message as the server's mail reader would record it."""
     n = next(_numbers)
@@ -292,7 +299,7 @@ PHONE, EMAIL, IN = '+66 2 111 2222', 'pat@new.example.com', 'https://linkedin.co
 ])
 def test_a_value_that_stands_whole_in_the_quote_is_applied(agent, quiet, field, value, quote):
     company, contact = quiet
-    proposal = update(agent, contact, {field: value}, given=said(company, quote))
+    proposal = update(agent, emptied(contact), {field: value}, given=said(company, quote))
     assert proposal.status == 'auto_applied', proposal.wait_detail
 
 
@@ -315,7 +322,7 @@ def test_a_value_that_stands_whole_in_the_quote_is_applied(agent, quiet, field, 
 def test_a_value_that_is_missing_partial_or_unclear_waits_and_a_person_can_accept(
         agent, person, quiet, field, value, quote):
     company, contact = quiet
-    proposal = update(agent, contact, {field: value}, given=said(company, quote))
+    proposal = update(agent, emptied(contact), {field: value}, given=said(company, quote))
     contact.refresh_from_db()
     assert (proposal.status, proposal.wait_code) == ('proposed', 'not_in_quote')
     assert getattr(contact, field) != value
@@ -332,7 +339,8 @@ def test_a_value_that_is_missing_partial_or_unclear_waits_and_a_person_can_accep
 ])
 def test_a_quote_cannot_cut_a_longer_value_short(agent, quiet, field, value, quote, body):
     company, contact = quiet
-    assert update(agent, contact, {field: value}, given=said(company, quote, body)).wait_code == 'not_in_quote'
+    proposal = update(agent, emptied(contact), {field: value}, given=said(company, quote, body))
+    assert proposal.wait_code == 'not_in_quote'
 
 
 def test_every_value_must_be_quoted_and_the_card_names_the_missing_ones(agent, quiet):
@@ -402,8 +410,18 @@ def test_a_value_must_come_from_an_inbound_message(agent, quiet, deal, direction
 ])
 def test_our_own_details_are_never_a_clients(agent, quiet, field, value, ours):
     _, contact = quiet
-    proposal = update(agent, contact, {field: value})
+    proposal = update(agent, emptied(contact), {field: value})
     assert proposal.wait_code == ('own_value' if ours else ''), proposal.wait_detail
+
+
+@pytest.mark.parametrize('link, waits', [
+    ('https://www.linkedin.com/company/example-music', True), ('https://linkedin.com/school/example', True),
+    ('https://linkedin.com.example.com/in/pat', True), ('https://th.linkedin.com/in/pat-example', False),
+])
+def test_a_linkedin_page_that_is_not_a_persons_waits(agent, quiet, link, waits):
+    """Our signature links to our own company page."""
+    proposal = update(agent, quiet[1], {'linkedin_url': link})
+    assert proposal.wait_code == ('own_details_unknown' if waits else ''), proposal.wait_detail
 
 
 def test_our_own_website_is_never_a_clients(agent, quiet):
@@ -419,7 +437,7 @@ def test_our_own_website_is_never_a_clients(agent, quiet):
 def test_while_our_own_details_are_not_known_such_a_value_waits(agent, quiet, setting, waiting_field, value):
     _, contact = quiet
     with override_settings(**{setting: []}):
-        assert update(agent, contact, {waiting_field: value}).wait_code == 'own_details_unknown'
+        assert update(agent, emptied(contact), {waiting_field: value}).wait_code == 'own_details_unknown'
         assert update(agent, contact, {'title': 'Director'}).status == 'auto_applied'
 
 
@@ -559,11 +577,30 @@ COMPANY_CLICK = {
 
 @pytest.mark.parametrize('field', sorted(CONTACT_FIELDS))
 def test_each_detail_of_an_ordinary_contact_is_automatic(agent, quiet, field):
-    _, contact = quiet
+    contact = emptied(quiet[1])
     proposal = update(agent, contact, {field: CONTACT_FIELDS[field]})
     assert proposal.status == 'auto_applied', proposal.wait_detail
     contact.refresh_from_db()
     assert getattr(contact, field) == CONTACT_FIELDS[field]
+
+
+@pytest.mark.parametrize('field, value, quote', [
+    ('phone', '+66 2 111 2222', 'please stop using +66 2 111 2222'),
+    ('mobile', '+66 2 111 2222', 'please stop using +66 2 111 2222'),
+    ('email', 'old@riverside.example.com', 'old@riverside.example.com does not work any more'),
+    ('name', 'Sam', 'Dear Sam, thank you'),
+])
+def test_replacing_who_a_contact_is_waits_for_a_click(agent, person, quiet, field, value, quote):
+    """The quote is real and says the value, and still means the opposite."""
+    company, contact = quiet
+    Contact.objects.filter(pk=contact.pk, mobile='').update(mobile='+66 81 555 5555')
+    contact.refresh_from_db()
+    was = getattr(contact, field)
+    proposal = update(agent, contact, {field: value}, given=said(company, quote))
+    contact.refresh_from_db()
+    assert (proposal.wait_code, getattr(contact, field)) == ('needs_click', was)
+    assert len(proposal.click_reasons) == 1 and proposal.click_reasons[0].startswith('replacing the ')
+    assert decide(session_client(person), proposal.pk, 'accept').status_code == 200
 
 
 def test_every_field_is_covered_here():
@@ -642,6 +679,7 @@ def test_a_contact_who_only_gets_other_emails_is_ordinary(quiet, kind):
     _, contact = quiet
     contact.contact_type, contact.receives_seasonal_emails = kind, True
     contact.notification_types = ['seasonal', 'zone_alerts']
+    contact.email = ''
     assert policy.classify('field_update', 'contact', {'email': 'x@example.com'}, contact).name == policy.AUTOMATIC
 
 
@@ -655,6 +693,7 @@ def test_the_email_of_someone_in_a_sequence_waits(agent, quiet, deal, prospect, 
     else:
         sequence = EmailSequence.objects.create(name='Example', created_by=agent)
         SequenceEnrollment.objects.create(sequence=sequence, contact=contact, company=company, status=status)
+    emptied(contact)
     assert update(agent, contact, {'phone': CONTACT_FIELDS['phone']}).status == 'auto_applied'
     proposal = update(agent, contact, {'email': CONTACT_FIELDS['email']})
     assert proposal.wait_code == ('needs_click' if waits else '')
@@ -813,7 +852,7 @@ def test_the_write_path_refuses_money_even_if_the_rules_were_wrong(agent, deal, 
 
 
 def test_a_reviewer_is_told_when_a_change_has_come_to_need_more_care(agent, person, quiet):
-    _, contact = quiet
+    contact = emptied(quiet[1])
     proposal = waiting(agent, contact, {'phone': CONTACT_FIELDS['phone']})
     assert proposal.click_reasons == []
     Contact.objects.filter(pk=contact.pk).update(is_primary=True)
@@ -823,13 +862,14 @@ def test_a_reviewer_is_told_when_a_change_has_come_to_need_more_care(agent, pers
     fresh = answer.json()['proposal']
     assert 'phone number of a contact' in fresh['wait_detail'] and fresh['seen_version'] != seen
     contact.refresh_from_db()
-    assert contact.phone == '+66 81 000 0000'
+    assert contact.phone == ''
     assert decide(client, proposal.pk, 'accept', seen_version=seen).json()['code'] == 'stale_view'
     assert decide(client, proposal.pk, 'accept', seen_version=fresh['seen_version']).status_code == 200
 
 
 def test_reasons_that_are_the_same_or_gone_are_handled(agent, person, quiet):
     company, contact = quiet
+    emptied(contact)
     client = session_client(person)
     same = update(agent, company, {'tax_id': '0000000000001'})
     assert same.click_reasons == ['the tax ID']
@@ -868,10 +908,10 @@ def person_edits(person, record, field, value):
 
 def test_a_value_a_person_changed_after_the_source_said_it_waits(agent, person, quiet):
     _, contact = quiet
-    person_edits(person, contact, 'mobile', '+66 81 999 9999')
-    proposal = update(agent, contact, {'mobile': '+66 81 222 2222'})
+    person_edits(person, contact, 'department', 'Kitchen')
+    proposal = update(agent, contact, {'department': 'Operations'})
     contact.refresh_from_db()
-    assert proposal.wait_code == 'changed_since_evidence' and contact.mobile == '+66 81 999 9999'
+    assert proposal.wait_code == 'changed_since_evidence' and contact.department == 'Kitchen'
     assert update(agent, contact, {'title': 'Director'}).status == 'auto_applied', 'another field is not affected'
 
 
@@ -906,12 +946,12 @@ def test_the_latest_row_that_may_concern_the_field_decides(agent, quiet, changes
 
 def test_a_record_created_without_the_field_explains_that_it_is_empty(agent, company):
     contact = Contact.objects.create(company=company, name='Kim Example', email='kim@riverside.example.com',
-                                     **dict.fromkeys(EMAIL_FLAGS, False))
+                                     department='Kitchen', **dict.fromkeys(EMAIL_FLAGS, False))
     settle(contact)
     row = AuditLog.objects.get(record_id=str(contact.pk))
     AuditLog.objects.filter(pk=row.pk).update(changes={'name': row.changes['name']})
     assert update(agent, contact, {'title': 'Director'}).status == 'auto_applied'
-    assert update(agent, contact, {'email': 'kim.new@riverside.example.com'}).wait_code == 'unexplained_value'
+    assert update(agent, contact, {'department': 'Operations'}).wait_code == 'unexplained_value'
 
 
 def test_an_older_source_never_replaces_a_newer_one(agent, other_agent, quiet):
@@ -928,6 +968,14 @@ def test_another_open_suggestion_for_the_same_field_makes_it_wait(agent, other_a
     company, _ = quiet
     waiting(agent, company, {'website': SITE})
     assert update(other_agent, company, {'website': OTHER_SITE}).wait_code == 'conflict'
+
+
+def test_another_open_suggestion_that_says_the_same_is_no_conflict(agent, other_agent, person, quiet):
+    _, contact = quiet
+    both = waiting(agent, contact, {'title': 'Director', 'department': 'Operations'})
+    assert update(other_agent, contact, {'title': 'Director'}).status == 'auto_applied'
+    assert auto_apply.attempt(both).status == 'proposed', 'the rest of it is still to be decided'
+    assert both.wait_code == 'changed_since_evidence'
 
 
 def test_an_inactive_target_and_a_known_contact_wait(agent, quiet):
@@ -1051,7 +1099,8 @@ def test_a_refused_number_or_email_does_not_come_back_another_way(agent, person,
     company, contact = quiet
     refused = {'phone': '+66 2 111 2222', 'email': 'bad@riverside.example.com'}
     if undone:
-        undo(person, update(agent, contact, refused))
+        undo(person, update(agent, emptied(contact, 'phone'), {'phone': refused['phone']}))
+        reject_it(person, waiting(agent, contact, {'email': refused['email']}))
     else:
         reject_it(person, waiting(agent, contact, refused))
     assert update(agent, contact, {'mobile': '+66 2 111-2222'}, **now()).wait_code == 'refused_before'
@@ -1122,7 +1171,7 @@ def test_nothing_is_sent_enrolled_or_billed(agent, quiet, deal, contract, monkey
     applied = [
         update(agent, deal, {'stage': 'Quotation Sent'}), update(agent, deal, {'stage': 'Contract Sent'}),
         update(agent, deal, {'follow_up_date': '2027-02-01'}), update(agent, company, {'website': SITE}),
-        update(agent, contact, dict(CONTACT_FIELDS)),
+        update(agent, emptied(contact), dict(CONTACT_FIELDS)),
         create(agent, 'new_contact', company, {'name': 'Sam Example', 'email': 'sam@riverside.example.com'}),
         create(agent, 'task', company, {'title': 'Call back', 'related_contract': str(contract.pk)}),
     ]

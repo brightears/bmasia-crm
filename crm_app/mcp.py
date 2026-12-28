@@ -2685,9 +2685,10 @@ def propose_change(
 
     Allowed (anything else is refused); fields the record already has are left out:
         kind=field_update, target_collection=contact: name, email, phone, mobile, title,
-            department, preferred_contact_method, linkedin_url. Name, email and numbers
-            wait when the contact receives documents or payment emails or is the primary,
-            billing or deciding contact.
+            department, preferred_contact_method, linkedin_url. Replacing a name, email or
+            number the contact already has waits; filling an empty one waits when the
+            contact receives documents or payment emails or is the primary, billing or
+            deciding contact, and for the email also when an email sequence is running.
         kind=field_update, target_collection=company: website; and, always waiting: phone,
             email, address_line1, address_line2, city, state, postal_code, country,
             legal_entity_name, tax_id, billing_entity.
@@ -2695,7 +2696,8 @@ def propose_change(
             always waiting: expected_value, currency, actual_close_date, lost_reason, and
             closing, reopening or moving back a deal. Won and Lost need actual_close_date
             every time; an open deal has none, and reopening clears it.
-        One field that waits makes the whole change wait, so send it separately.
+        Emptying a field that is filled in always waits. One field that waits makes the
+        whole change wait, so send it separately.
         kind=note, target_collection=company or contact: {"notes": "<text to append>"}.
         kind=new_contact (company_id required): name and email required; phone, mobile,
             title, department, preferred_contact_method, linkedin_url, notes. The new

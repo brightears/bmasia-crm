@@ -162,7 +162,8 @@ it('says what always waits while automatic changes are on', async () => {
   const text = await screen.findByTestId('auto-applied');
   for (const part of [
     'the address, phone, email and billing details of a company',
-    'the name, email and phone numbers of a contact who is the primary or billing contact, a decision maker',
+    'replacing the name, email or phone numbers of a contact',
+    'filling in an empty one when the contact is the primary or billing contact, a decision maker',
     'closing, reopening or moving back a deal',
     'emptying a field',
     'Contracts, quotes and invoices cannot be changed this way at all',

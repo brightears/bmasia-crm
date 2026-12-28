@@ -1373,6 +1373,9 @@ def reopen(request, proposal_id, body):
                                                         f'{proposal.status}', status=proposal.status)
             _require_person(request, proposal)
             _check_seen(proposal, body)
+            if not proposal.patch:
+                raise ServiceError(409, 'source_redacted', 'The source message was deleted, so there is nothing '
+                                                           'left to decide')
             # An open twin past its expiry no longer counts as waiting for review.
             twins = ChangeProposal.objects.select_for_update().filter(
                 fingerprint=proposal.fingerprint, status=OPEN_STATUS)

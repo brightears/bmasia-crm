@@ -26,12 +26,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from agent_inbox import policy
-from agent_inbox.models import AUTO_APPLIED_STATUS, OPEN_STATUS
+from agent_inbox.auto_apply import ALREADY_APPLIED
+from agent_inbox.models import APPLIED_STATUSES, OPEN_STATUS
 from agent_inbox.validation import ServiceError
 
 APPLIED = 'applied'
 WAITING = 'waiting'
 REFUSED = 'refused'
+CLOSED_DETAIL = 'It was closed before it could be applied: a newer one took its place, or its source was deleted.'
 WAITING_DETAIL = 'Stored for a person to decide. Nothing has been changed.'
 
 
@@ -41,7 +43,8 @@ class ChangeOutcome:
 
     ``outcome``  'applied' (the record has the change now), 'waiting' (stored; a
                  person decides) or 'refused' (nothing changed).
-    ``code``     a stable word for why it waits or was refused; '' when applied.
+    ``code``     a stable word for why it waits or was refused; '' when applied, or
+                 'already_applied' when another agent made the same change a moment before.
     ``detail``   the same in plain English.
     ``record_id``, ``audit_id``  the changed or created record and its AuditLog row, when applied.
     ``replayed`` the same change was submitted before; this is that earlier one.
@@ -63,13 +66,17 @@ class ChangeOutcome:
 def outcome_of(proposal, replayed=False) -> ChangeOutcome:
     """The outcome of a proposal that create_proposal returned."""
     common = {'proposal_id': str(proposal.pk), 'replayed': replayed, 'http_status': 200 if replayed else 201}
-    if proposal.status == AUTO_APPLIED_STATUS:
+    if proposal.status in APPLIED_STATUSES:
         return ChangeOutcome(APPLIED, detail='Applied automatically.', record_id=proposal.applied_record_id,
                              audit_id=str(proposal.applied_audit_id or ''), **common)
+    if proposal.status == 'superseded' and proposal.wait_code == ALREADY_APPLIED:
+        return ChangeOutcome(APPLIED, code=ALREADY_APPLIED, detail=proposal.wait_detail,
+                             record_id=proposal.target_id, **common)
     if proposal.status == OPEN_STATUS:
         return ChangeOutcome(WAITING, code=proposal.wait_code or 'waiting',
                              detail=f'{WAITING_DETAIL} {proposal.wait_detail}'.strip(), **common)
-    raise ValueError(f'a submitted proposal cannot be {proposal.status}')
+    # Somebody, or a newer change by the same agent, got to it in the moment since it was stored.
+    return ChangeOutcome(REFUSED, code=proposal.status, detail=CLOSED_DETAIL, **common)
 
 
 def refusal_of(error: ServiceError) -> ChangeOutcome:
