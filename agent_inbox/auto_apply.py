@@ -45,6 +45,7 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from agent_inbox import policy, redaction
 from agent_inbox.models import (
@@ -249,24 +250,45 @@ def refused_part(row):
 
 
 # What makes a new contact or task the same one again.
-_SAME_RECORD = {'new_contact': (('name',), ('email',), ('phone', 'mobile')), 'task': (('title',), ('description',))}
+_SAME_RECORD = {'new_contact': frozenset({'name', 'email', 'phone'}), 'task': frozenset({'title', 'description'})}
+
+
+def _mark(field, value):
+    """A keyed hash of one value; '' for an empty one."""
+    return value and salted_hmac('agent_inbox.refused_marks', f'{field}\n{value}', algorithm='sha256').hexdigest()
 
 
 def _details(patch):
     """The fields and values as compared. A number is the same number as phone or as mobile."""
-    return {('phone' if key == 'mobile' else key, _comparable(key, value)) for key, value in patch.items()}
+    pairs = (('phone' if key == 'mobile' else key, _comparable(key, value)) for key, value in patch.items())
+    return {(field, _mark(field, value)) for field, value in pairs}
+
+
+def refused_marks(proposal):
+    """What a purge keeps of the values a person refused, or None: enough to know them again, not to read them."""
+    marks = _details(refused_part(proposal))
+    return {'key': _mark('key', 'check'), 'marks': sorted(map(list, marks))} if marks else None
+
+
+def _refused_details(row, wanted):
+    kept = row.refused_marks
+    if not kept:
+        return _details(refused_part(row))
+    marks = {(field, mark) for field, mark in kept['marks']}
+    if kept['key'] == _mark('key', 'check'):
+        return marks
+    # SECRET_KEY was changed since, so the values cannot be compared: any value for these fields counts.
+    fields = {field for field, _ in marks}
+    return {(field, mark) for field, mark in wanted if field in fields}
 
 
 def _same_again(kind, wanted, refused, refused_kind):
+    shared = wanted & refused
     if kind in policy.UPDATE_KINDS:
-        return bool(_details(wanted) & _details(refused))
-    if refused_kind != kind:
-        # A new contact with an email or a number that was refused on a record of the company.
-        return any(key in ('email', 'phone') and value for key, value in _details(wanted) & _details(refused))
-
-    def values(patch, keys):
-        return {_comparable(key, patch.get(key)) for key in keys} - {''}
-    return any(values(wanted, keys) & values(refused, keys) for keys in _SAME_RECORD[kind])
+        return bool(shared)
+    # A new contact is also held against an email or a number that was refused on a record of the company.
+    fields = _SAME_RECORD[kind] if refused_kind == kind else ('email', 'phone')
+    return any(field in fields and mark for field, mark in shared)
 
 
 def _check_not_refused_before(proposal):
@@ -275,8 +297,10 @@ def _check_not_refused_before(proposal):
     if proposal.kind in policy.UPDATE_KINDS:
         earlier = ChangeProposal.objects.filter(
             kind=proposal.kind, target_collection=proposal.target_collection, target_id=proposal.target_id)
-    rows = earlier.exclude(pk=proposal.pk).only('kind', 'status', 'patch', 'applied_patch', 'history')
-    if any(_same_again(proposal.kind, proposal.patch, refused_part(row), row.kind) for row in rows):
+    rows = earlier.exclude(pk=proposal.pk).only(
+        'kind', 'status', 'patch', 'applied_patch', 'history', 'refused_marks')
+    wanted = _details(proposal.patch)
+    if any(_same_again(proposal.kind, wanted, _refused_details(row, wanted), row.kind) for row in rows):
         raise _Wait('refused_before')
 
 

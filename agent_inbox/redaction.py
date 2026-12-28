@@ -12,9 +12,11 @@ held here, in one transaction:
   source): evidence quote, rationale, evidence link, decision and undo notes and
   history notes blanked; the proposed values too unless they are in the record now;
   open ones are closed as ``superseded`` with the reason in their history. One that
-  was applied automatically is blanked when it is undone (``redact_if_purged``);
-- the copy of the record's notes that later note proposals keep, when text from this
-  source was in those notes;
+  was applied automatically is blanked when it is undone (``redact_if_purged``).
+  Of values a person refused, keyed hashes stay (``refused_marks``), so that an
+  agent's automatic change cannot bring them back;
+- the copy of the record's notes that note proposals kept until December 2026, when
+  text from this source was in those notes;
 - a tombstone (``RedactedSource``: system, reference, when, reason; no content),
   so the same message cannot be recorded or cited again.
 
@@ -34,6 +36,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from agent_inbox import policy
 from agent_inbox.message_ids import canonical_message_id
 from agent_inbox.models import (
     APPLIED_STATUSES, OPEN_STATUS, REASON_MAX, UNDONE_STATUS, Activity, ChangeProposal, RedactedSource,
@@ -43,7 +46,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_REASON = 'The source message was purged.'
 CLOSED_DETAIL = 'Closed: the source message was redacted.'
-NOTES_NOT_KEPT = '(Not kept here: a message these notes quoted was deleted. See the record for its notes.)'
 
 
 def _canonical_ref(source_system, source_ref):
@@ -139,7 +141,11 @@ def _record_id(proposal):
 
 
 def _clear_copied_notes(proposal):
-    """Note proposals made since keep the record's notes as they were, with this proposal's text in them."""
+    """Note proposals made since may keep the record's notes as they were, with this proposal's text in them.
+
+    Only ones from before that copy was given up (policy.NOTES_NOT_KEPT). This locks other
+    proposals, so it must not run while a record is locked: accepting locks the proposal first.
+    """
     applied_at = proposal.auto_applied_at or proposal.reviewed_at
     if proposal.kind == 'task' or applied_at is None:
         return
@@ -147,7 +153,7 @@ def _clear_copied_notes(proposal):
         kind='note', target_collection=proposal.target_collection, target_id=_record_id(proposal),
         created_at__gte=applied_at,
     ).exclude(pk=proposal.pk).exclude(current_values={'notes': ''}).exclude(current_values={'notes': None}).update(
-        current_values={'notes': NOTES_NOT_KEPT})
+        current_values={'notes': policy.NOTES_NOT_KEPT})
 
 
 def redact_if_purged(proposal):
@@ -155,11 +161,16 @@ def redact_if_purged(proposal):
     activity = proposal.activity
     if (activity is not None and activity.is_redacted) or is_redacted_source(proposal.evidence_source_ref):
         _redact_proposal(proposal, timezone.now(), _empty_counts())
-        _clear_copied_notes(proposal)
 
 
 def _redact_proposal(proposal, now, counts):
+    from agent_inbox.auto_apply import refused_marks
+
     changed = False
+    marks = refused_marks(proposal)  # read before the values, and what a decision says about them, go
+    if marks and not proposal.refused_marks:
+        proposal.refused_marks = marks
+        changed = True
     for field in ('evidence_quote', 'rationale', 'evidence_source_url', 'decision_note', 'undo_note'):
         if getattr(proposal, field):
             setattr(proposal, field, '')
@@ -177,6 +188,9 @@ def _redact_proposal(proposal, now, counts):
             proposal.patch = {}
             proposal.applied_patch = None
             changed = True
+    elif proposal.applied_patch is not None and proposal.patch != proposal.applied_patch:
+        proposal.patch = proposal.applied_patch  # accepted with edits: what the reviewer cut out goes
+        changed = True
     if proposal.status == OPEN_STATUS:
         proposal.status = 'superseded'
         proposal.last_apply_error = CLOSED_DETAIL

@@ -308,6 +308,11 @@ class ChangeProposal(models.Model):
     undone_at = models.DateTimeField(null=True, blank=True)
     undo_note = models.CharField(max_length=DECISION_NOTE_MAX, blank=True, default='', db_default='')
     undo_audit_id = models.UUIDField(null=True, blank=True)
+    refused_marks = models.JSONField(
+        null=True, blank=True,
+        help_text='Set when a purge removes values a person refused: keyed hashes of them, so that they are still '
+                  'recognised (auto_apply.refused_marks). No readable text',
+    )
     superseded_by = models.ForeignKey(
         'self', on_delete=models.SET_NULL, null=True, blank=True, related_name='+',
     )

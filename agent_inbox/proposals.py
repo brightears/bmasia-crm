@@ -189,7 +189,8 @@ def with_effective_status(queryset, statuses):
 # - a new-contact proposal's duplicate check changed: a contact with the proposed
 #   email or name now exists at the company ('duplicate'), or no longer does.
 # A note only appends, to the notes as they are when it is accepted, so it watches
-# the target's state and not the notes text (shown as context that may have moved).
+# the target's state and not the notes text. That text is not stored either: a
+# person sees the notes as they are now, as context (current_notes).
 # An edit to any other field of the record moves its updated_at but changes
 # nothing here. updated_at is only the cheap signal to re-read the values.
 
@@ -326,10 +327,37 @@ def seen_version(proposal):
     })[:40]
 
 
+def current_notes(proposals):
+    """{proposal id: the record's notes as they are now} for the open note proposals among these.
+
+    Read when shown and never stored: the notes can quote a message that is purged later.
+    Left out for a contact that has moved to another company. At most one query per collection.
+    """
+    rows = [p for p in proposals if p.kind == 'note' and effective_status(p) == OPEN_STATUS]
+    result = {}
+    for collection in {p.target_collection for p in rows}:
+        group = [p for p in rows if p.target_collection == collection]
+        model, _ = _collection(collection)
+        owner = 'pk' if collection == 'company' else 'company_id'
+        found = {str(pk): (company_id, notes) for pk, company_id, notes in model.objects.filter(
+            pk__in={_uuid_or_none(p.target_id) for p in group}).values_list('pk', owner, 'notes')}
+        for p in group:
+            company_id, notes = found.get(str(p.target_id), (None, ''))
+            if company_id == p.company_id:
+                result[p.pk] = notes or ''
+    return result
+
+
+def shown_values(proposal, notes=None):
+    """current_values for a person. ``notes`` is what current_notes gave for a whole page."""
+    notes = current_notes([proposal]) if notes is None else notes
+    return {'notes': notes[proposal.pk]} if proposal.pk in notes else proposal.current_values
+
+
 def snapshot(proposal):
     return {
         'id': str(proposal.pk), 'seen_version': seen_version(proposal), 'status': proposal.status,
-        'patch': proposal.patch, 'current_values': proposal.current_values,
+        'patch': proposal.patch, 'current_values': shown_values(proposal),
         'expected_version': proposal.expected_version, 'target_state': stored_state(proposal),
         'target_changed_at': _iso(proposal.target_changed_at),
         'wait_code': proposal.wait_code, 'wait_detail': proposal.wait_detail,
@@ -762,7 +790,8 @@ def _create(user, body, via):
                 raise unprocessable('no_change', 'The record already has these values')
             _serializer_check(serializer_class(instance, data=patch, partial=True))
         else:
-            joined = _join_notes(current_values.get('notes'), patch['notes'])
+            current_values = {'notes': policy.NOTES_NOT_KEPT if current.get('notes') else ''}
+            joined = _join_notes(current.get('notes'), patch['notes'])
             _serializer_check(serializer_class(instance, data={'notes': joined}, partial=True))
     else:
         if kind == 'task':

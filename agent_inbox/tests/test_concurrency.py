@@ -226,3 +226,48 @@ def test_the_cap_holds_when_requests_arrive_at_once(agent, company):
     run_together(write)
     assert Task.objects.count() == 2
     assert ChangeProposal.objects.filter(wait_code='daily_cap').count() == THREADS - 2
+
+
+@AUTOMATIC
+def test_undoing_a_purged_note_and_accepting_a_later_one_do_not_block_each_other(agent, person, company, monkeypatch):
+    """Accepting locks the suggestion and then the record, so undoing must not do it the other way round."""
+    from agent_inbox import auto_apply, proposals, redaction
+    message = _captured(company)
+    first = create_proposal(agent, _automatic(company, message, {'notes': 'One'}, kind='note'), via='job')[0]
+    assert first.status == 'auto_applied', first.wait_detail
+    redaction.redact_for_source('gmail', message.source_ref)
+    later = create_proposal(agent, {
+        'kind': 'note', 'target_collection': 'company', 'target_id': str(company.pk), 'patch': {'notes': 'Two'},
+        'evidence_quote': 'Two'}, via='rest')[0]
+    holding, undone, locked = threading.Event(), threading.Event(), proposals._locked
+
+    def wait_with_the_lock(proposal_id):
+        row = locked(proposal_id)
+        holding.set()
+        undone.wait(2)  # the undo has the record by now, or is through
+        return row
+    monkeypatch.setattr(proposals, '_locked', wait_with_the_lock)
+    monkeypatch.setattr(auto_apply, '_locked', locked)
+    replies = {}
+
+    def press(name, proposal, body):
+        try:
+            if name == 'undo':
+                holding.wait(10)
+            replies[name] = session_client(person).post(f'{PROPOSALS}{proposal.pk}/{name}/', body, format='json')
+        except Exception as error:  # a deadlock
+            replies[name] = error
+        finally:
+            if name == 'undo':
+                undone.set()
+            connections.close_all()
+    threads = [threading.Thread(target=press, args=args) for args in (
+        ('accept', later, {'seen_version': seen_of(later.pk)}),
+        ('undo', first, {'seen_version': seen_of(first.pk), 'note': 'Wrong'}))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert [getattr(replies[name], 'status_code', replies[name]) for name in ('undo', 'accept')] == [200, 200]
+    company.refresh_from_db()
+    assert company.notes == 'Existing company note\n\nTwo'
