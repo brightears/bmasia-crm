@@ -137,7 +137,7 @@ def test_the_general_tools_treat_a_plain_ticket_as_before(company, staff, raw):
     raw(agent, mcp.update_record, 'ticket', str(ticket.pk), json.dumps({'priority': 'low', 'category': 'billing'}))
     ticket.refresh_from_db()
     assert (ticket.priority, ticket.category) == ('low', 'billing')
-    assert raw(agent, mcp_case_refusal, 'ticket', 'no-uuid') == raw(agent, mcp_case_refusal, 'ticket', ticket.pk, '{') == ''
+    assert raw(agent, mcp_case_refusal, 'ticket', ticket.pk, '{') == ''
     raw(agent, mcp.delete_record, 'ticket', str(ticket.pk))
     assert not Ticket.objects.exists()
 

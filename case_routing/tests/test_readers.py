@@ -3,8 +3,11 @@ import pytest
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
+from case_routing.models import CaseRoutingRule
+from case_routing.permissions import NOT_YOURS, mcp_case_refusal
 from case_routing.tests.conftest import make_user
 from case_routing.tests.test_agents import website
+from case_routing.tests.test_connected import raw  # noqa: F401  (a fixture)
 from crm_app import mcp
 from crm_app.models import KBArticle, KBCategory, Ticket, TicketAttachment, TicketComment, TicketKBArticle
 
@@ -90,6 +93,13 @@ def articles(staff):
                                      category=category) for n in range(3)]
 
 
+def in_every_form(ticket):
+    """All the ways the API reads a ticket id, and some it does not read."""
+    return [str(ticket.pk), ticket.pk.int, ticket.pk.hex, f'{{{ticket.pk}}}', f'urn:uuid:{ticket.pk}',
+            str(ticket.pk).upper(), f' {ticket.pk} ', str(ticket.pk.int), [str(ticket.pk)], [ticket.pk.int],
+            {'id': str(ticket.pk)}, 'junk', 1.5]
+
+
 def link_changes(client, ticket, articles, link):
     return [
         client.post(f'{ARTICLES}{articles[0].pk}/link_to_ticket/', {'ticket_id': str(ticket.pk)}, format='json').status_code,
@@ -118,3 +128,62 @@ def test_people_the_holder_and_plain_tickets_keep_their_links(open_case, staff, 
     ticket = open_case(topic).ticket if topic else Ticket.objects.create(company=company, subject='x', description='x')
     link = TicketKBArticle.objects.create(ticket=ticket, article=articles[2])
     assert link_changes(website(staff[reader]), ticket, articles, link) == [201, 201, 200, 204]
+
+
+def test_no_form_of_the_ticket_id_gets_an_agent_into_a_case_of_others(open_case, staff, articles, company):
+    ticket, plain = open_case().ticket, Ticket.objects.create(company=company, subject='By hand', description='x')
+    agent = website(staff['music-agent'])
+    mine = TicketComment.objects.create(ticket=plain, author=staff['music-agent'], text='mine')
+    link = TicketKBArticle.objects.create(ticket=plain, article=articles[2])
+    for named in in_every_form(ticket):
+        note = {'ticket': named, 'text': 'x', 'author': str(staff['music-agent'].pk)}
+        assert [
+            agent.post(f'{ARTICLES}{articles[0].pk}/link_to_ticket/', {'ticket_id': named}, format='json').status_code,
+            agent.post(LINKS, {'ticket': named, 'article': str(articles[1].pk)}, format='json').status_code,
+            agent.patch(f'{LINKS}{link.pk}/', {'ticket': named}, format='json').status_code,
+            agent.post(COMMENTS, note, format='json').status_code,
+            agent.patch(f'{COMMENTS}{mine.pk}/', {'ticket': named}, format='json').status_code,
+        ] == [403] * 5, named
+    assert not ticket.kb_articles.exists() and not ticket.comments.exists()
+
+
+def test_a_ticket_id_as_a_number_works_where_the_agent_may_write(open_case, staff, articles, company):
+    agent = website(staff['music-agent'])
+    for ticket in (open_case('music_design').ticket, Ticket.objects.create(company=company, subject='x', description='x')):
+        note = {'ticket': ticket.pk.int, 'text': 'x', 'author': str(staff['music-agent'].pk)}
+        assert agent.post(COMMENTS, note, format='json').status_code == 201
+        linked = agent.post(LINKS, {'ticket': ticket.pk.int, 'article': str(articles[0].pk)}, format='json')
+        assert linked.status_code == 201
+
+
+def test_a_person_gets_the_answer_of_the_route_for_a_malformed_ticket_id(staff, articles):
+    person = website(staff['finance-person'])
+    for named in ('junk', True, ['junk']):
+        note = {'ticket': named, 'text': 'x', 'author': str(staff['finance-person'].pk)}
+        assert person.post(COMMENTS, note, format='json').status_code == 400
+        assert person.post(LINKS, {'ticket': named, 'article': str(articles[0].pk)}, format='json').status_code == 400
+
+
+def test_the_mcp_check_reads_the_id_as_the_tool_does_and_refuses_the_rest(open_case, staff, company, raw):
+    ticket, plain = open_case().ticket, Ticket.objects.create(company=company, subject='By hand', description='x')
+    agent = staff['music-agent']
+    for named in in_every_form(ticket):
+        assert raw(agent, mcp_case_refusal, 'ticket', named), named
+    for unread in ('{', None, {'priority': 'low'}):  # the fields cannot be read, the holder still counts
+        assert raw(agent, mcp_case_refusal, 'ticket', str(ticket.pk), unread) == f'Error: {NOT_YOURS}'
+    assert raw(agent, mcp_case_refusal, 'ticket', plain.pk.int) == ''
+
+
+# ------------------------------------------------------------------ an agent known by its rule only
+
+
+def test_an_agent_stays_an_agent_when_its_rule_is_switched_off(case, staff, articles):
+    account = make_user('new-assistant')
+    rule = CaseRoutingRule.objects.create(name='New', topic='sales', agent=account, person=staff['finance-person'])
+    link = TicketKBArticle.objects.create(ticket=case[0], article=articles[2])
+    for active in (True, False):
+        CaseRoutingRule.objects.filter(pk=rule.pk).update(is_active=active)
+        assert not any(what_it_reads(website(account), *case).values()), active
+        assert link_changes(website(account), case[0], articles, link) == [403] * 4, active
+    # The person of the same rule is limited in neither state.
+    assert all(what_it_reads(website(staff['finance-person']), *case).values())

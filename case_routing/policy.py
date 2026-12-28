@@ -138,6 +138,15 @@ def is_agent_user(user) -> bool:
     return CaseRoutingRule.objects.filter(agent_id=user.pk, is_active=True).exists()
 
 
+def is_agent_for_access(user) -> bool:
+    """``is_agent_user``, and also the agent of a rule that is off: switching a rule off must not open
+    the cases of others to its agent. Only agent accounts can be chosen as the agent of a rule."""
+    if user is None or not getattr(user, 'pk', None):
+        return False
+    from case_routing.models import CaseRoutingRule
+    return is_agent_account(user) or CaseRoutingRule.objects.filter(agent_id=user.pk).exists()
+
+
 def surely_agent(request) -> bool:
     """An agent by its name, or anything that signs in with an API token. Needs no query, and says
     nothing about an account that is an agent only because a rule names it (``acts_as_agent``)."""
@@ -154,4 +163,4 @@ def surely_agent(request) -> bool:
 
 def acts_as_agent(request) -> bool:
     """The caller is an agent account, or anything that signs in with an API token."""
-    return surely_agent(request) or is_agent_user(getattr(request, 'user', None))
+    return surely_agent(request) or is_agent_for_access(getattr(request, 'user', None))

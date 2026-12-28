@@ -7,17 +7,30 @@ from django.db.models import Exists, Q
 from rest_framework import permissions
 
 from case_routing.models import CaseRoutingRule, RoutedCase
-from case_routing.policy import acts_as_agent, is_agent_user, surely_agent
+from case_routing.policy import acts_as_agent, is_agent_for_access, surely_agent
 
 NOT_YOURS = 'This case is not routed to you. Only its holder works on it, or a person can assign it to you.'
 USE_HANDOVER = ('The holder, team, company and category of a case follow the routing rules. '
                 'Use hand_over_case to pass it on.')
+UNREADABLE = 'This is not a valid ticket id.'
 _ROUTING_FIELDS = frozenset({'assigned_to', 'assigned_to_id', 'assigned_team', 'company', 'company_id',
                              'category', 'user_id'})
 
 
 def holds_case(user, case) -> bool:
     return user is not None and user.pk in {case.agent_id, case.person_id, case.ticket.assigned_to_id}
+
+
+def read_ticket_id(named):
+    """The ticket id as the serializers and views read it, which all leave it to the model field: text in
+    any form of a UUID, or a whole number. ValueError for anything else."""
+    from django.core.exceptions import ValidationError
+
+    from crm_app.models import Ticket
+    try:
+        return Ticket._meta.pk.to_python(named)
+    except (ValidationError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        raise ValueError(UNREADABLE) from exc
 
 
 def ticket_refusal(user, ticket_id, fields=()):
@@ -34,15 +47,18 @@ def mcp_case_refusal(collection, record_id, data='{}'):
     """The same for update_record and delete_record, where every caller signs in with a token.
     ``data`` is the JSON text of the update. '' when nothing speaks against the change."""
     import json
-    import uuid
 
     from crm_app.services import agent_gate
     if collection != 'ticket':
         return ''
     try:
-        ticket_id, fields = uuid.UUID(str(record_id)), json.loads(data)
+        ticket_id = read_ticket_id(record_id)
+    except ValueError as exc:
+        return f'Error: {exc}'
+    try:
+        fields = json.loads(data)
     except (TypeError, ValueError):
-        return ''  # the tool itself answers for a malformed id or malformed data
+        fields = ()  # the tool itself answers for malformed data; who holds the case counts all the same
     refusal = ticket_refusal(agent_gate._current_user(), ticket_id, fields if isinstance(fields, dict) else ())
     return f'Error: {refusal}' if refusal else ''
 
@@ -53,14 +69,7 @@ class AgentKeepsToItsCases(permissions.BasePermission):
     def has_permission(self, request, view):
         if request.method in permissions.SAFE_METHODS or not acts_as_agent(request):
             return True
-        named = request.data.get('ticket') if hasattr(request.data, 'get') else None
-        if not named:
-            return True
-        import uuid
-        try:
-            return self._answer(request, uuid.UUID(str(named)))
-        except ValueError:
-            return True  # the serializer refuses a malformed id
+        return self._may_name(request, 'ticket')
 
     def has_object_permission(self, request, view, obj):
         if request.method in permissions.SAFE_METHODS or not acts_as_agent(request):
@@ -70,6 +79,17 @@ class AgentKeepsToItsCases(permissions.BasePermission):
             return self._answer(request, obj.ticket_id)
         fields = request.data.keys() if hasattr(request.data, 'keys') else ()
         return self._answer(request, obj.pk, fields)
+
+    def _may_name(self, request, key):
+        """The ticket named in the request, if any. What cannot be read is refused, never let through."""
+        named = request.data.get(key) if hasattr(request.data, 'get') else None
+        if not named:
+            return True
+        try:
+            return self._answer(request, read_ticket_id(named))
+        except ValueError as exc:
+            self.message = str(exc)
+            return False
 
     def _answer(self, request, ticket_id, fields=()):
         refusal = ticket_refusal(request.user, ticket_id, fields)
@@ -82,14 +102,7 @@ class AgentLinksOnlyItsCases(AgentKeepsToItsCases):
     """For linking a help article: the request names the ticket as ``ticket_id``."""
 
     def has_permission(self, request, view):
-        named = request.data.get('ticket_id') if hasattr(request.data, 'get') else None
-        if not named or not acts_as_agent(request):
-            return True
-        import uuid
-        try:
-            return self._answer(request, uuid.UUID(str(named)))
-        except ValueError:
-            return True  # the view answers for a malformed id
+        return not acts_as_agent(request) or self._may_name(request, 'ticket_id')
 
     def has_object_permission(self, request, view, obj):
         return True  # the article itself is not part of the case
@@ -108,7 +121,7 @@ def only_readable(queryset, request):
     """``queryset`` for this reader. Whether a rule names the account is asked inside the same query."""
     allowed = readable_q(request.user)
     if not surely_agent(request):
-        allowed |= ~Exists(CaseRoutingRule.objects.filter(agent=request.user, is_active=True))
+        allowed |= ~Exists(CaseRoutingRule.objects.filter(agent=request.user))
     return queryset.filter(allowed)
 
 
@@ -128,4 +141,4 @@ def may_read_evidence(request, case) -> bool:
     user = getattr(request, 'user', None)
     if user is None:
         return False
-    return holds_case(user, case) or not (acts_as_agent(request) or is_agent_user(user))
+    return holds_case(user, case) or not (acts_as_agent(request) or is_agent_for_access(user))
