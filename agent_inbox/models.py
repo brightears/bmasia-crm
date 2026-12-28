@@ -9,6 +9,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 # ------------------------------------------------------------------ size caps
 # One place for every text limit; the services validate against these before
@@ -365,6 +366,32 @@ class RedactedSource(models.Model):
 
     def __str__(self):
         return f'{self.source_system} redacted {self.redacted_at:%Y-%m-%d}'
+
+
+class UnfinishedRedaction(models.Model):
+    """A purged source whose content may still be here: its clean-up failed or was interrupted.
+
+    Written before the clean-up starts and deleted together with it (redaction.on_mail_purged).
+    Holds no content and no error message: only what is needed to find the rows again.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    source_system = models.CharField(max_length=20, choices=SOURCE_SYSTEM_CHOICES)
+    source_ref = models.CharField(max_length=SOURCE_REF_MAX)
+    attempts = models.PositiveIntegerField(default=0, help_text='Failed attempts. 0: being done now, or interrupted')
+    last_error = models.CharField(
+        max_length=100, blank=True, default='', help_text='Class name of the last error, never its message')
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_tried_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['last_tried_at', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['source_system', 'source_ref'], name='inbox_unfinished_redact_unique'),
+        ]
+
+    def __str__(self):
+        return f'{self.source_system} not finished since {self.created_at:%Y-%m-%d}'
 
 
 class ProposalRefusal(models.Model):

@@ -31,15 +31,18 @@ receiver below to the signal named in ``AGENT_INBOX_MAIL_PURGED_SIGNAL`` when
 that signal exists.
 """
 import logging
+import time
+from datetime import timedelta
 
-from django.db import transaction
-from django.db.models import Q
+from django.db import DatabaseError, connection, transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
 from agent_inbox import policy
 from agent_inbox.message_ids import canonical_message_id
 from agent_inbox.models import (
     APPLIED_STATUSES, OPEN_STATUS, REASON_MAX, UNDONE_STATUS, Activity, ChangeProposal, RedactedSource,
+    UnfinishedRedaction,
 )
 
 logger = logging.getLogger(__name__)
@@ -231,15 +234,127 @@ def on_mail_purged(sender=None, source_system='gmail', source_refs=None, reason=
 
     The capture app sends ``source_system`` ('gmail'), ``source_refs`` (canonical
     Message-IDs) and ``reason`` ('rule', 'label' or 'gmail_deleted'), after commit.
-    A single ``message_id`` keyword is accepted too.
+    A single ``message_id`` keyword is accepted too. Each reference is cleaned up on its
+    own; what fails stays in ``UnfinishedRedaction`` for the next purge or for the command
+    ``retry_failed_redactions``. Returns the results of those that succeeded.
     """
-    refs = list(source_refs or [])
-    if kwargs.get('message_id'):
-        refs.append(kwargs['message_id'])
-    results = [redact_for_source(source_system or 'gmail', ref, f'Purged by mail capture ({reason})'
-                                 if reason else DEFAULT_REASON) for ref in refs]
-    logger.info('agent_inbox redaction after mail purge: %d refs', len(refs))
+    system = source_system or 'gmail'
+    refs = [*(source_refs or []), *([kwargs['message_id']] if kwargs.get('message_id') else [])]
+    refs = sorted({_canonical_ref(system, ref) for ref in refs} - {None})
+    reason = f'Purged by mail capture ({reason})' if reason else DEFAULT_REASON
+    stored = _store_unfinished(system, refs)
+    results = []
+    for ref in refs:
+        result, error = _redact_or_note(system, ref, reason, stored=stored)
+        if error is None:
+            results.append(result)
+    failed = len(refs) - len(results)
+    logger.log(logging.WARNING if failed else logging.INFO,
+               'agent_inbox redaction after mail purge: %d refs, %d failed', len(refs), failed)
+    if not connection.in_atomic_block:
+        try:
+            retry_unfinished(limit=RETRY_AT_PURGE, older_than=RETRY_AFTER)
+        except Exception as error:
+            logger.warning('agent_inbox redaction: earlier failures not retried: %s', type(error).__name__)
     return results
+
+
+# ------------------------------------------------------------------ clean-ups that fail
+#
+# The mail is already deleted when a clean-up starts, and nobody asks for it twice. So the
+# references are stored first, and each is deleted in the transaction that cleans up after it.
+# What is left failed or was interrupted (UnfinishedRedaction). Called inside a transaction,
+# the entry stands or falls with that transaction, as does the clean-up itself.
+
+MAX_TRIES = 3
+RETRY_PAUSE = 0.1  # seconds, times the number of tries so far
+RETRY_AT_PURGE = 10
+RETRY_AFTER = timedelta(minutes=10)
+_TRY_AGAIN = {'40P01', '40001'}  # deadlock, serialization failure
+
+
+def _store_unfinished(system, refs):
+    """Whether every reference has its entry. A failure here does not stop the clean-up."""
+    try:
+        with transaction.atomic():
+            UnfinishedRedaction.objects.bulk_create(
+                [UnfinishedRedaction(source_system=system, source_ref=ref) for ref in refs], ignore_conflicts=True)
+        return True
+    except Exception as error:
+        logger.error('agent_inbox redaction: %d refs not stored before the clean-up: %s',
+                     len(refs), type(error).__name__)
+        _recover_connection()
+        return False
+
+
+def _redact_and_forget(system, ref, reason, only_stored):
+    """The clean-up and the end of its entry, together. None when another run has the entry or finished it."""
+    with transaction.atomic():
+        # The entry is locked before anything else, here and in every run.
+        entry = UnfinishedRedaction.objects.select_for_update(skip_locked=only_stored).filter(
+            source_system=system, source_ref=ref).first()
+        if entry is None and only_stored:
+            return None
+        result = redact_for_source(system, ref, reason)
+        if entry is not None:
+            entry.delete()
+        return result
+
+
+def _redact_or_note(system, ref, reason, *, stored, only_stored=False):
+    """(result, None), or (None, the error) once the failure is noted. Never raises."""
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            return _redact_and_forget(system, ref, reason, only_stored), None
+        except Exception as error:
+            # Inside somebody's transaction its locks are still held, so trying again would not help.
+            if tries < MAX_TRIES and _lost_a_race(error) and not connection.in_atomic_block:
+                time.sleep(RETRY_PAUSE * tries)
+                continue
+            _recover_connection()
+            _note_failure(system, ref, error, tries, stored)
+            return None, error
+
+
+def _lost_a_race(error):
+    cause = error.__cause__ or error
+    return isinstance(error, DatabaseError) and (
+        getattr(cause, 'pgcode', None) or getattr(cause, 'sqlstate', None)) in _TRY_AGAIN
+
+
+def _recover_connection():
+    """A connection that was lost is opened again for the next statement; inside a transaction it cannot be."""
+    if not connection.in_atomic_block:
+        connection.close_if_unusable_or_obsolete()
+
+
+def _note_failure(system, ref, error, tries, stored):
+    """Only the class name of the error: its message can quote the row."""
+    name = type(error).__name__[:100]
+    now = timezone.now()
+    try:
+        with transaction.atomic():
+            noted = UnfinishedRedaction.objects.filter(source_system=system, source_ref=ref).update(
+                attempts=F('attempts') + tries, last_error=name, last_tried_at=now)
+            if not noted and not stored:  # stored and gone means that another run finished it
+                UnfinishedRedaction.objects.create(
+                    source_system=system, source_ref=ref, attempts=tries, last_error=name, last_tried_at=now)
+    except Exception as second:
+        logger.error('agent_inbox redaction failed (%s) and could not be noted (%s)', name, type(second).__name__)
+
+
+def retry_unfinished(limit=None, older_than=None):
+    """Finish what is open, longest untouched first. Returns counts; one that another run has is left to it."""
+    rows = UnfinishedRedaction.objects.order_by('last_tried_at', 'pk')
+    if older_than is not None:
+        rows = rows.filter(last_tried_at__lt=timezone.now() - older_than)
+    counts = {'cleared': 0, 'failed': 0, 'left_to_another_run': 0}
+    for system, ref in list(rows.values_list('source_system', 'source_ref')[:limit]):
+        result, error = _redact_or_note(system, ref, DEFAULT_REASON, stored=True, only_stored=True)
+        counts['failed' if error else 'left_to_another_run' if result is None else 'cleared'] += 1
+    return counts
 
 
 def connect_purge_signal(path):

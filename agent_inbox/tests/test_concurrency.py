@@ -315,3 +315,87 @@ def test_two_purges_at_once_do_not_block_each_other(agent, company, monkeypatch,
         row.refresh_from_db()
         assert row.evidence_quote == ''
         assert row.current_values == {'notes': policy.NOTES_NOT_KEPT}
+
+
+def _in_threads(*targets):
+    errors = []
+
+    def run(target):
+        try:
+            target()
+        except Exception as error:
+            errors.append(error)
+        finally:
+            connections.close_all()
+    threads = [threading.Thread(target=run, args=(target,)) for target in targets]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert errors == [] and not any(thread.is_alive() for thread in threads)
+
+
+def test_two_retry_runs_at_once_finish_each_clean_up_once(company, monkeypatch):
+    from agent_inbox import redaction
+    from agent_inbox.models import UnfinishedRedaction
+    messages = [_captured(company, number) for number in (1, 2, 3)]
+    UnfinishedRedaction.objects.bulk_create(
+        UnfinishedRedaction(source_system='gmail', source_ref=message.source_ref) for message in messages)
+    redact, together, done, counts = redaction.redact_for_source, threading.Barrier(2), [], []
+
+    def slowly(system, ref, reason):
+        try:
+            together.wait(1)  # both runs are inside a clean-up at the same time, once
+        except threading.BrokenBarrierError:
+            pass
+        done.append(ref)
+        return redact(system, ref, reason)
+    monkeypatch.setattr(redaction, 'redact_for_source', slowly)
+    _in_threads(*[lambda: counts.append(redaction.retry_unfinished())] * 2)
+    assert sorted(done) == sorted(message.source_ref for message in messages)
+    assert sum(count['cleared'] for count in counts) == 3 and sum(count['failed'] for count in counts) == 0
+    assert not UnfinishedRedaction.objects.exists() and not Activity.objects.exclude(body='').exists()
+
+
+def test_a_purge_that_loses_a_real_deadlock_tries_again(agent, company, monkeypatch):
+    """Somebody else locks the older suggestion first and then wants the newer one."""
+    import time
+
+    from django.db import transaction
+
+    from agent_inbox import redaction
+    from agent_inbox.models import UnfinishedRedaction
+    message = _captured(company)
+    older, newer = [create_proposal(agent, _automatic(company, message, {'notes': text}, kind='note'), via='rest')[0]
+                    for text in ('One', 'Two')]
+    holding, tries, redact = threading.Event(), [], redaction.redact_for_source
+
+    def counted(*args):
+        tries.append(args)
+        return redact(*args)
+    monkeypatch.setattr(redaction, 'redact_for_source', counted)
+
+    def waiting_for_a_lock():
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT count(*) FROM pg_locks WHERE NOT granted')
+            return cursor.fetchone()[0]
+
+    def other():
+        rows = ChangeProposal.objects.select_for_update()
+        with transaction.atomic():
+            rows.get(pk=older.pk)
+            holding.set()
+            for _ in range(500):
+                if waiting_for_a_lock():
+                    break
+                time.sleep(0.01)
+            # The purge has waited longer, so PostgreSQL finds the deadlock from its side and ends it.
+            rows.get(pk=newer.pk)
+
+    def purge():
+        holding.wait(10)
+        redaction.on_mail_purged(source_refs=[message.source_ref], reason='rule')
+    _in_threads(other, purge)
+    assert len(tries) == 2
+    assert not UnfinishedRedaction.objects.exists()
+    assert not ChangeProposal.objects.exclude(evidence_quote='').exists()
