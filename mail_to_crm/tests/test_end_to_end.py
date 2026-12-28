@@ -367,3 +367,17 @@ def test_a_token_given_to_the_account_during_the_run_ends_it(ready, mail):
     run = runner.run(FakeModel(token))
     assert (run.outcome, run.reason) == ('stopped', 'account_not_allowed')
     assert Activity.objects.count() == 0
+
+
+def test_switching_it_off_while_the_model_reads_stores_nothing(ready, mail, settings):
+    """The switch is asked again right before anything is stored."""
+    mail(BODY)
+
+    def off(_):
+        settings.MAIL_TO_CRM_ENABLED = False
+        return full_answer()
+
+    before = everything()
+    run = runner.run(FakeModel(off))
+    assert (run.outcome, run.reason, run.calls) == ('stopped', 'switched_off', 1)
+    assert everything() == {**before, 'MailReadRun': 1}
