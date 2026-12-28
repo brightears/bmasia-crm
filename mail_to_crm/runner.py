@@ -1,0 +1,282 @@
+"""One run over the captured mail: screen, read, check, pass on, remember.
+
+Each message is stored completely in one transaction or not at all, so a run that stops halfway
+leaves nothing behind and the next run goes on from there. The cost of a call is booked before
+the call is made. No mail text goes into the log, the run or an error.
+"""
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import timedelta
+from decimal import Decimal
+
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
+
+from mail_capture.models import MailMessage
+from mail_to_crm import conf, screening
+from mail_to_crm.claude_model import PRICES, REGIONS, ClaudeModel, ModelProblem, highest_cost
+from mail_to_crm.handover import HandoverStopped, hand_over
+from mail_to_crm.models import MailReadRun, MailReadState
+from mail_to_crm.reading import PROMPT_VERSION, SCHEMA, SYSTEM, NotTheShape, check, context_for, model_input
+
+logger = logging.getLogger(__name__)
+
+SCAN_CAP = 500  # messages looked at in one run, most of them without the model
+PROBLEMS_IN_A_ROW = 3
+_LOCK = 'reader'
+_LIMITS = frozenset({'per_run', 'daily_messages', 'daily_usd'})
+_COUNTERS = {'skipped': 'messages_skipped', 'for_person': 'messages_for_person', 'done': 'messages_done',
+             'retry': 'messages_failed', 'gave_up': 'messages_failed'}
+
+
+def is_limit(code) -> bool:
+    """Whether a run ended because a limit was reached, which is no fault."""
+    return code in _LIMITS
+
+
+class NotReady(Exception):
+    """The reader may not run. ``problems`` says why, in plain English."""
+
+    def __init__(self, problems):
+        super().__init__(' '.join(problems))
+        self.problems = problems
+
+
+class _Stop(Exception):
+    def __init__(self, code, outcome='stopped'):
+        super().__init__(code)
+        self.code, self.outcome = code, outcome
+
+
+# ------------------------------------------------------------------ which messages
+
+
+def _loaded():
+    return MailMessage.objects.select_related('conversation').prefetch_related(
+        'copies__mailbox', 'participants__contact', 'matches', 'conversation__matches')
+
+
+def candidates() -> list:
+    """IDs of the messages to look at: new and failed ones first, then those that wait for a person."""
+    recent = MailMessage.objects.filter(
+        sent_at__gte=timezone.now() - timedelta(days=conf.max_age_days()),
+        copies__mailbox__email__in=conf.mailboxes(), copies__mailbox__enabled=True, copies__mailbox__body_mode='body',
+    ).exclude(body_text__isnull=True).exclude(body_text='')
+    again = Q(mail_read_state__status='retry', mail_read_state__attempts__lt=conf.max_attempts())
+    fresh = recent.filter(Q(mail_read_state__isnull=True) | again).order_by('sent_at', 'pk')
+    waiting = recent.filter(mail_read_state__status='for_person').order_by('mail_read_state__checked_at', 'pk')
+    found = []
+    for rows, columns in ((fresh, ('pk', 'sent_at')), (waiting, ('pk', 'mail_read_state__checked_at'))):
+        found += [row[0] for row in rows.values_list(*columns).distinct()[:SCAN_CAP - len(found)]]
+    return found
+
+
+def preview() -> list:
+    """What a run would do: (message, status, reason, highest cost or None). Writes nothing and asks no model."""
+    rules, rows = screening.current_rules(), []
+    model, region = conf.model_name(), conf.region()
+    for pk in candidates():
+        message = _loaded().filter(pk=pk).first()
+        if message is None:
+            continue
+        screened, cost = screening.screen(message, rules), None
+        if screened.status == screening.READ and model in PRICES and region in REGIONS:
+            text = model_input(message, screened.company, context_for(message, screened.company, screened.text), screened.text)
+            cost = highest_cost(model, region, SYSTEM, text, SCHEMA)
+        rows.append((message, screened.status, screened.reason, cost))
+    return rows
+
+
+# ------------------------------------------------------------------ one run at a time
+
+
+def _start(limits) -> MailReadRun:
+    """A new run, or NotReady while another one is going. A run that went silent is closed first."""
+    silent = timezone.now() - max(timedelta(minutes=15), timedelta(seconds=4 * limits.timeout))
+    MailReadRun.objects.filter(lock=_LOCK, updated_at__lt=silent).update(
+        lock=None, outcome='interrupted', reason='went_silent', finished_at=timezone.now())
+    try:
+        with transaction.atomic():
+            return MailReadRun.objects.create(lock=_LOCK, model=conf.model_name(), prompt_version=PROMPT_VERSION)
+    except IntegrityError:
+        raise NotReady(['Another run is going on right now.']) from None
+
+
+class _Run:
+    def __init__(self, run, user, model, limits):
+        self.run, self.user, self.model, self.limits = run, user, model, limits
+        self.rules = screening.current_rules()
+        self.codes, self.in_a_row = Counter(), 0
+
+    # -------------------------------------------------------------- booking
+
+    def _save(self, **more):
+        self.run.codes = dict(sorted(self.codes.items()))
+        for name, value in more.items():
+            setattr(self.run, name, getattr(self.run, name) + value)
+        self.run.save(update_fields=[*more, 'codes', 'updated_at'])
+
+    def _still_ours(self):
+        """Stops a run that was taken for dead and replaced. Inside a transaction it also keeps others out."""
+        rows = MailReadRun.objects.filter(pk=self.run.pk, lock=_LOCK)
+        if transaction.get_connection().in_atomic_block:
+            rows = rows.select_for_update()
+        if not rows.values_list('pk', flat=True):
+            raise _Stop('replaced_by_another_run', 'interrupted')
+
+    def _book(self, text) -> Decimal:
+        """Reserves the highest cost of one call, or stops at a limit."""
+        self._still_ours()
+        if self.run.calls >= self.limits.per_run:
+            raise _Stop('per_run', 'ok')
+        used = MailReadRun.objects.filter(updated_at__gte=timezone.now() - timedelta(hours=24)).aggregate(
+            calls=Sum('calls'), cost=Sum('cost_usd'))
+        cost = self.model.highest_cost(SYSTEM, text, SCHEMA)
+        if (used['calls'] or 0) >= self.limits.daily_messages:
+            raise _Stop('daily_messages')
+        if cost > self.limits.daily_usd:
+            raise HandoverStopped('person', 'dearer_than_daily_limit')  # or it would hold up all mail after it
+        if (used['cost'] or 0) + cost > self.limits.daily_usd:
+            raise _Stop('daily_usd')
+        self._save(calls=1, cost_usd=cost)
+        return cost
+
+    def _settle(self, message, status, reason='', attempt=False):
+        """Remember where this message stands. The same answer as last time is not counted again."""
+        before = MailReadState.objects.filter(pk=message.pk).first()
+        attempts = (before.attempts if before else 0) + (1 if attempt else 0)
+        if status == 'retry' and attempts >= conf.max_attempts():
+            status = 'gave_up'
+        MailReadState.objects.update_or_create(message_id=message.pk, defaults={
+            'status': status, 'reason': reason[:40], 'attempts': attempts, 'checked_at': timezone.now(), 'run': self.run})
+        if before is None or attempt or (before.status, before.reason) != (status, reason[:40]):
+            if reason:
+                self.codes[reason[:40]] += 1
+            self._save(**{_COUNTERS[status]: 1})
+
+    # -------------------------------------------------------------- one message
+
+    def _ask(self, message, screened):
+        """The model's answer for one message, booked and paid."""
+        context = context_for(message, screened.company, screened.text)
+        text = model_input(message, screened.company, context, screened.text)
+        booked = self._book(text)
+        try:
+            answer = self.model.read(SYSTEM, text, SCHEMA)
+        except ModelProblem as problem:
+            self._save(input_tokens=problem.input_tokens, output_tokens=problem.output_tokens,
+                       cost_usd=Decimal(0) if problem.cost is None else problem.cost - booked)
+            raise
+        self._save(input_tokens=answer.input_tokens, output_tokens=answer.output_tokens, cost_usd=answer.cost - booked)
+        return check(answer.data, message, screened.company, context, screened)
+
+    def _store(self, message, screened, findings):
+        """Pass the findings on and remember it, all or nothing."""
+        with transaction.atomic():
+            self._still_ours()
+            if not MailMessage.objects.select_for_update().filter(pk=message.pk).values_list('pk', flat=True):
+                self.codes['purged_meanwhile'] += 1
+                return
+            fresh = _loaded().get(pk=message.pk)
+            now = screening.screen(fresh, screening.current_rules(self.rules.names))
+            if now.status != screening.READ:
+                self._screened_out(fresh, now)
+                return
+            if (now.company, now.text, now.known_sender) != (screened.company, screened.text, screened.known_sender):
+                self.codes['changed_meanwhile'] += 1  # read again next time
+                return
+            if not conf.enabled():
+                raise _Stop('switched_off')
+            if conf.account_problems(conf.reader_account()):
+                raise _Stop('account_not_allowed')
+            passed = hand_over(self.user, fresh, now.company, now, findings, self.run.model)
+            self.codes += passed.codes
+            self.codes.update({f'dropped_{code}': count for code, count in findings.dropped.items()})
+            self._save(**passed.counts, findings_dropped=sum(findings.dropped.values()))
+            self._settle(fresh, 'done', passed.reason)
+
+    def _screened_out(self, message, screened):
+        if screened.reason != 'mailbox_not_allowed':  # that can change, so it is not remembered
+            self._settle(message, screened.status, screened.reason)
+
+    def _failed(self, message, code):
+        self._settle(message, 'retry', code, attempt=True)
+        self.in_a_row += 1
+        if self.in_a_row >= PROBLEMS_IN_A_ROW:
+            raise _Stop('failed_in_a_row', 'error')
+
+    def one(self, pk):
+        message = _loaded().filter(pk=pk).first()
+        if message is None:
+            return
+        screened = screening.screen(message, self.rules)
+        if screened.status != screening.READ:
+            self._screened_out(message, screened)
+            return
+        codes = Counter(self.codes)
+        try:
+            self._store(message, screened, self._ask(message, screened))
+            self.in_a_row = 0
+        except ModelProblem as problem:
+            if problem.attempt:
+                self._failed(message, problem.code)
+            if problem.stop:
+                raise _Stop(problem.code) from None
+        except NotTheShape:
+            self._failed(message, 'answer_not_usable')
+        except HandoverStopped as stopped:
+            self._undone(codes)
+            if stopped.kind == 'stop':
+                raise _Stop(stopped.code) from None
+            if stopped.kind == 'retry':
+                self._failed(message, stopped.code)
+            else:
+                self._settle(message, 'skipped' if stopped.kind == 'final' else 'for_person', stopped.code)
+        except _Stop:
+            self._undone(codes)
+            raise
+        except Exception as error:
+            # The class only: a database error can carry what was being stored.
+            logger.error('mail_to_crm: message %s failed with %s', pk, type(error).__name__)
+            self._undone(codes)
+            self._failed(message, f'error_{type(error).__name__}')
+
+    def _undone(self, codes):
+        """After a rollback the counts in memory are ahead of what is stored."""
+        self.codes = codes
+        self.run.refresh_from_db()
+
+
+def run(model=None) -> MailReadRun:
+    """Read the captured mail once, within the limits. Raises NotReady when it may not run."""
+    problems = conf.problems()
+    if problems:
+        raise NotReady(problems)
+    limits, user = conf.limits(), conf.reader_account()
+    model = model or ClaudeModel(conf.model_name(), conf.api_key(), conf.region(), limits.timeout)
+    row = _start(limits)
+    outcome, reason, going = 'interrupted', 'interrupted', None
+    try:
+        going = _Run(row, user, model, limits)
+        for pk in candidates():
+            going.one(pk)
+        outcome, reason = 'ok', ''
+    except _Stop as stop:
+        outcome, reason = stop.outcome, stop.code
+    except Exception as error:
+        logger.error('mail_to_crm: the run failed with %s', type(error).__name__)
+        outcome, reason = 'error', f'error_{type(error).__name__}'[:40]
+    finally:
+        MailReadRun.objects.filter(pk=row.pk, lock=_LOCK).update(
+            lock=None, outcome=outcome, reason=reason, finished_at=timezone.now(), updated_at=timezone.now(),
+            codes=dict(sorted(going.codes.items())) if going else {})
+    row.refresh_from_db()
+    return row
+
+
+def try_again() -> int:
+    """Give the messages that failed too often another chance. Returns how many."""
+    return MailReadState.objects.filter(status='gave_up').update(status='retry', attempts=0)
