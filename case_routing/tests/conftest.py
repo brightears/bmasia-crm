@@ -16,6 +16,8 @@ def database(db):
 def both_switches_on():
     """The tests of the off state turn them off again."""
     with override_settings(CASE_ROUTING_ENABLED=True, CASE_NOTIFICATIONS_ENABLED=True,
+                           CASE_NOTIFICATION_ALLOWED_DOMAINS=['office.example'],
+                           CASE_LINK_BASE_URL='https://crm.example',
                            AGENT_INBOX_AGENT_USERNAMES=['music-agent', 'renewals-agent']):
         yield
 

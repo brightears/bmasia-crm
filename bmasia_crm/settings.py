@@ -90,6 +90,7 @@ INSTALLED_APPS = [
     'crm_app',
     'mail_capture',  # Google Workspace mail capture; off unless GOOGLE_CAPTURE_ENABLED
     'agent_inbox',  # activity log and change-proposal review queue
+    'case_routing',  # findings become support cases for the person or agent responsible
 ]
 
 MIDDLEWARE = [
@@ -419,6 +420,16 @@ CHANGE_PROPOSAL_REVIEWER_USERNAMES = config('CHANGE_PROPOSAL_REVIEWER_USERNAMES'
 # activities and proposals citing a purged message are redacted
 # (agent_inbox/redaction.py); when it does not, nothing is connected.
 AGENT_INBOX_MAIL_PURGED_SIGNAL = config('AGENT_INBOX_MAIL_PURGED_SIGNAL', default='mail_capture.signals.mail_purged')
+
+# Cases (case_routing). Both switches are off by default: no case is opened and no email about
+# one is sent. The numbers are read as text and parsed in case_routing/policy.py.
+CASE_ROUTING_ENABLED = config('CASE_ROUTING_ENABLED', default=False, cast=bool)
+CASE_NOTIFICATIONS_ENABLED = config('CASE_NOTIFICATIONS_ENABLED', default=False, cast=bool)
+CASE_NOTIFICATION_ALLOWED_DOMAINS = config('CASE_NOTIFICATION_ALLOWED_DOMAINS', default='bmasiamusic.com', cast=Csv())
+CASE_REMINDER_AFTER_HOURS = config('CASE_REMINDER_AFTER_HOURS', default='48')
+CASE_NOTIFICATION_MIN_GAP_MINUTES = config('CASE_NOTIFICATION_MIN_GAP_MINUTES', default='60')
+CASE_NOTIFICATION_MAIL_TIMEOUT_SECONDS = config('CASE_NOTIFICATION_MAIL_TIMEOUT_SECONDS', default='20')
+CASE_LINK_BASE_URL = config('CASE_LINK_BASE_URL', default='https://bmasia-crm-frontend.onrender.com')
 
 # Phase 1 agent gate (docs/agent-gate-phase1-design.md). 'observe' records what
 # crm_app/agent_policy.py would refuse without changing any write; 'off' disables

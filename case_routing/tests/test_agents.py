@@ -3,12 +3,11 @@ import pytest
 from django.test import override_settings
 from mcp.server.fastmcp import FastMCP
 from rest_framework.authtoken.models import Token
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from case_routing import mcp_tools
-from case_routing.permissions import NOT_YOURS, USE_HANDOVER, AgentKeepsToItsCases, ticket_refusal
+from case_routing.permissions import NOT_YOURS, USE_HANDOVER, ticket_refusal
 from case_routing.serializers import case_of_ticket
 from crm_app.models import Ticket
 from crm_app.views import TicketViewSet
@@ -96,18 +95,12 @@ def test_the_tools_exist_only_while_the_switch_is_on():
 
 
 # ------------------------------------------------------------------ the general ticket routes
-#
-# The permission is not on the project's TicketViewSet yet, so it is tested on a copy.
-
-
-class GuardedTickets(TicketViewSet):
-    permission_classes = [IsAuthenticated, AgentKeepsToItsCases]
 
 
 def patch(user, ticket, **data):
     request = APIRequestFactory().patch('/', data, format='json')
     force_authenticate(request, user)
-    return GuardedTickets.as_view({'patch': 'partial_update'})(request, pk=str(ticket.pk))
+    return TicketViewSet.as_view({'patch': 'partial_update'})(request, pk=str(ticket.pk))
 
 
 def test_the_ticket_route_keeps_agents_to_their_own_cases(open_case, staff):

@@ -29,16 +29,21 @@ def ticket_refusal(user, ticket_id, fields=()):
     return USE_HANDOVER if _ROUTING_FIELDS & set(fields) else None
 
 
-def mcp_ticket_refusal(ticket_id, fields=()):
-    """The same for the general MCP write tools, where every caller signs in with a token."""
+def mcp_case_refusal(collection, record_id, data='{}'):
+    """The same for update_record and delete_record, where every caller signs in with a token.
+    ``data`` is the JSON text of the update. '' when nothing speaks against the change."""
+    import json
     import uuid
 
     from crm_app.services import agent_gate
+    if collection != 'ticket':
+        return ''
     try:
-        ticket_id = uuid.UUID(str(ticket_id))
-    except ValueError:
-        return None  # the tool itself answers for a malformed id
-    return ticket_refusal(agent_gate._current_user(), ticket_id, fields)
+        ticket_id, fields = uuid.UUID(str(record_id)), json.loads(data)
+    except (TypeError, ValueError):
+        return ''  # the tool itself answers for a malformed id or malformed data
+    refusal = ticket_refusal(agent_gate._current_user(), ticket_id, fields if isinstance(fields, dict) else ())
+    return f'Error: {refusal}' if refusal else ''
 
 
 class AgentKeepsToItsCases(permissions.BasePermission):

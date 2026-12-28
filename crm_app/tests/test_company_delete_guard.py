@@ -37,7 +37,8 @@ KNOWN_COMPANY_CASCADES = [
     'mail_capture.CompanyDomain.company',
 ]
 # Relations that block a company delete at the database (the agent inbox keeps its log).
-KNOWN_COMPANY_PROTECTS = ['agent_inbox.Activity.company', 'agent_inbox.ChangeProposal.company']
+KNOWN_COMPANY_PROTECTS = ['agent_inbox.Activity.company', 'agent_inbox.ChangeProposal.company',
+                          'case_routing.CaseRoutingRule.company']
 
 
 @pytest.fixture(autouse=True)

@@ -9714,6 +9714,10 @@ class CustomerSegmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
 
 
 # Support Ticket System ViewSets
+from case_routing.permissions import AgentKeepsToItsCases  # noqa: E402  (agents only; people are not limited)
+from case_routing.serializers import TICKET_PREFETCH, TICKET_SELECT  # noqa: E402
+
+
 class TicketViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     """
     ViewSet for managing support tickets with filtering, search, and custom actions.
@@ -9721,7 +9725,7 @@ class TicketViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     """
     queryset = Ticket.objects.all()
     serializer_class = TicketSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, AgentKeepsToItsCases]
     filterset_fields = ['status', 'priority', 'category', 'company', 'assigned_to', 'zone']
     search_fields = ['ticket_number', 'subject', 'description', 'company__name']
     ordering_fields = ['created_at', 'priority', 'status', 'due_date']
@@ -9755,8 +9759,8 @@ class TicketViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
 
         # Optimize with select_related and prefetch_related
         queryset = queryset.select_related(
-            'company', 'contact', 'zone', 'assigned_to', 'created_by'
-        ).prefetch_related('comments', 'attachments')
+            'company', 'contact', 'zone', 'assigned_to', 'created_by', *TICKET_SELECT
+        ).prefetch_related('comments', 'attachments', *TICKET_PREFETCH)
         if self.action == 'list':
             # Comment authors, uploaders and comment counts once per page (no per-row queries).
             from crm_app.services.list_querysets import ticket_list_queryset
@@ -9909,7 +9913,7 @@ class TicketCommentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     """
     queryset = TicketComment.objects.all()
     serializer_class = TicketCommentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, AgentKeepsToItsCases]
 
     def get_queryset(self):
         """Filter by ticket if provided"""
@@ -9933,7 +9937,7 @@ class TicketAttachmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     """
     queryset = TicketAttachment.objects.all()
     serializer_class = TicketAttachmentSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, AgentKeepsToItsCases]
     parser_classes = [MultiPartParser, FormParser]
 
     def create(self, request, *args, **kwargs):

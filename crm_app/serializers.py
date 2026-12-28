@@ -2141,11 +2141,12 @@ class TicketSerializer(serializers.ModelSerializer):
     # Count fields
     comments_count = serializers.SerializerMethodField()
     internal_notes_count = serializers.SerializerMethodField()
+    case = serializers.SerializerMethodField(help_text='Who holds it and why; null for a plain ticket')
 
     class Meta:
         model = Ticket
         fields = [
-            'id', 'ticket_number', 'subject', 'description',
+            'id', 'case', 'ticket_number', 'subject', 'description',
             'status', 'priority', 'category',
             'company', 'company_name', 'contact', 'contact_name',
             'zone', 'zone_name', 'zone_platform',
@@ -2177,6 +2178,12 @@ class TicketSerializer(serializers.ModelSerializer):
         if hasattr(obj, '_list_internal_notes_count'):  # annotated by the ticket list
             return obj._list_internal_notes_count
         return obj.comments.filter(is_internal=True).count()
+
+    def get_case(self, obj):
+        """The evidence comes with a single ticket only, never with a list."""
+        from case_routing.serializers import case_of_ticket
+        return case_of_ticket(obj, self.context.get('request'),
+                              with_evidence=getattr(self.context.get('view'), 'detail', False) is True)
 
     def create(self, validated_data):
         """Auto-set created_by from request user"""
