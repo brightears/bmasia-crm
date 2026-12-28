@@ -216,7 +216,7 @@ def test_a_cancellation_is_no_deal_step(ready, mail, deal):
 
 
 def test_no_list_can_carry_money_or_contract_fields():
-    fields = {name for lists in SCHEMA['properties'].values() for name in lists['items']['properties']}
+    fields = {name for lists in SCHEMA['properties'].values() for name in lists.get('items', lists)['properties']}
     assert not fields & {'expected_value', 'currency', 'amount', 'price', 'status', 'end_date', 'start_date', 'lost_reason',
                          'legal_entity_name', 'tax_id', 'billing_entity', 'company', 'company_id', 'id'}
     stages = SCHEMA['properties']['deal_steps']['items']['properties']['stage']['enum']

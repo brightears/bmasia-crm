@@ -3,8 +3,10 @@
 The mail is untrusted: anybody can write one, and it can hold text that is aimed at the model.
 So nothing here depends on the model behaving. It has no tools, it sees labels (c1, d1) and
 never an ID, and its answer is data that is checked piece by piece. A finding is kept only when
-its words stand in the mail exactly as quoted. What may change is decided by agent_inbox; on top
-of that, whatever touches money, contracts, cancelling, merging or deleting becomes a case here.
+its words stand in the mail exactly as quoted. What may change is decided by agent_inbox. On top of
+that, every note and task waits for a person: nothing can check that its words say what the quote
+says. And the model has to say of each mail whether it is about cancelling, prices or terms; unless
+that is a plain "no", somebody gets a case. The word lists below only add cases, they allow nothing.
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from case_routing.policy import TOPICS
 from crm_app.models import Opportunity, Task
 from mail_to_crm.blanking import REMOVED, blank, visible
 
-PROMPT_VERSION = 'mail-1'
+PROMPT_VERSION = 'mail-2'
 MAX_CONTACTS, MAX_DEALS, MAX_ITEMS = 15, 10, 8
 QUOTE_MIN, QUOTE_MAX = 6, 500
 CONTACT_FIELDS = ('name', 'email', 'phone', 'mobile', 'title', 'department')
@@ -48,6 +50,14 @@ one or two findings, and many need none. Do not report greetings, thanks or sign
 Every finding needs "quote": the passage of the email that shows it, copied character by character, at most 300 characters. \
 Never shorten it with dots, correct it, translate it or join two passages. A passage with [removed] in it cannot be quoted. \
 A finding whose quote is not in the email word for word is thrown away.
+
+Always answer "money_or_contract", for every email and in whatever language it is written: is the email in any way about
+    cancel_or_end: cancelling, stopping, pausing, not renewing or leaving, also when it is only hinted at or announced politely
+    fewer_zones: having fewer zones, places or players
+    contract_terms: the length, start, end, renewal or conditions of a contract
+    price: prices, amounts, discounts or what something costs
+  Take the first of these that fits. "no" means that you are sure none of them does, otherwise answer "unsure". \
+"summary" says in one or two plain sentences what the email says about it, "quote" shows it; both are "" for "no".
 
 The lists:
 - contact_changes: a new name, email, phone, mobile, job title or department of a listed contact. "value" exactly as written.
@@ -81,7 +91,16 @@ def _list(**properties):
 
 
 _TEXT = {'type': 'string'}
+# The answer about the whole mail -> the topic of the case it opens and the first words of that case.
+MONEY_OR_CONTRACT = {
+    'cancel_or_end': ('renewal', 'The email seems to be about cancelling, stopping or not renewing.'),
+    'fewer_zones': ('renewal', 'The email seems to be about having fewer zones.'),
+    'contract_terms': ('renewal', 'The email seems to be about the terms of the contract.'),
+    'price': ('sales', 'The email seems to be about prices or amounts.'),
+    'unsure': ('unclear', 'It is not clear whether the email is about cancelling, prices or contract terms.'),
+}
 SCHEMA = _object(
+    money_or_contract=_object(answer={'type': 'string', 'enum': ['no', *MONEY_OR_CONTRACT]}, summary=_TEXT, quote=_TEXT),
     contact_changes=_list(contact=_TEXT, field={'type': 'string', 'enum': list(CONTACT_FIELDS)}, value=_TEXT, quote=_TEXT),
     new_contacts=_list(**dict.fromkeys(CONTACT_FIELDS, _TEXT), quote=_TEXT),
     website=_list(value=_TEXT, quote=_TEXT),
@@ -144,6 +163,7 @@ class Change:
     target_id: str  # '' for a record that is to be created
     patch: tuple    # of (field, value)
     quote: str
+    click_because: str = ''  # set when a person decides, whatever the rules of agent_inbox allow
 
 
 @dataclass(frozen=True)
@@ -205,12 +225,12 @@ class _Drop(Exception):
 
 
 def _checked_shape(data):
-    lists = SCHEMA['properties']
-    if not isinstance(data, dict) or set(data) != set(lists):
+    if not isinstance(data, dict) or set(data) != set(SCHEMA['properties']):
         raise NotTheShape('the answer does not have the lists that were asked for')
-    if not all(isinstance(rows, list) for rows in data.values()):
+    lists = {name: rows for name, rows in data.items() if name != 'money_or_contract'}
+    if not all(isinstance(rows, list) for rows in lists.values()):
         raise NotTheShape('one of the lists is not a list')
-    return data
+    return lists
 
 
 def _checked_row(row, properties):
@@ -260,6 +280,9 @@ def _day(value, message):
         return ''
     sent = timezone.localtime(message.sent_at).date()
     return day.isoformat() if sent - timedelta(days=1) <= day <= sent + timedelta(days=366) else ''
+
+
+WORDS_UNCHECKED = 'an AI wrote this from an email, and nothing can check that the quote says the same'
 
 
 class _Checker:
@@ -318,7 +341,8 @@ class _Checker:
             raise _Drop('unknown_label')
         sent = timezone.localtime(self.message.sent_at)
         note = f'From an email of {sent.day} {sent:%b %Y}, read by AI: {text}'
-        return Change('note', 'contact' if row['about'] else 'company', str(target.pk), (('notes', note),), quote)
+        return Change('note', 'contact' if row['about'] else 'company', str(target.pk), (('notes', note),), quote,
+                      WORDS_UNCHECKED)
 
     def tasks(self, row, quote):
         title, description = clean(row['title'], 150), clean(row['description'], 500)
@@ -334,7 +358,7 @@ class _Checker:
         if day:
             due = timezone.make_aware(datetime.combine(date.fromisoformat(day), time(12)))
             patch.append(('due_date', due.isoformat()))
-        return Change('task', 'task', '', tuple(patch), quote)
+        return Change('task', 'task', '', tuple(patch), quote, WORDS_UNCHECKED)
 
     def deal_steps(self, row, quote):
         if says_cancel(quote) or _RECORDS.search(quote):
@@ -363,6 +387,28 @@ class _Checker:
         return CaseFinding(topic, summary, row['urgency'], quote)
 
 
+def _money_or_contract(given, cases, screened):
+    """The case for a mail about cancelling, prices or terms, or None after a plain "no".
+
+    It opens whatever else is wrong with the answer: without a usable quote it stands without one.
+    """
+    try:
+        given = _checked_row(given, SCHEMA['properties']['money_or_contract']['properties'])
+    except _Drop:
+        given = {'answer': 'unsure', 'summary': '', 'quote': ''}
+    if given['answer'] == 'no':
+        return None
+    topic, words = MONEY_OR_CONTRACT[given['answer']]
+    try:
+        quote = _checked_quote(given['quote'], screened)
+    except _Drop:
+        quote = ''
+    if topic != 'renewal' and says_cancel(quote):
+        topic = 'renewal'
+    told = any(case.topic == topic for case in cases)  # the case then says it in the model's own words already
+    return CaseFinding(topic, words if told else f"{words} {clean(given['summary'], 600)}".strip(), 'medium', quote)
+
+
 def check(data, message, company, context, screened) -> Findings:
     """The usable findings of one answer. Raises NotTheShape when the answer as a whole is not usable."""
     found, checker = Findings(), _Checker(message, company, context, screened)
@@ -381,4 +427,7 @@ def check(data, message, company, context, screened) -> Findings:
                 found.dropped['twice'] += 1
             else:
                 kept.append(item)
+    about = _money_or_contract(data['money_or_contract'], found.cases, screened)
+    if about:
+        found.cases.insert(0, about)
     return found

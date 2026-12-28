@@ -8,8 +8,12 @@ COST = Decimal('0.03')
 HIGHEST = Decimal('0.10')
 
 
+def about(answer, summary='', quote=''):
+    return {'answer': answer, 'summary': summary, 'quote': quote}
+
+
 def answer(**lists):
-    return {**{name: [] for name in SCHEMA['properties']}, **lists}
+    return {**{name: [] for name in SCHEMA['properties']}, 'money_or_contract': about('no'), **lists}
 
 
 def case(topic, summary, quote, urgency='medium'):

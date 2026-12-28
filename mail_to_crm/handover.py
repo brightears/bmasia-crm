@@ -16,7 +16,9 @@ from agent_inbox.message_ids import canonical_message_id
 from agent_inbox.models import PARTICIPANTS_MAX
 from agent_inbox.submit import APPLIED, WAITING, submit_change
 from agent_inbox.validation import ServiceError
-from case_routing.services import CaseError, CaseSource, open_or_update_case
+from case_routing.models import CaseEvidence
+from case_routing.policy import UNCLEAR
+from case_routing.services import CaseError, CaseSource, open_or_update_case, source_hash
 from mail_capture.parse import match_key
 from mail_to_crm.reading import PROMPT_VERSION, URGENCIES, clean
 
@@ -95,6 +97,8 @@ def _pass_changes(user, company, activity, changes, model, passed):
             'patch': dict(change.patch), 'evidence_quote': change.quote, 'activity_id': str(activity.pk),
             'proposer_kind': 'ai', 'model': model, 'prompt_version': PROMPT_VERSION, 'rationale': 'Read in an email by AI.',
         }
+        if change.click_because:
+            body['click_because'] = change.click_because
         if change.target_id:
             body['target_id'] = change.target_id
         outcome = submit_change(user, body)
@@ -114,6 +118,10 @@ def _by_topic(cases):
     return sorted(topics.items())
 
 
+def _was_unclear(company, ref):
+    return CaseEvidence.objects.filter(source_key=source_hash(company.pk, 'gmail', ref), topic=UNCLEAR).exists()
+
+
 def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
     sent = timezone.localtime(message.sent_at)
     intro = f'Read by AI in an email of {sent.day} {sent:%b %Y}. Check the email before you act on it.'
@@ -124,7 +132,8 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
             return open_or_update_case(
                 actor=user, company=company, topic=topic, subject=SUBJECTS[topic],
                 summary='\n\n'.join([intro, *(case.summary for case in found)]),
-                source=CaseSource('gmail', source_ref, _link(ref), found[0].quote, message.sent_at),
+                source=CaseSource('gmail', source_ref, _link(ref), next((case.quote for case in found if case.quote), ''),
+                                  message.sent_at),
                 matter_key=f'mail:{message.conversation_id}', contact=contact,
                 priority=max((case.urgency for case in found), key=URGENCIES.index), different_topic='new_case')
 
@@ -135,6 +144,11 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
                 if error.code != 'source_used_for_other_matter' or place:
                     raise
                 result = open_with(f'{ref}#{topic}')
+            else:
+                if (not place and topic != UNCLEAR and result.outcome in ('replayed', 'already_resolved')
+                        and _was_unclear(company, ref)):
+                    # The mail stood on a case when nobody knew yet what it is about. Now somebody does.
+                    result = open_with(f'{ref}#{topic}')
         except CaseError as error:
             raise HandoverStopped('retry', f'case_{error.code}') from None
         if result.outcome == 'disabled':

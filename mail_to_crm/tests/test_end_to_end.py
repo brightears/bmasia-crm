@@ -145,11 +145,12 @@ def test_notes_tasks_and_deal_steps(ready, mail, company, deal):
         notes=[note('A second pool opens in spring.', 'We open a second pool in spring.')],
         tasks=[task('Send the floor plan', 'I will send you the floor plan.', due_date=day)],
         deal_steps=[deal_step('Attached is the quotation for the pool bar.', 'Quotation Sent', day)])))
-    assert run.changes_applied == 3, run.codes
+    assert (run.changes_applied, run.changes_waiting) == (1, 2), run.codes
     company.refresh_from_db(), deal.refresh_from_db()
-    assert 'read by AI: A second pool opens in spring.' in company.notes
+    assert not company.notes
+    assert 'read by AI: A second pool opens in spring.' in ChangeProposal.objects.get(kind='note').patch['notes']
     assert deal.stage == 'Quotation Sent' and deal.follow_up_date.isoformat() == day
-    assert timezone.localtime(Task.objects.get().due_date).date().isoformat() == day
+    assert ChangeProposal.objects.get(kind='task').patch['due_date'].startswith(day)
     assert Activity.objects.get().direction == message.direction == 'outbound'
 
 

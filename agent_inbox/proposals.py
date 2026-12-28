@@ -66,7 +66,7 @@ PROPOSAL_KEYS = frozenset({
     'kind', 'target_collection', 'target_id', 'company_id', 'patch',
     'evidence_quote', 'evidence_source_system', 'evidence_source_ref', 'evidence_source_url',
     'evidence_occurred_at', 'activity_id', 'rationale', 'proposer_kind', 'model', 'prompt_version',
-    'confidence', 'batch_key',
+    'confidence', 'batch_key', 'click_because',
 })
 MULTILINE_FIELDS = frozenset({'notes', 'description'})
 BULK_REJECT_MAX = 200
@@ -741,6 +741,9 @@ def create_proposal(user, body, *, via):
     Returns (proposal, replayed). ``proposal.status`` is ``auto_applied`` when the
     change was made, ``proposed`` when it waits for a person (``wait_code`` and
     ``wait_detail`` say why). Raises ServiceError when it is refused.
+
+    With ``click_because``, a reason in plain English, the caller asks for a person: the
+    change waits whatever the rules would allow. Without it the rules decide.
     """
     if not policy.proposals_enabled():
         raise _not_enabled()
@@ -753,7 +756,7 @@ def create_proposal(user, body, *, via):
         if exc.status in COUNTED_REFUSAL_STATUSES:
             ProposalRefusal.objects.create(proposer=user, code=str(exc.code)[:40])
         raise
-    if not replayed:
+    if not replayed and proposal.wait_code != policy.CLICK_REQUESTED:
         from agent_inbox.auto_apply import attempt
         attempt(proposal)
     return proposal, replayed
@@ -780,6 +783,9 @@ def _create(user, body, via):
     prompt_version = text_field(body, 'prompt_version', MODEL_NAME_MAX)
     confidence = _confidence(body)
     batch_key = batch_field(body)
+    click_because = text_field(body, 'click_because', policy.CLICK_BECAUSE_MAX)
+    wait = ({'wait_code': policy.CLICK_REQUESTED, 'wait_detail': policy.click_detail((click_because.rstrip('.'),))}
+            if click_because else {})
 
     _, serializer_class = _collection(collection)
     asked, current = patch, {}
@@ -845,6 +851,7 @@ def _create(user, body, via):
                 fingerprint=fingerprint,
                 batch_key=batch_key,
                 expires_at=timezone.now() + timedelta(days=policy.proposal_expiry_days()),
+                **wait,
                 **evidence,
             )
             if kind == 'field_update':
