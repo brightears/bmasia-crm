@@ -6,9 +6,13 @@ from django.contrib import admin
 from django.test import override_settings
 
 from agent_inbox import auto_apply, mcp_tools, policy, redaction
-from agent_inbox.models import ChangeProposal
+from agent_inbox.activities import record_activity
+from agent_inbox.models import ChangeProposal, UnfinishedRedaction
+from agent_inbox.proposals import create_proposal
 from agent_inbox.submit import outcome_of, submit_change
-from agent_inbox.tests.conftest import PROPOSALS, decide, jwt_client, make_user, session_client, token_client
+from agent_inbox.tests.conftest import (
+    PROPOSALS, activity_body, decide, jwt_client, make_user, session_client, token_client,
+)
 from agent_inbox.tests.test_auto_apply import (  # noqa: F401 (fixtures)
     OLD_SITE, OTHER_SITE, READER, SITE, automatic_on, create, emptied, evidence, now, quiet, undo, update, waiting,
 )
@@ -412,3 +416,51 @@ def test_a_redacted_message_no_longer_lets_a_change_through(agent, quiet):
                                                        'activity_id': str(proposal.activity_id)})
     company.refresh_from_db()
     assert company.website == OLD_SITE
+
+
+# ------------------------------------------------------------------ purged, and the clean-up is still open
+
+
+def test_while_a_clean_up_is_open_nothing_new_rests_on_that_message(agent, person, quiet):
+    """The text is still here then, but only until the clean-up is finished."""
+    company, contact = quiet
+    old = waiting(agent, company, {'website': SITE})
+    other = waiting(agent, contact, {'department': 'Operations'})
+    entry = UnfinishedRedaction.objects.create(source_system='gmail', source_ref=old.evidence_source_ref)
+    reader, client = make_user(READER), session_client(person)
+
+    def body(**given):
+        return {'kind': 'note', 'target_collection': 'company', 'target_id': str(company.pk),
+                'patch': {'notes': 'Call them'}, 'evidence_quote': old.evidence_quote, **given}
+    named = {'evidence_source_system': 'gmail', 'evidence_source_ref': f'<{old.evidence_source_ref}>'}
+    for write in (lambda: create_proposal(agent, body(activity_id=str(old.activity_id)), via='job'),
+                  lambda: create_proposal(agent, body(**named), via='job'),
+                  lambda: create_proposal(person, body(**named), via='ui'),
+                  lambda: record_activity(reader, activity_body(
+                      company, source_ref=named['evidence_source_ref'], idempotency_key='test:again-0001'), via='job')):
+        with pytest.raises(ServiceError) as caught:
+            write()
+        assert (caught.value.status, caught.value.code) == (409, 'source_redacted')
+    for action, extra in (('accept', {}), ('accept-with-edits', {'edits': {'website': OTHER_SITE}})):
+        reply = decide(client, old.pk, action, **extra)
+        assert (reply.status_code, reply.json()['code']) == (409, 'source_redacted')
+    auto_apply.attempt(old)
+    company.refresh_from_db()
+    assert (old.status, old.wait_code, company.website) == ('proposed', 'source_redacted', OLD_SITE)
+
+    # A message that was never purged is not affected.
+    assert auto_apply.attempt(other).status == 'auto_applied', other.wait_detail
+    assert update(agent, company, {'notes': 'Lobby closes in May'}, kind='note').status == 'auto_applied'
+
+    assert redaction.retry_unfinished()['cleared'] == 1
+    old.refresh_from_db()
+    assert old.status == 'superseded' and old.patch == {}
+    assert not UnfinishedRedaction.objects.filter(pk=entry.pk).exists()
+
+
+def test_undoing_while_a_clean_up_is_open_removes_the_text(agent, person, quiet):
+    proposal = update(agent, quiet[0], {'notes': 'Lobby closes in May'}, kind='note')
+    UnfinishedRedaction.objects.create(source_system='gmail', source_ref=proposal.evidence_source_ref)
+    undo(person, proposal)
+    proposal.refresh_from_db()
+    assert proposal.status == 'undone' and 'Lobby closes' not in everything_in(proposal)

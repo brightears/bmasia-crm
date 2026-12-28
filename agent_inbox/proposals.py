@@ -47,6 +47,7 @@ import re
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from agent_inbox import policy
@@ -55,6 +56,7 @@ from agent_inbox.models import (
     MODEL_NAME_MAX, OPEN_STATUS, PATCH_VALUE_MAX, PROPOSER_KIND_CHOICES, RATIONALE_MAX, SOURCE_REF_MAX,
     SOURCE_SYSTEM_CHOICES, SOURCE_URL_MAX, UNDONE_STATUS, WAIT_DETAIL_MAX, Activity, ChangeProposal, ProposalRefusal,
 )
+from agent_inbox.redaction import in_lock_order, is_redacted_source, lock_source, rests_on_purged
 from agent_inbox.validation import (
     ServiceError, bad, batch_field, checked_url, choice, has_control, optional_uuid, past_datetime, payload_sha256,
     quote_occurs_in, source_ref_field, strict_object, text_field, unprocessable, url_field, uuid_value,
@@ -125,9 +127,10 @@ def expire_due():
     never on a read: reads show a due proposal as expired (``effective_status``).
     """
     now = timezone.now()
-    return ChangeProposal.objects.filter(status=OPEN_STATUS, expires_at__lte=now).update(
-        status='expired', updated_at=now,
-    )
+    due = ChangeProposal.objects.filter(status=OPEN_STATUS, expires_at__lte=now)
+    with transaction.atomic():
+        ids = list(in_lock_order(due).values_list('pk', flat=True))
+        return ChangeProposal.objects.filter(pk__in=ids).update(status='expired', updated_at=now) if ids else 0
 
 
 def _is_due(proposal, now=None):
@@ -569,6 +572,24 @@ def _linked_activity(body, user, company):
     return activity
 
 
+def _refuse_purged(ref):
+    if is_redacted_source(ref):
+        raise ServiceError(409, 'source_redacted',
+                           'This source was removed under the mail-capture rules and cannot be cited')
+
+
+def _hold_source(activity, ref):
+    """Keep the cited message from being purged until this transaction ends; refuse when it already was.
+
+    First in the transaction: a purge locks the message and then its suggestions, too.
+    """
+    if activity is not None:
+        list(Activity.objects.select_for_update(no_key=True).filter(pk=activity.pk).values_list('pk'))
+    elif ref:
+        lock_source(ref)
+    _refuse_purged(ref)
+
+
 def _evidence(body, user, proposer_kind, company):
     quote = text_field(body, 'evidence_quote', EVIDENCE_QUOTE_MAX, multiline=True, allow_format=True)
     if proposer_kind in policy.EVIDENCE_REQUIRED_KINDS and not quote:
@@ -606,13 +627,10 @@ def _evidence(body, user, proposer_kind, company):
         if system not in [''] + systems:
             raise bad('evidence_source_system must be one of: ' + ', '.join(systems))
         ref = source_ref_field(body, 'evidence_source_ref', system, SOURCE_REF_MAX)
-        from agent_inbox.redaction import is_redacted_source
-        if ref and is_redacted_source(ref):
-            raise ServiceError(409, 'source_redacted',
-                               'This source was removed under the mail-capture rules and cannot be cited')
         url = url_field(body, 'evidence_source_url', SOURCE_URL_MAX, system)
         occurred_at = (past_datetime(body['evidence_occurred_at'], 'evidence_occurred_at')
                        if body.get('evidence_occurred_at') not in (None, '') else None)
+    _refuse_purged(ref)
     verified = False
     if activity is not None and activity.body and quote:
         if not quote_occurs_in(quote, activity.body):
@@ -805,6 +823,7 @@ def _create(user, body, via):
 
     try:
         with transaction.atomic():
+            _hold_source(evidence['activity'], evidence['evidence_source_ref'])
             proposal = ChangeProposal.objects.create(
                 company=company,
                 target_collection=collection,
@@ -850,10 +869,10 @@ def _not_older(new, old):
 def _supersede_older(proposal):
     """The proposer's own open field update for exactly the same fields is replaced, unless its evidence is newer."""
     keys = set(proposal.patch)
-    older = ChangeProposal.objects.select_for_update().filter(
+    older = in_lock_order(ChangeProposal.objects.filter(
         status=OPEN_STATUS, kind='field_update', target_collection=proposal.target_collection,
         target_id=proposal.target_id, proposer=proposal.proposer,
-    ).exclude(pk=proposal.pk)
+    ).exclude(pk=proposal.pk))
     for row in older:
         if set(row.patch or {}) == keys and _not_older(proposal.evidence_occurred_at, row.evidence_occurred_at):
             row.status = 'superseded'
@@ -1340,6 +1359,10 @@ def accept(request, proposal_id, body, *, with_edits=False):
         try:
             if _store_expired_if_due(proposal):
                 raise _Refusal(_expired_error())
+            if rests_on_purged(proposal):
+                raise ServiceError(409, 'source_redacted',
+                                   'The source message was deleted and its text is still being removed here. '
+                                   'Nothing was applied; this suggestion will be closed.')
             applied = _final_patch(proposal, body, with_edits)
             # The allowlist is checked again: it may have narrowed since the proposal was made.
             _check_fields(proposal.kind, proposal.target_collection, applied)
@@ -1391,6 +1414,10 @@ def reopen(request, proposal_id, body):
     note = text_field(body, 'note', DECISION_NOTE_MAX, required=True, multiline=True)
     expired = False
     with transaction.atomic():
+        # Together with its open twins, so that they are locked in the usual order.
+        same = ChangeProposal.objects.filter(pk=proposal_id).values('fingerprint')
+        rows = list(in_lock_order(ChangeProposal.objects.filter(
+            Q(pk=proposal_id) | Q(fingerprint__in=same, status=OPEN_STATUS))))
         proposal = _locked(proposal_id)
         if proposal.status == OPEN_STATUS and _is_due(proposal):
             # Reads show it as expired: store that and refuse, as accept and reject do.
@@ -1406,8 +1433,7 @@ def reopen(request, proposal_id, body):
                 raise ServiceError(409, 'source_redacted', 'The source message was deleted, so there is nothing '
                                                            'left to decide')
             # An open twin past its expiry no longer counts as waiting for review.
-            twins = ChangeProposal.objects.select_for_update().filter(
-                fingerprint=proposal.fingerprint, status=OPEN_STATUS)
+            twins = [row for row in rows if row.pk != proposal.pk]
             if [twin for twin in twins if not _store_expired_if_due(twin)]:
                 raise ServiceError(409, 'duplicate_open', 'The same change is already waiting for review')
             _history(proposal, 'reopened', request, note)
@@ -1438,7 +1464,7 @@ def bulk_reject(request, body):
         wanted[str(uuid_value(item['id'], 'items[].id'))] = item['seen_version']
     rejected, skipped = [], []
     with transaction.atomic():
-        rows = {str(row.pk): row for row in ChangeProposal.objects.select_for_update().filter(pk__in=list(wanted))}
+        rows = {str(row.pk): row for row in in_lock_order(ChangeProposal.objects.filter(pk__in=list(wanted)))}
         for proposal_id, seen in wanted.items():
             proposal = rows.get(proposal_id)
             if proposal is None:

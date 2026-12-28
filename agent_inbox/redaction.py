@@ -30,6 +30,7 @@ no REST endpoint or MCP tool for it. ``AgentInboxConfig.ready`` connects the
 receiver below to the signal named in ``AGENT_INBOX_MAIL_PURGED_SIGNAL`` when
 that signal exists.
 """
+import hashlib
 import logging
 import time
 from datetime import timedelta
@@ -63,11 +64,33 @@ def _ref_forms(ref):
 
 
 def is_redacted_source(source_ref):
-    """Whether a reference (under any source system) was redacted here."""
+    """Whether a reference (under any source system) was purged: redacted here, or its clean-up is still open."""
     if not source_ref:
         return False
     forms = {source_ref, canonical_message_id(source_ref)} - {''}
-    return RedactedSource.objects.filter(source_ref__in=forms).exists()
+    return (RedactedSource.objects.filter(source_ref__in=forms).exists()
+            or UnfinishedRedaction.objects.filter(source_ref__in=forms).exists())
+
+
+def rests_on_purged(proposal):
+    """Whether the message a proposal cites was purged."""
+    activity = proposal.activity
+    return (activity is not None and activity.is_redacted) or is_redacted_source(proposal.evidence_source_ref)
+
+
+def lock_source(source_ref):
+    """One at a time per reference, until the transaction ends: its purge, or storing something from it.
+
+    A purge cannot see what is stored but not yet committed, and there may be no row to
+    lock. So whoever stores text takes this lock and then asks is_redacted_source. It comes
+    before the locks on activities and proposals. SQLite has one writer at a time anyway.
+    """
+    if connection.vendor != 'postgresql':
+        return
+    ref = canonical_message_id(source_ref) or source_ref
+    digest = hashlib.sha256(f'agent_inbox.source:{ref}'.encode('utf-8', 'replace')).digest()
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(%s)', [int.from_bytes(digest[:8], 'big', signed=True)])
 
 
 def _empty_counts():
@@ -86,6 +109,7 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
     now = timezone.now()
     forms = _ref_forms(ref)
     with transaction.atomic():
+        lock_source(ref)
         _, created = RedactedSource.objects.get_or_create(
             source_system=source_system, source_ref=ref, defaults={'reason': reason},
         )
@@ -110,7 +134,7 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
         )
         _lock_in_order(citing)
         review = []
-        for proposal in _in_lock_order(citing):  # read again: one may have been decided before it was locked
+        for proposal in in_lock_order(citing):  # read again: one may have been decided before it was locked
             changed = _redact_proposal(proposal, now, counts)
             # Undoing takes the text out of the notes or retires the record, but the record's history
             # keeps it, and so does a retired contact or task.
@@ -144,7 +168,7 @@ def _record_id(proposal):
     return proposal.target_id or proposal.applied_record_id
 
 
-def _in_lock_order(proposals):
+def in_lock_order(proposals):
     """Locked newest first, as every other place that locks several proposals does (the model's ordering)."""
     return proposals.select_for_update().order_by('-created_at', 'pk')
 
@@ -168,7 +192,7 @@ def _lock_in_order(citing):
         wanted.add(proposal.pk)
         if proposal.kind != 'task' and _record_id(proposal):
             wanted.update(_old_copies(proposal).values_list('pk', flat=True))
-    list(_in_lock_order(ChangeProposal.objects.filter(pk__in=wanted)).values_list('pk', flat=True))
+    list(in_lock_order(ChangeProposal.objects.filter(pk__in=wanted)).values_list('pk', flat=True))
 
 
 def _clear_copied_notes(proposal):
@@ -185,8 +209,7 @@ def _clear_copied_notes(proposal):
 
 def redact_if_purged(proposal):
     """Blank a proposal that was just undone when its source was purged before. The caller saves it."""
-    activity = proposal.activity
-    if (activity is not None and activity.is_redacted) or is_redacted_source(proposal.evidence_source_ref):
+    if rests_on_purged(proposal):
         _redact_proposal(proposal, timezone.now(), _empty_counts())
 
 

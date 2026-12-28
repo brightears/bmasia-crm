@@ -142,7 +142,9 @@ def test_two_agents_writing_one_field_at_once_never_overwrite_unseen(agent, othe
     assert ChangeProposal.objects.filter(status='auto_applied').count() == len(rows)
     assert ChangeProposal.objects.count() == THREADS
     others = ChangeProposal.objects.exclude(status='auto_applied')
-    assert not others.exclude(status='superseded').exclude(status='proposed', wait_code='conflict').exists()
+    # record_changed: it had read the record before another one was applied, and was stored after that.
+    assert not others.exclude(status='superseded').exclude(
+        status='proposed', wait_code__in=['conflict', 'record_changed']).exists()
 
 
 @pytest.fixture
@@ -399,3 +401,118 @@ def test_a_purge_that_loses_a_real_deadlock_tries_again(agent, company, monkeypa
     assert len(tries) == 2
     assert not UnfinishedRedaction.objects.exists()
     assert not ChangeProposal.objects.exclude(evidence_quote='').exists()
+
+
+# ------------------------------------------------------------------ written while its source is purged
+
+
+WRITTEN = 'The lobby closes in May'
+PURGED_REF = 'race-purge@mail.example.com'
+MOMENTS = ['the purge is finished', 'the purge is under way', 'the write is under way']
+
+
+def _purge_while(write, moment, monkeypatch, module, last_check):
+    """Purge PURGED_REF while ``write`` is between ``last_check`` and its commit. Returns what write raised."""
+    from django.db import transaction
+
+    from agent_inbox import redaction
+    from agent_inbox.validation import ServiceError
+    checked, purging, purged, written = (threading.Event() for _ in range(4))
+    check, redact, refusals = getattr(module, last_check), redaction._redact_proposal, []
+
+    def then_the_purge_comes(*args):
+        answer = check(*args)
+        if moment != 'the write is under way':
+            checked.set()
+            (purged if moment == 'the purge is finished' else purging).wait(10)
+        return answer
+
+    def redact_slowly(*args):  # every citing suggestion has been read by now
+        if moment == 'the purge is under way':
+            purging.set()
+            written.wait(1)
+        return redact(*args)
+    monkeypatch.setattr(module, last_check, then_the_purge_comes)
+    monkeypatch.setattr(redaction, '_redact_proposal', redact_slowly)
+
+    def writer():
+        try:
+            with transaction.atomic():
+                write()
+                if moment == 'the write is under way':
+                    checked.set()
+                    purged.wait(1)
+        except ServiceError as error:
+            refusals.append((error.status, error.code))
+        finally:
+            written.set()
+
+    def purger():
+        assert checked.wait(10)
+        redaction.redact_for_source('gmail', PURGED_REF)
+        purged.set()
+    _in_threads(writer, purger)
+    assert refusals == ([] if moment == 'the write is under way' else [(409, 'source_redacted')])
+
+
+def _names_the_source(company, patch):
+    return {'kind': 'field_update', 'target_collection': 'company', 'target_id': str(company.pk), 'patch': patch,
+            'evidence_quote': WRITTEN, 'evidence_source_system': 'gmail', 'evidence_source_ref': PURGED_REF}
+
+
+def _another_one_cites_it(agent, company):
+    create_proposal(agent, _names_the_source(company, {'phone': '+66 2 111 2222'}), via='rest')
+
+
+@pytest.mark.parametrize('moment', MOMENTS)
+@pytest.mark.parametrize('linked', [True, False], ids=['linked', 'reference only'])
+def test_a_suggestion_made_during_the_purge_keeps_no_text(agent, company, monkeypatch, linked, moment):
+    from agent_inbox import proposals
+    if linked or moment == 'the purge is under way':
+        _another_one_cites_it(agent, company)
+    body = _names_the_source(company, {'website': 'https://closes-in-may.example.com'})
+    if linked:
+        body['activity_id'] = str(record_activity(agent, activity_body(
+            company, source_ref=PURGED_REF, body=WRITTEN), via='rest')[0].pk)
+    _purge_while(lambda: create_proposal(agent, body, via='rest'), moment, monkeypatch,
+                 proposals, '_existing_outcome')
+    assert not ChangeProposal.objects.exclude(evidence_quote='', patch={}).exists()
+
+
+@pytest.mark.parametrize('moment', MOMENTS)
+def test_a_message_recorded_during_its_purge_keeps_no_text(agent, company, monkeypatch, moment):
+    from agent_inbox import activities
+    _another_one_cites_it(agent, company)
+    body = activity_body(company, source_ref=PURGED_REF, body=WRITTEN)
+    _purge_while(lambda: record_activity(agent, body, via='rest'), moment, monkeypatch, activities, '_source_check')
+    assert not Activity.objects.exclude(body='', summary='').exists()
+
+
+def test_reopening_and_a_purge_do_not_block_each_other(agent, person, company, monkeypatch):
+    """The rejected suggestion is older than its open twin, and a purge takes the newer one first."""
+    from agent_inbox import proposals, redaction
+    body = _names_the_source(company, {'website': 'https://closes-in-may.example.com'})
+    rejected = create_proposal(agent, body, via='rest')[0]
+    client = session_client(person)
+    reply = client.post(f'{PROPOSALS}{rejected.pk}/reject/', {'reason': 'No', 'seen_version': seen_of(rejected.pk)},
+                        format='json')
+    assert reply.status_code == 200
+    create_proposal(make_user('second-person'), body, via='ui')  # a person may raise it again
+    wanted = {'note': 'Yes', 'seen_version': seen_of(rejected.pk)}
+    holding, purged = threading.Event(), threading.Event()
+    check, replies = proposals._require_person, []
+
+    def with_the_lock(request, proposal=None, **kwargs):
+        if proposal is not None:
+            holding.set()
+            purged.wait(1)
+        return check(request, proposal, **kwargs)
+    monkeypatch.setattr(proposals, '_require_person', with_the_lock)
+
+    def purge():
+        assert holding.wait(10)
+        redaction.redact_for_source('gmail', PURGED_REF)
+        purged.set()
+    _in_threads(lambda: replies.append(client.post(f'{PROPOSALS}{rejected.pk}/reopen/', wanted, format='json')), purge)
+    assert (replies[0].status_code, replies[0].json()['code']) == (409, 'duplicate_open')
+    assert not ChangeProposal.objects.exclude(patch={}).exists()

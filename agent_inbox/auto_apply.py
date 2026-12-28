@@ -76,6 +76,7 @@ _FIXED_DETAIL = {
     SWITCHED_OFF: 'Automatic changes are switched off, so a person decides.',
     'not_an_agent': 'This account is not on the list of agents whose changes are applied automatically.',
     'untrusted_evidence': 'It does not rest on a message the CRM read from its source itself.',
+    'source_redacted': 'The source message was deleted and its text is still being removed here.',
     'recorder_has_token': 'The account that stored the message has an API token, so it does not count as the '
                           "CRM's own mail reader. Remove the token.",
     'not_inbound': 'The message was not sent to us, and a new contact detail has to come from the client.',
@@ -519,6 +520,8 @@ def _apply_now(proposal_id, user_id):
     proposal = _locked(proposal_id)
     if proposal.status != OPEN_STATUS:
         return
+    if redaction.rests_on_purged(proposal):
+        raise _Wait('source_redacted')
     model, serializer_class = _collection(proposal.target_collection)
     updating = proposal.kind in policy.UPDATE_KINDS
     if updating:
