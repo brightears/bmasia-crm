@@ -1407,6 +1407,10 @@ def reject(request, proposal_id, body):
     return proposal
 
 
+def _duplicate_open():
+    return ServiceError(409, 'duplicate_open', 'The same change is already waiting for review')
+
+
 def reopen(request, proposal_id, body):
     """A person reopens a rejected proposal, with a note."""
     _require_person(request)
@@ -1416,7 +1420,7 @@ def reopen(request, proposal_id, body):
     with transaction.atomic():
         # Together with its open twins, so that they are locked in the usual order.
         same = ChangeProposal.objects.filter(pk=proposal_id).values('fingerprint')
-        rows = list(in_lock_order(ChangeProposal.objects.filter(
+        list(in_lock_order(ChangeProposal.objects.filter(
             Q(pk=proposal_id) | Q(fingerprint__in=same, status=OPEN_STATUS))))
         proposal = _locked(proposal_id)
         if proposal.status == OPEN_STATUS and _is_due(proposal):
@@ -1433,9 +1437,11 @@ def reopen(request, proposal_id, body):
                 raise ServiceError(409, 'source_redacted', 'The source message was deleted, so there is nothing '
                                                            'left to decide')
             # An open twin past its expiry no longer counts as waiting for review.
-            twins = [row for row in rows if row.pk != proposal.pk]
+            # Read again: the same change may have been raised while this waited for the lock.
+            twins = list(ChangeProposal.objects.filter(
+                fingerprint=proposal.fingerprint, status=OPEN_STATUS).exclude(pk=proposal.pk))
             if [twin for twin in twins if not _store_expired_if_due(twin)]:
-                raise ServiceError(409, 'duplicate_open', 'The same change is already waiting for review')
+                raise _duplicate_open()
             _history(proposal, 'reopened', request, note)
             proposal.status = OPEN_STATUS
             proposal.reviewer = None
@@ -1443,7 +1449,15 @@ def reopen(request, proposal_id, body):
             proposal.reviewed_at = None
             proposal.decision_note = ''
             proposal.expires_at = timezone.now() + timedelta(days=policy.proposal_expiry_days())
-            proposal.save()
+            try:
+                with transaction.atomic():
+                    proposal.save()
+            except IntegrityError:
+                # Raised again since that read: only one of the same change can be open.
+                if not ChangeProposal.objects.filter(
+                        fingerprint=proposal.fingerprint, status=OPEN_STATUS).exclude(pk=proposal.pk).exists():
+                    raise
+                raise _duplicate_open() from None
     if expired:
         raise _expired_error()
     return proposal

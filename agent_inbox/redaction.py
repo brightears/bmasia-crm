@@ -84,6 +84,12 @@ def lock_source(source_ref):
     A purge cannot see what is stored but not yet committed, and there may be no row to
     lock. So whoever stores text takes this lock and then asks is_redacted_source. It comes
     before the locks on activities and proposals. SQLite has one writer at a time anyway.
+
+    Each message has its own lock, held to the end of the outermost transaction. A caller
+    must not store from several messages (record_activity, create_proposal) in one transaction
+    of its own, unless it takes them in sorted order of their references: two callers in
+    opposite order deadlock. A transaction per message is better: even in sorted order the
+    suggestions it already holds can be the ones that a purge of the next message waits for.
     """
     if connection.vendor != 'postgresql':
         return

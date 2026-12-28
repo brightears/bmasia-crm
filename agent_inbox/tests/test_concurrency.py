@@ -516,3 +516,55 @@ def test_reopening_and_a_purge_do_not_block_each_other(agent, person, company, m
     _in_threads(lambda: replies.append(client.post(f'{PROPOSALS}{rejected.pk}/reopen/', wanted, format='json')), purge)
     assert (replies[0].status_code, replies[0].json()['code']) == (409, 'duplicate_open')
     assert not ChangeProposal.objects.exclude(patch={}).exists()
+
+
+@pytest.mark.parametrize('moment', ['while the reopen waits for the lock', 'just before the reopen is saved'])
+def test_the_same_change_raised_during_a_reopen_is_a_duplicate_not_an_error(
+        agent, person, company, monkeypatch, moment):
+    import time
+
+    from django.db import transaction
+
+    from agent_inbox import proposals
+    body = _names_the_source(company, {'website': 'https://closes-in-may.example.com'})
+    rejected, second = create_proposal(agent, body, via='rest')[0], make_user('second-person')
+    client, path = session_client(person), f'{PROPOSALS}{rejected.pk}'
+    assert client.post(f'{path}/reject/', {'reason': 'No', 'seen_version': seen_of(rejected.pk)},
+                       format='json').status_code == 200
+    wanted, replies = {'note': 'Yes', 'seen_version': seen_of(rejected.pk)}, []
+    go, raised, history = threading.Event(), threading.Event(), proposals._history
+
+    def just_before_the_save(*args):
+        go.set()
+        assert raised.wait(10)
+        return history(*args)
+
+    def reopen():
+        if moment == 'while the reopen waits for the lock':
+            assert go.wait(10)
+        replies.append(client.post(f'{path}/reopen/', wanted, format='json'))
+
+    def raise_it_again():
+        if moment == 'just before the reopen is saved':
+            assert go.wait(10)
+            create_proposal(second, body, via='ui')
+            raised.set()
+            return
+        with transaction.atomic():
+            ChangeProposal.objects.select_for_update().get(pk=rejected.pk)
+            go.set()
+            with connection.cursor() as cursor:
+                for _ in range(500):
+                    cursor.execute('SELECT count(*) FROM pg_locks WHERE NOT granted')
+                    if cursor.fetchone()[0]:
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise AssertionError('the reopen never waited')
+            create_proposal(second, body, via='ui')
+    if moment == 'just before the reopen is saved':
+        monkeypatch.setattr(proposals, '_history', just_before_the_save)
+    _in_threads(reopen, raise_it_again)
+    assert (replies[0].status_code, replies[0].json().get('code')) == (409, 'duplicate_open')
+    rejected.refresh_from_db()
+    assert rejected.status == 'rejected' and ChangeProposal.objects.filter(status='proposed').count() == 1
