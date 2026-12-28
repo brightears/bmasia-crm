@@ -85,14 +85,19 @@ class ChangeProposalSerializer(serializers.ModelSerializer):
             'proposer_username', 'proposer_kind', 'proposed_via', 'model', 'prompt_version', 'confidence',
             'status', 'fingerprint', 'batch_key', 'reviewer_username', 'reviewed_at', 'decision_note',
             'history', 'conflicts_with', 'warnings', 'target_changed_at', 'last_apply_error', 'applied_record_id',
-            'applied_audit_id', 'superseded_by_id', 'expires_at', 'created_at', 'updated_at',
+            'applied_audit_id', 'wait_code', 'wait_detail', 'click_reasons', 'auto_applied_at', 'undone_by_username',
+            'undone_at', 'undo_note', 'undo_audit_id', 'superseded_by_id', 'expires_at', 'created_at', 'updated_at',
         ]
         read_only_fields = fields
 
     def to_representation(self, instance):
-        from agent_inbox.proposals import effective_status, stored_state, target_state_reason, watched_fields
+        from agent_inbox.proposals import (
+            effective_status, shown_values, stored_state, target_state_reason, watched_fields,
+        )
         data = super().to_representation(instance)
         data['status'] = effective_status(instance)
+        if self.context.get('hide_private_from') is None:  # an agent reads the record itself
+            data['current_values'] = shown_values(instance, self.context.get('current_notes'))
         # present | inactive | moved | missing for an update; duplicate | no_duplicate for a new contact.
         data['target_state'] = stored_state(instance)
         data['target_state_reason'] = target_state_reason(instance)

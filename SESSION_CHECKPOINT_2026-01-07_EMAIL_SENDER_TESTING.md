@@ -125,7 +125,7 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" \
 ### Via API (Admin)
 ```bash
 # Get token
-TOKEN=$(curl -s -X POST -d '{"username":"admin","password":"bmasia123"}' \
+TOKEN=$(curl -s -X POST -d '{"username":"admin","password":"[password removed]"}' \
   "https://bmasia-crm.onrender.com/api/v1/auth/login/" | jq -r '.access')
 
 # Test specific user's SMTP

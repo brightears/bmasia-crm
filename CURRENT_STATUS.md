@@ -40,7 +40,7 @@ The BMAsia CRM is now a fully functional sales and revenue management system wit
 
 ### Login Credentials
 - **Username**: admin
-- **Password**: bmasia123
+- **Password**: [password removed]
 
 ## 📊 Completed Phases
 

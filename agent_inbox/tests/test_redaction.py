@@ -77,13 +77,13 @@ def test_redaction_removes_the_message_text_everywhere_it_was_copied(captured, c
         assert (proposal.evidence_quote, proposal.rationale, proposal.evidence_source_url,
                 proposal.decision_note) == ('', '', '', ''), key
         assert all(not entry.get('note') for entry in proposal.history), key
-    assert rows['note_open'].patch == {} and rows['note_rejected'].patch == {}
+    assert rows['note_open'].patch == rows['note_rejected'].patch == rows['open'].patch == {}
     assert rows['note_applied'].patch == {'notes': 'Reception moved'}
     assert (rows['open'].status, rows['note_open'].status) == ('superseded', 'superseded')
     assert rows['note_rejected'].status == 'rejected' and rows['note_applied'].status == 'accepted'
     assert result['applied_text_to_review'] == [{
         'proposal_id': str(rows['note_applied'].pk), 'target_collection': 'company', 'target_id': str(company.pk),
-        'audit_id': str(rows['note_applied'].applied_audit_id),
+        'audit_id': str(rows['note_applied'].applied_audit_id), 'undo_audit_id': '',
     }]
     stored = json.dumps([
         {k: v for k, v in row.__dict__.items() if not k.startswith('_')} for row in

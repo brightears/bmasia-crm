@@ -41,7 +41,7 @@ def test_unrelated_google_named_hosts_still_warn(url):
 
 def test_the_allowlist_says_what_the_server_supports(person):
     data = jwt_client(person).get(f'{PROPOSALS}allowlist/').json()
-    assert data['supports'] == ['acknowledge_inactive', 'target_states']
+    assert data['supports'] == ['acknowledge_inactive', 'target_states', 'undo']
     assert data['target_states'] == {
         'acceptable': ['no_duplicate', 'present'],
         'needs_acknowledgement': {'inactive': 'acknowledge_inactive'},

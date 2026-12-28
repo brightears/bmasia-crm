@@ -701,6 +701,7 @@ ACTION_RULES = {
     ('change-proposals', 'accept_with_edits'): 'rule: reviewer on the website',
     ('change-proposals', 'reject'): 'rule: reviewer on the website',
     ('change-proposals', 'reopen'): 'rule: reviewer on the website',
+    ('change-proposals', 'undo'): 'rule: reviewer on the website',
     # users
     ('users', 'change_password'): 'own-account', ('users', 'me'): 'own-account',
     ('users', 'test_smtp'): 'own-account', ('users', 'update_smtp'): 'own-account',

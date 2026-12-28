@@ -13,22 +13,19 @@ Examples:
 - `/test-api contracts` - Test contracts list
 
 ## Steps
-1. Get fresh authentication token:
+Never log in with a password written down in this repository, and don't ask for one in the chat.
+
+1. Without a login, check that the endpoint exists and is protected:
 ```bash
-curl -s -X POST -H "Content-Type: application/json" -d '{"username":"admin","password":"bmasia123"}' "https://bmasia-crm.onrender.com/api/v1/auth/login/"
+curl -s -o /dev/null -w "%{http_code}\n" "https://bmasia-crm.onrender.com/api/v1/{endpoint}/"
 ```
+Expected: 401. A 404 means the address is wrong, a 500 means the backend has an error.
 
-2. Extract access token from response
+2. To see the data, ask Norbert to sign in on https://bmasia-crm-frontend.onrender.com and open the page
+   that uses the endpoint. Only look; don't change or send anything.
 
-3. Call the specified endpoint:
-```bash
-curl -s -H "Authorization: Bearer {token}" "https://bmasia-crm.onrender.com/api/v1/{endpoint}/"
-```
-
-4. Parse and display results:
-   - Show count of items
-   - Show first few items as sample
-   - Report any errors
+3. Report the status code, what the page showed, and any errors. If nobody signed in, say that the data
+   was not checked.
 
 ## Common Endpoints
 | Endpoint | Description |

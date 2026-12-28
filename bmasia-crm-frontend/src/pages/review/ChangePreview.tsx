@@ -108,9 +108,11 @@ interface ChangePreviewProps {
   valuesFollowTarget?: boolean;
 }
 
-/** What would change: before → after for updates, the new record's fields, or the note text to add. */
+/** What would change, or did: before → after for updates, the new record's fields, or the note text. */
 const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName, valuesFollowTarget = false }) => {
   const entries = Object.entries(p.patch || {});
+  // Applied without a person: nothing here is a suggestion any more.
+  const automatic = p.status === 'auto_applied' || p.status === 'undone';
   // Later backends name the fields they compare; anything else shown is context only.
   const watched = Array.isArray(p.watched_fields) ? p.watched_fields : null;
   const contextKeys =
@@ -128,7 +130,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
     return (
       <Box>
         <Typography variant="overline" color="text.secondary">
-          Text to add to the notes
+          {automatic ? 'Text added to the notes' : 'Text to add to the notes'}
         </Typography>
         <Box
           data-testid="note-text"
@@ -144,7 +146,14 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
         </Box>
         <ValueWarnings proposal={p} field="notes" value={text} />
         <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
-          {watched ? (
+          {automatic ? (
+            <span data-testid="note-wording">
+              {p.status === 'undone'
+                ? 'This was added below the notes and taken out again when it was undone.'
+                : 'This was added below the notes that were there, which stayed as they were.'}
+              {existing ? ' Notes before it was added:' : ' There were no notes before.'}
+            </span>
+          ) : watched ? (
             <span data-testid="note-wording">
               This is added to the notes as they are when you accept; the existing notes stay as they are.
               {existing
@@ -185,7 +194,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
                     scope="row"
                     sx={{ width: { xs: '38%', sm: '30%' }, color: 'text.secondary', verticalAlign: 'top' }}
                   >
-                    {fieldLabel(key)}
+                    {fieldLabel(key, p.kind)}
                   </TableCell>
                   <TableCell sx={{ verticalAlign: 'top' }}>
                     <Proposed value={text} />
@@ -215,7 +224,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
               {p.status !== 'proposed' ? 'Before' : isNow ? 'Now' : 'When suggested'}
             </TableCell>
             <TableCell sx={{ width: { xs: '36%', sm: '38%' } }}>
-              {p.status === 'edited' ? 'Applied' : 'Suggested'}
+              {p.status === 'edited' || automatic ? 'Applied' : 'Suggested'}
             </TableCell>
           </TableRow>
         </TableHead>
@@ -226,14 +235,18 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
             return (
               <TableRow key={key} data-testid={`change-row-${key}`}>
                 <TableCell component="th" scope="row" sx={{ color: 'text.secondary', verticalAlign: 'top' }}>
-                  {fieldLabel(key)}
+                  {fieldLabel(key, p.kind)}
                   {watched && (
                     <Typography variant="caption" component="div" data-testid={`row-role-${key}`}>
                       {!watched.includes(key)
                         ? 'Context, not compared'
                         : displayValue(p.current_values?.[key]) === displayValue(value)
                           ? 'Already this value'
-                          : 'Will change'}
+                          : p.status === 'undone'
+                            ? 'Changed, then undone'
+                            : automatic
+                              ? 'Changed'
+                              : 'Will change'}
                     </Typography>
                   )}
                 </TableCell>
@@ -261,7 +274,7 @@ const ChangePreview: React.FC<ChangePreviewProps> = ({ proposal: p, relatedName,
           {contextKeys.map((key) => (
             <TableRow key={`context-${key}`} data-testid={`context-row-${key}`}>
               <TableCell component="th" scope="row" sx={{ color: 'text.secondary', verticalAlign: 'top' }}>
-                {fieldLabel(key)}
+                {fieldLabel(key, p.kind)}
                 <Typography variant="caption" component="div">
                   Context, not changed by this suggestion
                 </Typography>

@@ -145,7 +145,7 @@ if os.environ.get('DATABASE_URL'):
 ```bash
 # Login test
 curl -X POST -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' \
+  -d '{"username":"admin","password":"[password removed]"}' \
   "https://bmasia-crm.onrender.com/api/v1/auth/login/"
 ```
 **Result**: Valid JWT tokens received, user object returned
@@ -272,7 +272,7 @@ All other fixes were environment variable and configuration changes.
 ```bash
 # Check login
 curl -X POST -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' \
+  -d '{"username":"admin","password":"[password removed]"}' \
   "https://bmasia-crm.onrender.com/api/v1/auth/login/"
 
 # Check environment variables
@@ -324,7 +324,7 @@ git pull origin main
 
 ### Admin Access
 - **Username**: admin
-- **Password**: bmasia123
+- **Password**: [password removed]
 - **Email**: admin@bmasiamusic.com
 
 ### Render Services

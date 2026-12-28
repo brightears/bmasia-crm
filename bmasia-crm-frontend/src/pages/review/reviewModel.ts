@@ -21,6 +21,7 @@ export const COLLECTION_LABEL: Record<string, string> = {
   company: 'Company',
   contact: 'Contact',
   task: 'Task',
+  opportunity: 'Opportunity',
 };
 
 export const PROPOSER_KIND_LABEL: Record<string, string> = {
@@ -58,6 +59,8 @@ export const STATUS_LABEL: Record<ProposalStatus, string> = {
   expired: 'Expired',
   superseded: 'Superseded',
   failed: 'Failed',
+  auto_applied: 'Applied automatically',
+  undone: 'Undone',
 };
 
 export const STATUS_TONE: Record<ProposalStatus, 'success' | 'error' | 'warning' | 'default' | 'info'> = {
@@ -68,6 +71,8 @@ export const STATUS_TONE: Record<ProposalStatus, 'success' | 'error' | 'warning'
   expired: 'default',
   superseded: 'default',
   failed: 'warning',
+  auto_applied: 'success',
+  undone: 'default',
 };
 
 export const EVIDENCE_LABEL: Record<EvidenceState, string> = {
@@ -108,10 +113,21 @@ const FIELD_LABEL: Record<string, string> = {
   related_contact: 'Linked contact',
   related_contract: 'Linked contract',
   related_opportunity: 'Linked opportunity',
+  stage: 'Stage',
+  follow_up_date: 'Follow-up date',
+  expected_value: 'Expected value',
+  currency: 'Currency',
+  actual_close_date: 'Closing date',
+  lost_reason: 'Reason lost',
+  legal_entity_name: 'Legal company name',
+  tax_id: 'Tax ID',
+  billing_entity: 'Billing entity',
 };
 
-export const fieldLabel = (key: string): string =>
-  FIELD_LABEL[key] || key.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+/** `kind` is the proposal's: the title of a task is not a job title. */
+export const fieldLabel = (key: string, kind?: string): string =>
+  (kind === 'task' && key === 'title' ? 'Task title' : FIELD_LABEL[key]) ||
+  key.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 export const kindLabel = (kind: string) => KIND_LABEL[kind] || kind;
 
@@ -130,7 +146,7 @@ export const formatDateTime = (value?: string | null): string => {
 export interface FieldRule {
   maxLength?: number;
   multiline?: boolean;
-  kind?: 'email' | 'url' | 'choice' | 'datetime' | 'uuid' | 'contact_phone';
+  kind?: 'email' | 'url' | 'choice' | 'date' | 'datetime' | 'uuid' | 'contact_phone';
   choices?: string[];
   hint?: string;
 }
@@ -154,6 +170,27 @@ const RULES: Record<string, Record<string, FieldRule>> = {
     state: { maxLength: 100 },
     postal_code: { maxLength: 20 },
     country: { maxLength: 100 },
+    legal_entity_name: { maxLength: 255 },
+    tax_id: { maxLength: 50 },
+    billing_entity: {
+      kind: 'choice',
+      choices: ['BMAsia Limited', 'BMAsia (Thailand) Co., Ltd.'],
+    },
+  },
+  opportunity: {
+    stage: {
+      kind: 'choice',
+      choices: ['Contacted', 'Quotation Sent', 'Contract Sent', 'Won', 'Lost'],
+    },
+    follow_up_date: { kind: 'date', hint: 'Year-month-day, e.g. 2027-02-01.' },
+    actual_close_date: {
+      kind: 'date',
+      hint: 'Year-month-day, e.g. 2027-02-01.',
+    },
+    lost_reason: {
+      kind: 'choice',
+      choices: ['no_reply', 'competitor', 'price', 'project_stopped', 'requirement', 'declined', 'other'],
+    },
   },
   contact: {
     ...COMMON,
@@ -236,6 +273,8 @@ export const validateValue = (collection: string, key: string, value: string): s
       return safeHttpUrl(text) ? null : 'Must start with http:// or https://.';
     case 'choice':
       return rule.choices?.includes(text) ? null : `One of: ${rule.choices?.join(', ')}.`;
+    case 'date':
+      return /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text)) ? null : 'Not a date.';
     case 'datetime':
       return Number.isNaN(new Date(text).getTime()) ? 'Not a date and time.' : null;
     case 'uuid':
@@ -562,8 +601,8 @@ export const cardActions = (p: ChangeProposal, s: CardState): CardActions => {
 
 // ------------------------------------------------------------------ URL state
 
-export type ReviewTab = 'open' | 'look' | 'decided';
-export const TABS: ReviewTab[] = ['open', 'look', 'decided'];
+export type ReviewTab = 'open' | 'look' | 'decided' | 'auto';
+export const TABS: ReviewTab[] = ['open', 'look', 'decided', 'auto'];
 export type ReviewSort = 'newest' | 'expiring';
 
 /** Tab and filters kept in the URL. The proposer filter stays in the page, so no user name goes into the URL. */
@@ -615,5 +654,25 @@ export const REJECT_REASONS = [
   'Duplicate of another suggestion',
   'Not worth recording',
 ];
+
+export const UNDO_REASONS = ['Wrong record', 'The value is wrong', 'The evidence does not support it'];
+
+/** Whether this server can list automatic changes and undo them. */
+export const supportsUndo = (settings: ReviewSettings | null | undefined): boolean =>
+  Boolean(settings?.supports?.includes('undo'));
+
+/** What Undo will do, in one or two sentences. */
+export const undoEffect = (p: ChangeProposal): string => {
+  switch (p.kind) {
+    case 'new_contact':
+      return 'The contact was added as inactive and stays inactive; a line in its notes says it was undone. It is not deleted, and anything that already points to it, such as a task, still does. If it was edited or activated since, nothing happens and you are told.';
+    case 'task':
+      return 'The task is cancelled, not deleted. If it was edited since, nothing happens and you are told.';
+    case 'note':
+      return 'The added text is taken out of the notes. If the notes were edited since, nothing happens and you are told.';
+    default:
+      return 'The earlier values are put back on this record. Emails or documents that already used the new values are not changed. If the values were changed again since, nothing happens and you are told.';
+  }
+};
 
 export const CONFLICT_REJECT_REASON = 'Another suggestion for the same field was chosen';

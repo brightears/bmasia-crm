@@ -242,7 +242,7 @@ const handleBulkActivate = async () => {
 # 1. Get JWT token (adjust credentials as needed)
 TOKEN=$(curl -X POST https://bmasia-crm.onrender.com/api/v1/login/ \
   -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' | jq -r '.access')
+  -d '{"username":"admin","password":"[password removed]"}' | jq -r '.access')
 
 # 2. Get template IDs
 curl -X GET https://bmasia-crm.onrender.com/api/v1/email-templates/ \

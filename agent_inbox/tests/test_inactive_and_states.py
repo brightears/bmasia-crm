@@ -3,6 +3,7 @@ import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
+from agent_inbox.policy import NOTES_NOT_KEPT
 from agent_inbox.models import ChangeProposal
 from agent_inbox.proposals import create_proposal, seen_version
 from agent_inbox.tests.conftest import PROPOSALS, decide, jwt_client, seen_of, token_client
@@ -168,7 +169,7 @@ def test_a_missing_target_stores_missing_with_its_reason(agent, person, contact)
 @pytest.mark.parametrize('when', ['read', 'accept'])
 def test_a_state_change_keeps_a_notes_context(agent, person, contact, when):
     note = create_proposal(agent, _note(contact, 'contact'), via='rest')[0]
-    assert note.current_values == {'notes': 'Prefers email'}
+    assert note.current_values == {'notes': NOTES_NOT_KEPT}
     seen = seen_of(note.pk)
     Contact.objects.filter(pk=contact.pk).update(is_active=False)
     if when == 'read':
@@ -176,7 +177,9 @@ def test_a_state_change_keeps_a_notes_context(agent, person, contact, when):
     else:
         assert decide(jwt_client(person), note.pk, 'accept', seen_version=seen).json()['code'] == 'record_changed'
     row = _row(note)
-    assert row.target_state == 'inactive' and row.current_values == {'notes': 'Prefers email'}
+    assert row.target_state == 'inactive' and row.current_values == {'notes': NOTES_NOT_KEPT}
+    shown = jwt_client(person).get(f'{PROPOSALS}{note.pk}/').json()
+    assert shown['current_values'] == {'notes': 'Prefers email'}
 
 
 # ------------------------------------------------------------------ an agent's REST read changes nothing

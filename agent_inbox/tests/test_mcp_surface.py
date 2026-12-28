@@ -80,7 +80,7 @@ def test_each_switch_controls_its_own_part(switches):
 def test_the_proposal_tool_keeps_direct_corrections_with_update_record(switches):
     switches(True, True)
     description = server._tool_manager.get_tool('propose_change').description
-    assert 'Never applied automatically' in description
+    assert 'Read "outcome" in the reply' in description and 'never guess a value' in description
     assert 'Keep using update_record for changes you are already allowed to make' in description
     assert 'Do not call update_record' not in description
 

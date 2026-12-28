@@ -155,7 +155,7 @@ Set all email variables using the [Environment Variable Solution](#problem-varia
 ```bash
 # Test email sending
 TOKEN=$(curl -s -X POST -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' \
+  -d '{"username":"admin","password":"[password removed]"}' \
   "https://bmasia-crm.onrender.com/api/v1/auth/login/" | \
   python3 -c "import sys, json; print(json.load(sys.stdin)['access'])")
 
@@ -280,7 +280,7 @@ curl -s -H "Authorization: Bearer rnd_REDACTED_revoked" \
 **Test Login**:
 ```bash
 curl -X POST -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' \
+  -d '{"username":"admin","password":"[password removed]"}' \
   "https://bmasia-crm.onrender.com/api/v1/auth/login/" | python3 -m json.tool
 ```
 

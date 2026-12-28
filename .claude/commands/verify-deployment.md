@@ -4,27 +4,24 @@ Comprehensive verification that both backend and frontend are working correctly.
 
 ## Verification Steps
 
+Never log in with a password written down in this repository, and don't ask for one in the chat.
+
 ### 1. Backend Health Check
 ```bash
-curl -s "https://bmasia-crm.onrender.com/api/v1/" | head -100
+curl -s -o /dev/null -w "%{http_code}\n" "https://bmasia-crm.onrender.com/healthz/"
 ```
-Expected: API responds with available endpoints
+Expected: 200. This only says that the backend is up, not which version runs.
 
-### 2. Authentication Test
+### 2. Login Is Required
 ```bash
-curl -s -X POST -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"bmasia123"}' \
-  "https://bmasia-crm.onrender.com/api/v1/auth/login/"
+curl -s -o /dev/null -w "%{http_code}\n" "https://bmasia-crm.onrender.com/api/v1/companies/"
 ```
-Expected: Returns access token
+Expected: 401
 
-### 3. Database Connectivity
-Using the token, test a database query:
-```bash
-curl -s -H "Authorization: Bearer {token}" \
-  "https://bmasia-crm.onrender.com/api/v1/companies/"
-```
-Expected: Returns company list (may be empty)
+### 3. Sign-in and Database
+Ask Norbert to sign in on https://bmasia-crm-frontend.onrender.com and open the companies list. Only look;
+don't change or send anything.
+Expected: The list loads. If nobody signed in, report this step as not checked.
 
 ### 4. Frontend Loads
 ```bash
@@ -45,8 +42,8 @@ Test that frontend can reach backend:
 Deployment Verification Report
 ==============================
 ✓ Backend API responding
-✓ Authentication working
-✓ Database connected
+✓ Login required
+✓ Sign-in and database working (or: not checked)
 ✓ Frontend loading
 ✓ Static assets served
 ✓ CORS configured
