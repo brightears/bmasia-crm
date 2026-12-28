@@ -24,6 +24,7 @@ from agent_inbox.models import (
     PARTICIPANT_NAME_MAX, PARTICIPANT_ROLES, PARTICIPANTS_MAX, REASON_MAX, SOURCE_REF_MAX,
     SOURCE_SYSTEM_CHOICES, SOURCE_URL_MAX, SUMMARY_MAX, Activity,
 )
+from agent_inbox.redaction import is_redacted_source, lock_source
 from agent_inbox.validation import (
     ServiceError, bad, choice, key_field, optional_uuid, past_datetime,
     payload_sha256, source_ref_field, strict_object, text_field, url_field,
@@ -117,8 +118,6 @@ def _flag(body, key):
 
 
 def _refuse_redacted(values):
-    from agent_inbox.redaction import is_redacted_source
-
     if values['source_ref'] and is_redacted_source(values['source_ref']):
         raise ServiceError(
             409, 'source_redacted',
@@ -194,6 +193,9 @@ def record_activity(user, body, *, via):
 
     try:
         with transaction.atomic():
+            if values['source_ref']:
+                lock_source(values['source_ref'])
+                _refuse_redacted(values)  # again: it may have been purged since
             if displaced is not None:
                 displaced = Activity.objects.select_for_update().get(pk=displaced.pk)
                 displaced.is_void = True

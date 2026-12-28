@@ -1,7 +1,7 @@
 """Read-only admin views. Decisions are made through the API, never in the admin."""
 from django.contrib import admin
 
-from agent_inbox.models import Activity, ChangeProposal, ProposalRefusal
+from agent_inbox.models import Activity, ChangeProposal, ProposalRefusal, UnfinishedRedaction
 
 
 class _ReadOnlyAdmin(admin.ModelAdmin):
@@ -44,3 +44,9 @@ class ChangeProposalAdmin(_ReadOnlyAdmin):
 class ProposalRefusalAdmin(_ReadOnlyAdmin):
     list_display = ('created_at', 'proposer', 'code')
     list_filter = ('code',)
+
+
+@admin.register(UnfinishedRedaction)
+class UnfinishedRedactionAdmin(_ReadOnlyAdmin):
+    list_display = ('created_at', 'last_tried_at', 'attempts', 'last_error', 'source_system', 'source_ref')
+    list_filter = ('last_error', 'source_system')

@@ -284,6 +284,8 @@ CREATE_KINDS = frozenset({'new_contact', 'task'})
 APPLICABLE_KINDS = UPDATE_KINDS | CREATE_KINDS
 
 NOTE_SEPARATOR = '\n\n'
+# What a note proposal stores instead of the record's notes. They can quote a message that is purged later.
+NOTES_NOT_KEPT = '(Not kept here. See the record for its notes.)'
 
 
 def allowed_fields(kind: str, collection: str) -> frozenset:

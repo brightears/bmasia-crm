@@ -246,7 +246,8 @@ def test_the_message_must_be_whole_when_the_change_is_applied(agent, quiet, monk
             ChangeProposal.objects.filter(pk=proposal.pk).update(evidence_source_ref='')
         return real(proposal)
     monkeypatch.setattr(auto_apply, 'attempt', late)
-    assert update(agent, company, {'website': SITE}).wait_code == 'untrusted_evidence'
+    expected = 'source_redacted' if 'is_redacted' in change else 'untrusted_evidence'
+    assert update(agent, company, {'website': SITE}).wait_code == expected
 
 
 def test_the_date_is_the_messages_own(agent, person, quiet, monkeypatch):

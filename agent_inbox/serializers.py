@@ -91,9 +91,13 @@ class ChangeProposalSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def to_representation(self, instance):
-        from agent_inbox.proposals import effective_status, stored_state, target_state_reason, watched_fields
+        from agent_inbox.proposals import (
+            effective_status, shown_values, stored_state, target_state_reason, watched_fields,
+        )
         data = super().to_representation(instance)
         data['status'] = effective_status(instance)
+        if self.context.get('hide_private_from') is None:  # an agent reads the record itself
+            data['current_values'] = shown_values(instance, self.context.get('current_notes'))
         # present | inactive | moved | missing for an update; duplicate | no_duplicate for a new contact.
         data['target_state'] = stored_state(instance)
         data['target_state_reason'] = target_state_reason(instance)

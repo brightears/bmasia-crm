@@ -165,9 +165,9 @@ def propose_change(**arguments):
         if body.get('confidence') is not None and body['confidence'] < 0:
             body['confidence'] = None  # the tool's "not given" value
         proposal, replayed = proposal_service.create_proposal(user, _without_empty(body), via='mcp')
+        outcome = outcome_of(proposal, replayed)
     except ServiceError as exc:
         return _reply({'ok': False, 'outcome': refusal_of(exc).outcome, 'status': exc.status, **exc.body()})
-    outcome = outcome_of(proposal, replayed)
     reply = {
         'ok': True, 'outcome': outcome.outcome, 'code': outcome.code, 'note': outcome.detail,
         'replayed': replayed, 'id': str(proposal.pk), 'status': proposal.status,

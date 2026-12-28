@@ -174,7 +174,8 @@ class ChangeProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         page = self.paginate_queryset(queryset)
         rows = list(page if page is not None else queryset)
         self._refresh(rows)
-        context = {**self.get_serializer_context(), 'conflicts': proposal_service.conflicts_for(rows)}
+        context = {**self.get_serializer_context(), 'conflicts': proposal_service.conflicts_for(rows),
+                   'current_notes': proposal_service.current_notes(rows)}
         data = ChangeProposalSerializer(rows, many=True, context=context).data
         # Open proposals the caller can see that expire within a week, whatever the filters (one query).
         expiring = proposal_service.expiring_soon_count(self.get_queryset())
@@ -200,9 +201,9 @@ class ChangeProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
     def create(self, request):
         try:
             proposal, replayed = proposal_service.create_proposal(request.user, _body(request), via='rest')
+            outcome = outcome_of(proposal, replayed)
         except ServiceError as exc:
             return Response({**exc.body(), 'outcome': refusal_of(exc).outcome}, status=exc.status)
-        outcome = outcome_of(proposal, replayed)
         data = {**self.get_serializer(proposal).data, 'replayed': replayed, 'outcome': outcome.outcome,
                 'outcome_code': outcome.code, 'outcome_detail': outcome.detail}
         return Response(data, status=outcome.http_status)

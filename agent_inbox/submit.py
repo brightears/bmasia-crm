@@ -64,7 +64,10 @@ class ChangeOutcome:
 
 
 def outcome_of(proposal, replayed=False) -> ChangeOutcome:
-    """The outcome of a proposal that create_proposal returned."""
+    """The outcome of a proposal that create_proposal returned.
+
+    Raises ServiceError, a refusal like any other, when the proposal was closed before it could be applied.
+    """
     common = {'proposal_id': str(proposal.pk), 'replayed': replayed, 'http_status': 200 if replayed else 201}
     if proposal.status in APPLIED_STATUSES:
         return ChangeOutcome(APPLIED, detail='Applied automatically.', record_id=proposal.applied_record_id,
@@ -76,12 +79,12 @@ def outcome_of(proposal, replayed=False) -> ChangeOutcome:
         return ChangeOutcome(WAITING, code=proposal.wait_code or 'waiting',
                              detail=f'{WAITING_DETAIL} {proposal.wait_detail}'.strip(), **common)
     # Somebody, or a newer change by the same agent, got to it in the moment since it was stored.
-    return ChangeOutcome(REFUSED, code=proposal.status, detail=CLOSED_DETAIL, **common)
+    raise ServiceError(409, proposal.status, CLOSED_DETAIL, proposal_id=str(proposal.pk))
 
 
 def refusal_of(error: ServiceError) -> ChangeOutcome:
     return ChangeOutcome(REFUSED, code=str(error.code), detail=str(error.detail), http_status=error.status,
-                         extra=dict(error.extra))
+                         proposal_id=error.extra.get('proposal_id', ''), extra=dict(error.extra))
 
 
 def submit_change(user, change: dict, *, via: str = 'job') -> ChangeOutcome:
@@ -96,7 +99,6 @@ def submit_change(user, change: dict, *, via: str = 'job') -> ChangeOutcome:
         if user is not None and getattr(user, 'is_authenticated', False) and not policy.is_agent_by_name(user):
             raise ServiceError(403, 'not_an_agent_account',
                                'submit_change is for agent accounts; add the username to AGENT_INBOX_AGENT_USERNAMES')
-        proposal, replayed = create_proposal(user, change, via=via)
+        return outcome_of(*create_proposal(user, change, via=via))
     except ServiceError as error:
         return refusal_of(error)
-    return outcome_of(proposal, replayed)
