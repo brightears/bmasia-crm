@@ -149,7 +149,7 @@ facb5289 Feature: Holiday email campaigns and sender routing
 - **Frontend**: https://bmasia-crm-frontend.onrender.com/email-automations
 - **Templates**: https://bmasia-crm-frontend.onrender.com/email-templates
 - **Admin**: https://bmasia-crm.onrender.com/admin/
-- **Login**: admin / bmasia123
+- **Login**: admin / [password removed]
 
 ---
 

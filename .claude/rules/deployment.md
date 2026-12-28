@@ -8,7 +8,8 @@
    and never merge without his yes for that pull request.
 4. After the deploy, check the changed page or endpoint on the production URL.
 
-No local servers are needed. This repository is public: no passwords, keys or customer data in files,
+How to check a change before and after the merge: the `verify` skill
+(`.claude/skills/verify/SKILL.md`). This repository is public: no passwords, keys or customer data in files,
 commits or pull requests.
 
 ### Production Infrastructure
