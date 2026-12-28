@@ -47,6 +47,14 @@ describe('menu by role (from the role table)', () => {
     expect(tech).not.toContain('/invoices');
   });
 
+  it('shows Case routing to Admin only, and only while the server has it', () => {
+    const withCases = (role: string) =>
+      filterNavForRole(buildNavGroups(0, undefined, true), role).flatMap((g) => g.items.map((i) => i.path));
+    expect(all).not.toContain('/case-routing');
+    expect(withCases('Admin')).toContain('/case-routing');
+    expect(withCases('Sales')).not.toContain('/case-routing');
+  });
+
   it('no longer knows the old role names', () => {
     expect(paths('Marketing')).toEqual(['/today']);
     expect(paths('Tech Support')).toEqual(['/today']);

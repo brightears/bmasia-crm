@@ -70,6 +70,7 @@ GOLDEN_COMPANIES = 7
 # Field name -> why it was added after the golden bodies were made. See the module docstring.
 FIELDS_ADDED_SINCE_GOLDENS = {
     'notification_types': 'the send window finds the billing contacts as the server does',
+    'case': 'who holds a case and why; null for a plain ticket',
 }
 
 # name -> URL. Every list sorts by values that are unique in the dataset.

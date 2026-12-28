@@ -3,9 +3,11 @@ import { Routes, Route, Navigate, Outlet, useLocation, useParams } from 'react-r
 import { Box, Container, CircularProgress, Typography } from '@mui/material';
 import { useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
+import { useCaseRoutingAvailable } from './components/navigation';
+import ApiService from './services/api';
 import ProtectedRoute from './components/ProtectedRoute';
 import NoRoleNotice from './components/NoRoleNotice';
-import { hasNoRole, homePath } from './utils/access';
+import { canOpenModule, hasNoRole, homePath } from './utils/access';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Companies from './pages/Companies';
@@ -47,6 +49,7 @@ import ClientTechDetails from './pages/ClientTechDetails';
 import Users from './pages/Users';
 import MyProfile from './pages/MyProfile';
 import Settings from './pages/Settings';
+import CaseRouting from './pages/CaseRouting';
 import RevenueDashboard from './pages/RevenueDashboard';
 import AccountsReceivable from './pages/AccountsReceivable';
 import AccountsPayable from './pages/AccountsPayable';
@@ -71,9 +74,12 @@ const EditCompanyRedirect: React.FC = () => {
   return <Navigate to={`/companies/${id}?edit=true`} replace />;
 };
 
+const readCaseRoutingStatus = () => ApiService.getCaseRoutingStatus();
+
 // Protected Layout wrapper component
 const ProtectedLayout: React.FC = () => {
   const { isAuthenticated, loading, user } = useAuth();
+  useCaseRoutingAvailable(isAuthenticated && canOpenModule(user, 'case-routing'), readCaseRoutingStatus);
   const location = useLocation();
 
   // Wait until the saved session has been read. Deciding earlier sent every page reload
@@ -612,6 +618,15 @@ function App() {
           element={
             <ProtectedRoute requiredModule="users">
               <Users />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/case-routing"
+          element={
+            <ProtectedRoute requiredModule="case-routing">
+              <CaseRouting />
             </ProtectedRoute>
           }
         />

@@ -1400,7 +1400,7 @@ def update_record(
     _agent_gate.observe(tool='update_record', verb='update', collection=collection, record_id=id,
                         data=data, expected_version=expected_version, expected_values=expected_values,
                         authorization_context=authorization_context)
-    refusal = _configuration_write_refusal(collection, 'PATCH')
+    refusal = _configuration_write_refusal(collection, 'PATCH') or _case_refusal(collection, id, data)
     if refusal:
         return refusal
 
@@ -2184,7 +2184,7 @@ def delete_record(collection: str, id: str) -> str:
     if collection not in _COLLECTION_MAP:
         return f"Error: Unknown collection '{collection}'. Valid: {', '.join(sorted(_COLLECTION_MAP))}"
     _agent_gate.observe(tool='delete_record', verb='delete', collection=collection, record_id=id)
-    refusal = mcp_delete_refusal(collection)
+    refusal = mcp_delete_refusal(collection) or _case_refusal(collection, id)
     if refusal:
         return refusal
     if collection == 'contracttemplate':
@@ -2779,6 +2779,13 @@ _inbox_tools.configure(
     },
     instructions=_inbox_instructions,
 )
+
+
+# Cases (case_routing app): the tools exist only while CASE_ROUTING_ENABLED is on.
+from case_routing.mcp_tools import sync as _sync_case_tools
+from case_routing.permissions import mcp_case_refusal as _case_refusal
+
+_sync_case_tools(mcp_server)
 
 
 logger.info("BMAsia CRM MCP tools registered successfully.")

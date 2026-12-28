@@ -152,11 +152,15 @@ LEAD_PROPOSAL_COLLECTIONS = frozenset({'researchlead'})
 # session_feedback, churn-insights inputs / submit): an agent may hand in drafts and report
 # Gmail drafts, sends and replies. Approving, sending and skipping stay with a person.
 WINBACK_AGENT_COLLECTIONS = frozenset({'winbackcandidate'})
+# Cases (case_routing): an agent may open one from a finding and work on the ones it holds;
+# the case tools check the holder themselves. A case changes no other record.
+CASE_COLLECTIONS = frozenset({'case'})
 PRINCIPALS = {
     key: principal if principal.retired else replace(
         principal, create={**{name: Rule() for name in INBOX_COLLECTIONS | LEAD_PROPOSAL_COLLECTIONS
-                                                   | WINBACK_AGENT_COLLECTIONS},
+                                                   | WINBACK_AGENT_COLLECTIONS | CASE_COLLECTIONS},
                            **principal.create},
+        update={**{name: Rule() for name in CASE_COLLECTIONS}, **principal.update},
     )
     for key, principal in PRINCIPALS.items()
 }
