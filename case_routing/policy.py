@@ -138,12 +138,20 @@ def is_agent_user(user) -> bool:
     return CaseRoutingRule.objects.filter(agent_id=user.pk, is_active=True).exists()
 
 
-def acts_as_agent(request) -> bool:
-    """The caller is an agent account, or anything that signs in with an API token."""
+def surely_agent(request) -> bool:
+    """An agent by its name, or anything that signs in with an API token. Needs no query, and says
+    nothing about an account that is an agent only because a rule names it (``acts_as_agent``)."""
     from crm_app.auth_observability import JWT, SESSION, auth_method
     user = getattr(request, 'user', None)
     if user is None or not getattr(user, 'is_authenticated', False):
         return False
-    if getattr(request, 'auth', None) is not None and auth_method(request) not in (JWT, SESSION):
+    # A request put together by hand (the company timeline does that) was never signed in; asking
+    # how it was would sign its user out.
+    if '_auth' in vars(request) and request.auth is not None and auth_method(request) not in (JWT, SESSION):
         return True
-    return is_agent_user(user)
+    return is_agent_account(user)
+
+
+def acts_as_agent(request) -> bool:
+    """The caller is an agent account, or anything that signs in with an API token."""
+    return surely_agent(request) or is_agent_user(getattr(request, 'user', None))

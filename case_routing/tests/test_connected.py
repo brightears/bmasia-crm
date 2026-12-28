@@ -76,7 +76,8 @@ def test_a_page_of_tickets_needs_no_query_per_case(open_case, staff):
     assert queries() == before
 
 
-def test_an_agent_leaves_the_cases_of_others_alone_on_every_ticket_route(open_case, staff):
+def test_an_agent_leaves_the_cases_of_others_alone_on_every_ticket_route(open_case, staff, settings, tmp_path):
+    settings.MEDIA_ROOT = tmp_path
     ticket = open_case().ticket
     note = ticket.comments.create(author=staff['tech-person'], text='Mine')
     agent, person = website(staff['music-agent']), website(staff['finance-person'])
@@ -92,7 +93,7 @@ def test_an_agent_leaves_the_cases_of_others_alone_on_every_ticket_route(open_ca
             client.patch(f'/api/v1/ticket-comments/{note.pk}/', {'text': 'y'}, format='json').status_code,
             client.post('/api/v1/ticket-attachments/', upload, format='multipart').status_code,
         ]
-    assert attempts(agent) == [403] * 6
+    assert attempts(agent) == [403, 403, 403, 403, 404, 403]  # it does not even see the note
     assert all(code in (200, 201) for code in attempts(person))
     assert agent.delete(page).status_code == 403
 

@@ -156,7 +156,8 @@ class CompanyTimelineView(APIView):
             filters, cursor, page_size, facets = parse_filters(request.query_params)
         except TimelineQueryError as exc:
             return Response({'error': str(exc), 'param': exc.param}, status=400)
-        ctx = timeline.TimelineContext(company, request.user, filters)
+        from case_routing.policy import surely_agent
+        ctx = timeline.TimelineContext(company, request.user, filters, by_agent=surely_agent(request))
         data = timeline.build_page(ctx, cursor, page_size)
         if facets:
             data['facets'] = timeline.build_facets(ctx)

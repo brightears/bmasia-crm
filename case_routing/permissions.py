@@ -3,10 +3,11 @@
 The case tools check this themselves (mcp_tools.py). These two functions cover the general
 ticket routes: the REST API and update_record. People on the website are not limited.
 """
+from django.db.models import Exists, Q
 from rest_framework import permissions
 
-from case_routing.models import RoutedCase
-from case_routing.policy import acts_as_agent, is_agent_user
+from case_routing.models import CaseRoutingRule, RoutedCase
+from case_routing.policy import acts_as_agent, is_agent_user, surely_agent
 
 NOT_YOURS = 'This case is not routed to you. Only its holder works on it, or a person can assign it to you.'
 USE_HANDOVER = ('The holder, team, company and category of a case follow the routing rules. '
@@ -75,6 +76,51 @@ class AgentKeepsToItsCases(permissions.BasePermission):
         if refusal:
             self.message = refusal
         return refusal is None
+
+
+class AgentLinksOnlyItsCases(AgentKeepsToItsCases):
+    """For linking a help article: the request names the ticket as ``ticket_id``."""
+
+    def has_permission(self, request, view):
+        named = request.data.get('ticket_id') if hasattr(request.data, 'get') else None
+        if not named or not acts_as_agent(request):
+            return True
+        import uuid
+        try:
+            return self._answer(request, uuid.UUID(str(named)))
+        except ValueError:
+            return True  # the view answers for a malformed id
+
+    def has_object_permission(self, request, view, obj):
+        return True  # the article itself is not part of the case
+
+
+# ------------------------------------------------------------------ reading
+
+
+def readable_q(user):
+    """The notes or files (rows with a ``ticket``) an agent may read: of plain tickets and of the cases it holds."""
+    return (Q(ticket__routed_case=None) | Q(ticket__routed_case__agent=user)
+            | Q(ticket__routed_case__person=user) | Q(ticket__assigned_to=user))
+
+
+def only_readable(queryset, request):
+    """``queryset`` for this reader. Whether a rule names the account is asked inside the same query."""
+    allowed = readable_q(request.user)
+    if not surely_agent(request):
+        allowed |= ~Exists(CaseRoutingRule.objects.filter(agent=request.user, is_active=True))
+    return queryset.filter(allowed)
+
+
+def may_read_notes(request, ticket) -> bool:
+    """The same for one ticket. Without a request it is the server itself that reads."""
+    case = getattr(ticket, 'routed_case', None)
+    if case is None or request is None or holds_case(request.user, case):
+        return True
+    known = getattr(request, '_case_reader_is_agent', None)  # one query per request, not per ticket
+    if known is None:
+        known = request._case_reader_is_agent = acts_as_agent(request)
+    return not known
 
 
 def may_read_evidence(request, case) -> bool:

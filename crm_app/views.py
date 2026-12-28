@@ -9714,7 +9714,8 @@ class CustomerSegmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
 
 
 # Support Ticket System ViewSets
-from case_routing.permissions import AgentKeepsToItsCases  # noqa: E402  (agents only; people are not limited)
+# These limit agents only, never people.
+from case_routing.permissions import AgentKeepsToItsCases, AgentLinksOnlyItsCases, only_readable  # noqa: E402
 from case_routing.serializers import TICKET_PREFETCH, TICKET_SELECT  # noqa: E402
 
 
@@ -9927,7 +9928,7 @@ class TicketCommentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         # Optimize with select_related
         queryset = queryset.select_related('author', 'ticket')
 
-        return queryset
+        return only_readable(queryset, self.request)
 
 
 class TicketAttachmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
@@ -9939,6 +9940,9 @@ class TicketAttachmentViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     serializer_class = TicketAttachmentSerializer
     permission_classes = [IsAuthenticated, AgentKeepsToItsCases]
     parser_classes = [MultiPartParser, FormParser]
+
+    def get_queryset(self):
+        return only_readable(super().get_queryset(), self.request)
 
     def create(self, request, *args, **kwargs):
         """Handle file upload with metadata"""
@@ -10179,7 +10183,7 @@ class KBArticleViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
         serializer = KBArticleAttachmentSerializer(attachment)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, AgentLinksOnlyItsCases])
     def link_to_ticket(self, request, pk=None):
         """
         Link article to a support ticket.
@@ -10755,7 +10759,7 @@ class TicketKBArticleViewSet(GuardedDestroyMixin, viewsets.ModelViewSet):
     """
     queryset = TicketKBArticle.objects.all().select_related('ticket', 'article', 'linked_by')
     serializer_class = TicketKBArticleSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, AgentKeepsToItsCases]
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
     filterset_fields = ['ticket', 'article', 'is_helpful']
     ordering = ['-linked_at']

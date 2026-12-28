@@ -394,7 +394,8 @@ class TimelineContext:
     source that must keep bodies from agents checks ``is_agent`` itself.
     """
 
-    def __init__(self, company: Company, user, filters: Filters):
+    def __init__(self, company: Company, user, filters: Filters, by_agent: bool = False):
+        self.by_agent = by_agent  # signed in with an API token, for example: see TicketCommentSource
         self.company = company
         self.user = user
         self.filters = filters
@@ -1202,6 +1203,11 @@ class TicketCommentSource(RowSource):
     record_paths = {'ticket': 'ticket', 'contact': 'ticket__contact'}
     select_related = ('author', 'ticket')
     visibility = (('crm_app.views.TicketCommentViewSet', 'pk'), ('crm_app.views.TicketViewSet', 'ticket'))
+
+    def extra_q(self, ctx):
+        """Notes of a case: the viewset knows an agent by its account, only the request shows an API token."""
+        from case_routing.permissions import readable_q
+        return readable_q(ctx.user) if ctx.by_agent else None
 
     def to_event(self, row, ctx):
         kind = 'Internal note' if row.is_internal else 'Reply'

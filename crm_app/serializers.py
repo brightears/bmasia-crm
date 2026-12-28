@@ -2179,6 +2179,14 @@ class TicketSerializer(serializers.ModelSerializer):
             return obj._list_internal_notes_count
         return obj.comments.filter(is_internal=True).count()
 
+    def to_representation(self, instance):
+        """An agent gets no notes or files of a case it does not hold; the counts stay."""
+        from case_routing.permissions import may_read_notes
+        data = super().to_representation(instance)
+        if not may_read_notes(self.context.get('request'), instance):
+            data['comments'], data['attachments'] = [], []
+        return data
+
     def get_case(self, obj):
         """The evidence comes with a single ticket only, never with a list."""
         from case_routing.serializers import case_of_ticket
