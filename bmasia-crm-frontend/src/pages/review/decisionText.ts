@@ -77,18 +77,18 @@ export const whatChanged = (before: ChangeProposal, after: ProposalSnapshot | Ch
     (k) => displayValue(before.current_values?.[k]) !== displayValue(after.current_values?.[k]),
   );
   if (changed.length)
-    return `the current ${changed.map(fieldLabel).join(', ')} ${changed.length === 1 ? 'was' : 'were'} re-read`;
+    return `the current ${changed.map((k) => fieldLabel(k, before.kind)).join(', ')} ${changed.length === 1 ? 'was' : 'were'} re-read`;
   if (JSON.stringify(before.patch) !== JSON.stringify(after.patch)) return 'the suggested values changed';
   if ((before.target_changed_at || '') !== (after.target_changed_at || '')) return 'the record was marked as changed';
   return 'its details were updated';
 };
 
-const errorList = (body: Record<string, any>): string[] => {
+const errorList = (body: Record<string, any>, kind: string): string[] => {
   const errors = body?.errors;
   if (!errors || typeof errors !== 'object') return [];
   return Object.entries(errors).map(([field, messages]) => {
     const text = Array.isArray(messages) ? messages.map(String).join(' ') : String(messages);
-    return `${fieldLabel(field)}: ${text}`;
+    return `${fieldLabel(field, kind)}: ${text}`;
   });
 };
 
@@ -149,6 +149,13 @@ export const outcomeOf = (p: ChangeProposal, error: ReviewApiError): ErrorOutcom
           },
         };
       }
+      case 'click_reasons_changed':
+        return {
+          kind: 'notice',
+          refresh: true,
+          snapshot: snap,
+          notice: { tone: 'warning', text: detail },
+        };
       case 'not_acceptable':
         return {
           kind: 'notice',
@@ -214,7 +221,7 @@ export const outcomeOf = (p: ChangeProposal, error: ReviewApiError): ErrorOutcom
         text: isApply
           ? `The record refused the change and nothing was applied: ${detail}`
           : `Nothing was applied: ${detail}`,
-        details: errorList(error.body),
+        details: errorList(error.body, p.kind),
       },
     };
   }

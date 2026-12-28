@@ -85,7 +85,8 @@ class ChangeProposalSerializer(serializers.ModelSerializer):
             'proposer_username', 'proposer_kind', 'proposed_via', 'model', 'prompt_version', 'confidence',
             'status', 'fingerprint', 'batch_key', 'reviewer_username', 'reviewed_at', 'decision_note',
             'history', 'conflicts_with', 'warnings', 'target_changed_at', 'last_apply_error', 'applied_record_id',
-            'applied_audit_id', 'superseded_by_id', 'expires_at', 'created_at', 'updated_at',
+            'applied_audit_id', 'wait_code', 'wait_detail', 'click_reasons', 'auto_applied_at', 'undone_by_username',
+            'undone_at', 'undo_note', 'undo_audit_id', 'superseded_by_id', 'expires_at', 'created_at', 'updated_at',
         ]
         read_only_fields = fields
 

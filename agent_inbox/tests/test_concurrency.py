@@ -1,13 +1,16 @@
 """Concurrent identical writes on PostgreSQL: one row, every caller gets the same answer."""
 import threading
+from datetime import timedelta
 
 import pytest
 from django.db import connection, connections
+from django.test import override_settings
+from django.utils import timezone
 
 from agent_inbox.activities import record_activity
 from agent_inbox.models import Activity, ChangeProposal
 from agent_inbox.proposals import create_proposal
-from agent_inbox.tests.conftest import PROPOSALS, activity_body, seen_of, session_client
+from agent_inbox.tests.conftest import PROPOSALS, activity_body, make_user, seen_of, session_client
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -70,3 +73,156 @@ def test_concurrent_accepts_apply_once(agent, person, company):
     assert AuditLog.objects.filter(model_name='Company', record_id=str(company.pk)).count() == 1
     proposal.refresh_from_db()
     assert proposal.status == 'accepted'
+
+
+# ------------------------------------------------------------------ applied automatically
+
+
+SITES = [f'https://site-{n}.example.com' for n in range(THREADS)]
+SAID = f'as written: {" ".join(SITES)}'
+AUTOMATIC = override_settings(
+    AGENT_AUTO_APPLY_ENABLED=True, AGENT_AUTO_APPLY_USERNAMES=['theo', 'lyra'],
+    AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=['mail-reader'], CAPTURE_INTERNAL_DOMAINS=['ours.example.com'])
+
+
+def _captured(company):
+    """One message as the server's mail reader would record it."""
+    return record_activity(make_user('mail-reader'), activity_body(
+        company, idempotency_key='test:race-00001', source_ref='race-1@mail.example.com', body=SAID),
+        via='job')[0]
+
+
+def _automatic(company, message, patch, kind='field_update'):
+    target = ({'company_id': str(company.pk)} if kind == 'task'
+              else {'target_collection': 'company', 'target_id': str(company.pk)})
+    return {'kind': kind, **target, 'patch': patch, 'evidence_quote': SAID,
+            'activity_id': str(message.pk)}
+
+
+def _settle(company):
+    from crm_app.models import AuditLog
+    long_ago = timezone.now() - timedelta(days=90)
+    type(company).objects.filter(pk=company.pk).update(updated_at=long_ago)
+    row = AuditLog.objects.create(action='CREATE', model_name='Company', record_id=str(company.pk),
+                                  changes={'website': {'old': None, 'new': company.website}})
+    AuditLog.objects.filter(pk=row.pk).update(timestamp=long_ago)
+
+
+@AUTOMATIC
+def test_the_same_automatic_task_at_once_is_created_once(agent, company):
+    from crm_app.models import Task
+    body = _automatic(company, _captured(company), {'title': 'Call back'}, kind='task')
+    run_together(lambda: create_proposal(agent, dict(body), via='job'))
+    assert Task.objects.count() == 1
+
+
+@AUTOMATIC
+def test_two_agents_writing_one_field_at_once_never_overwrite_unseen(agent, other_agent, company):
+    from crm_app.models import AuditLog
+    _settle(company)
+    message = _captured(company)
+    sites = iter(zip([agent, other_agent] * 3, SITES))
+    lock = threading.Lock()
+
+    def write():
+        with lock:
+            user, site = next(sites)
+        return create_proposal(user, _automatic(company, message, {'website': site}), via='job')
+    run_together(write)
+    company.refresh_from_db()
+    rows = list(AuditLog.objects.filter(
+        model_name='Company', record_id=str(company.pk), action='UPDATE').order_by('timestamp'))
+    # Stored at the same moment they are rivals, and all wait. One that was applied before the
+    # next was stored may be followed by that one. So there may be no write at all.
+    seen = 'https://riverside.example.com'
+    for row in rows:  # each write started from what the one before it left
+        assert row.changes['website']['before'] == seen
+        seen = row.changes['website']['after']
+    assert company.website == seen
+    assert ChangeProposal.objects.filter(status='auto_applied').count() == len(rows)
+    assert ChangeProposal.objects.count() == THREADS
+    others = ChangeProposal.objects.exclude(status='auto_applied')
+    assert not others.exclude(status='superseded').exclude(status='proposed', wait_code='conflict').exists()
+
+
+@pytest.fixture
+def all_stored_first(monkeypatch):
+    """No change is tried before every one of them is stored: the worst case, every time."""
+    from agent_inbox import auto_apply
+    barrier, attempt = threading.Barrier(THREADS), auto_apply.attempt
+
+    def together(proposal):
+        barrier.wait(20)
+        return attempt(proposal)
+    monkeypatch.setattr(auto_apply, 'attempt', together)
+
+
+def _six_agents():
+    return [make_user(name, role='Admin') for name in AGENTS]
+
+
+AGENTS = ['theo', 'lyra', 'cira', 'vera', 'riff', 'cara']
+
+
+@AUTOMATIC
+@override_settings(AGENT_AUTO_APPLY_USERNAMES=AGENTS)
+def test_different_values_stored_at_once_all_wait_for_a_person(all_stored_first, company):
+    _settle(company)
+    message = _captured(company)
+    turns = iter(zip(_six_agents(), SITES))
+    lock = threading.Lock()
+
+    def write():
+        with lock:
+            user, site = next(turns)
+        return create_proposal(user, _automatic(company, message, {'website': site}), via='job')[0]
+    rows = run_together(write)
+    company.refresh_from_db()
+    assert company.website == 'https://riverside.example.com'
+    assert {(row.status, row.wait_code) for row in rows} == {('proposed', 'conflict')}
+
+
+@AUTOMATIC
+@override_settings(AGENT_AUTO_APPLY_USERNAMES=AGENTS)
+def test_the_same_value_stored_at_once_is_written_once(all_stored_first, company, contact):
+    """All agree on the title. Five of them also want a number, each another one."""
+    from crm_app.models import AuditLog, Contact
+    Contact.objects.filter(pk=contact.pk).update(title='', updated_at=timezone.now() - timedelta(days=90))
+    message = record_activity(make_user('mail-reader'), activity_body(
+        company, idempotency_key='test:race-00002', source_ref='race-2@mail.example.com',
+        body='I am Director now.'), via='job')[0]
+    patches = [{'title': 'Director'}] + [{'title': 'Director', 'mobile': f'+66 2 111 000{n}'} for n in range(5)]
+    turns = iter(zip(_six_agents(), patches))
+    lock = threading.Lock()
+
+    def write():
+        with lock:
+            user, patch = next(turns)
+        return create_proposal(user, {
+            'kind': 'field_update', 'target_collection': 'contact', 'target_id': str(contact.pk), 'patch': patch,
+            'evidence_quote': 'I am Director now.', 'activity_id': str(message.pk)}, via='job')[0]
+    rows = run_together(write)
+    contact.refresh_from_db()
+    # Only the plain title may be written: the numbers differ, and are not in the quote.
+    plain = next(row for row in rows if row.patch == {'title': 'Director'})
+    assert plain.status == 'auto_applied', plain.wait_detail
+    assert (contact.title, contact.mobile) == ('Director', '')
+    assert AuditLog.objects.filter(model_name='Contact', record_id=str(contact.pk), action='UPDATE').count() == 1
+    assert {row.status for row in rows if row.pk != plain.pk} == {'proposed'}
+
+
+@AUTOMATIC
+@override_settings(AGENT_AUTO_APPLY_DAILY_CAP='2')
+def test_the_cap_holds_when_requests_arrive_at_once(agent, company):
+    from crm_app.models import Task
+    message = _captured(company)
+    titles = iter([f'Call {n}' for n in range(THREADS)])
+    lock = threading.Lock()
+
+    def write():
+        with lock:
+            title = next(titles)
+        return create_proposal(agent, _automatic(company, message, {'title': title}, kind='task'), via='job')
+    run_together(write)
+    assert Task.objects.count() == 2
+    assert ChangeProposal.objects.filter(wait_code='daily_cap').count() == THREADS - 2

@@ -1,6 +1,9 @@
 """Change proposals: storing them, and a person's decision on them.
 
-Storing a proposal never changes the target record. Accepting one applies it
+Storing a proposal changes nothing by itself. Once stored, a change in the
+automatic class is handed to ``agent_inbox.auto_apply``, which applies it at once
+when AGENT_AUTO_APPLY_ENABLED is on and every check passes; every other proposal
+waits for a person. Accepting one applies it
 through the guarded MCP write path (``crm_app.mcp.update_record`` with
 ``expected_version`` and ``expected_values``, or ``create_record`` for a new
 contact or task), run as the reviewer, inside one transaction with the
@@ -16,8 +19,17 @@ Rules a reviewer of this module should know:
   re-read after the record changed), the decision is refused with the fresh
   snapshot and nothing is applied.
 - A contact created from a proposal gets every ``receives_*`` email flag off
-  and is never primary. A proposal may not change the email of a contact that
-  receives invoices or payment emails, is the billing contact or is primary.
+  and is never primary. Which changes always wait for a person's click is listed
+  in ``policy.CHANGE_CLASSES``.
+- A deal is moved to Won or Lost, or has its value changed, only by a person's
+  click: ``_apply`` gives the write path its authorization for that change alone,
+  and never gives one for an automatic change. Moving a deal to an open stage takes
+  its closing date away, and every close brings its own.
+- Accepting sorts the change again, with the record as it is then. When the reasons
+  it needs a person are not the ones the reviewer was shown, nothing is applied and
+  the reviewer gets the fresh view.
+- Values the record already has are left out of a field update before it is stored,
+  so they cannot make a rejected change look like a new one.
 - A newer proposal replaces an older open one only when both come from the
   same proposer and the newer one's evidence is not older. Proposals from
   different proposers for the same fields stay open side by side and are
@@ -39,9 +51,9 @@ from django.utils import timezone
 
 from agent_inbox import policy
 from agent_inbox.models import (
-    APPLY_ERROR_MAX, DECIDED_STATUSES, DECISION_NOTE_MAX, EVIDENCE_QUOTE_MAX, MODEL_NAME_MAX, OPEN_STATUS,
-    PATCH_VALUE_MAX, PROPOSER_KIND_CHOICES, RATIONALE_MAX, SOURCE_REF_MAX, SOURCE_SYSTEM_CHOICES,
-    SOURCE_URL_MAX, Activity, ChangeProposal, ProposalRefusal,
+    APPLIED_STATUSES, APPLY_ERROR_MAX, AUTO_APPLIED_STATUS, DECIDED_STATUSES, DECISION_NOTE_MAX, EVIDENCE_QUOTE_MAX,
+    MODEL_NAME_MAX, OPEN_STATUS, PATCH_VALUE_MAX, PROPOSER_KIND_CHOICES, RATIONALE_MAX, SOURCE_REF_MAX,
+    SOURCE_SYSTEM_CHOICES, SOURCE_URL_MAX, UNDONE_STATUS, WAIT_DETAIL_MAX, Activity, ChangeProposal, ProposalRefusal,
 )
 from agent_inbox.validation import (
     ServiceError, bad, batch_field, checked_url, choice, has_control, optional_uuid, past_datetime, payload_sha256,
@@ -56,12 +68,6 @@ PROPOSAL_KEYS = frozenset({
 })
 MULTILINE_FIELDS = frozenset({'notes', 'description'})
 BULK_REJECT_MAX = 200
-# Contact flags that make a contact a recipient of invoices, receipts or payment emails.
-BILLING_RECIPIENT_FLAGS = ('receives_invoice_emails', 'receives_payment_emails')
-PERSON_ONLY_EMAIL_DETAIL = (
-    'This contact receives invoices or payment emails, or is the billing or primary contact. '
-    'A change to its email must be made by a person on the contact page.'
-)
 RECORD_CHANGED_DETAIL = (
     'The record changed after this proposal was made. Nothing was applied; the current values '
     'were re-read. Review them and accept again if the change is still right.'
@@ -256,7 +262,7 @@ def _state_of(instance, proposal_company_id=None):
 
 def target_state_reason(proposal):
     """A short sentence the review page can show as it is, or '' when there is nothing to say."""
-    noun = {'contact': 'contact', 'company': 'company'}.get(proposal.target_collection, 'record')
+    noun = {'contact': 'contact', 'company': 'company', 'opportunity': 'deal'}.get(proposal.target_collection, 'record')
     return {
         'inactive': (
             'This contact is inactive: nothing is emailed to it until someone activates it. Applying the change '
@@ -269,19 +275,24 @@ def target_state_reason(proposal):
     }.get(stored_state(proposal), '')
 
 
-def _contact_keys(company_ids):
-    """{company id: (emails, names)} of the companies' contacts, compared as watched values; one query."""
-    from crm_app.models import Contact
-
-    existing = {}
-    rows = Contact.objects.filter(company_id__in=set(company_ids)).values_list('company_id', 'email', 'name')
+def _keys_by_company(rows):
+    """{company id: (emails, names)} of (company id, email, name) rows, compared as watched values."""
+    keys = {}
     for company_id, email, name in rows:
-        emails, names = existing.setdefault(company_id, (set(), set()))
+        emails, names = keys.setdefault(company_id, (set(), set()))
         if email:
             emails.add(_watched_value('email', email))
         if name:
             names.add(_watched_value('name', name).casefold())
-    return existing
+    return keys
+
+
+def _contact_keys(company_ids):
+    """The emails and names of the companies' contacts; one query."""
+    from crm_app.models import Contact
+
+    return _keys_by_company(
+        Contact.objects.filter(company_id__in=set(company_ids)).values_list('company_id', 'email', 'name'))
 
 
 def _duplicate_answer(existing, company_id, patch):
@@ -308,7 +319,7 @@ def seen_version(proposal):
         'id': str(proposal.pk), 'status': proposal.status, 'kind': proposal.kind,
         'target': [proposal.target_collection, proposal.target_id], 'patch': proposal.patch,
         'current_values': proposal.current_values, 'target_state': stored_state(proposal),
-        'target_changed_at': _iso(proposal.target_changed_at),
+        'target_changed_at': _iso(proposal.target_changed_at), 'click_reasons': proposal.click_reasons or [],
         # Every decision and reopening adds a history entry, so a view loaded
         # before a rejection and reopening no longer matches.
         'decisions': len(proposal.history or []),
@@ -321,6 +332,8 @@ def snapshot(proposal):
         'patch': proposal.patch, 'current_values': proposal.current_values,
         'expected_version': proposal.expected_version, 'target_state': stored_state(proposal),
         'target_changed_at': _iso(proposal.target_changed_at),
+        'wait_code': proposal.wait_code, 'wait_detail': proposal.wait_detail,
+        'click_reasons': proposal.click_reasons or [],
     }
 
 
@@ -404,13 +417,42 @@ def _check_task_relations(company_id, patch):
             raise unprocessable('wrong_company', f'patch.{key} is not a record of this company')
 
 
-def _check_billing_email(contact, keys):
-    """Refuse an email change on a contact that receives billing documents."""
-    if 'email' not in keys:
-        return
-    if (any(getattr(contact, flag, False) for flag in BILLING_RECIPIENT_FLAGS)
-            or contact.is_primary or contact.contact_type == 'Billing'):
-        raise unprocessable('person_only_change', PERSON_ONLY_EMAIL_DETAIL)
+def _check_opportunity(instance, patch):
+    """What a closed deal needs, so that it lands in the right month of the sales figures."""
+    if patch.get('lost_reason') == instance.DUPLICATE:
+        raise unprocessable('invalid_value', 'Marking a deal as a duplicate is done by a person on the deal page')
+    stage = patch.get('stage') or instance.stage
+    # The deal as it would be afterwards. An update of something else is not held up by an older mismatch.
+    if patch.get('stage') in policy.CLOSED_DEAL_STAGES and not patch.get('actual_close_date'):
+        # A date the deal already has is from an earlier close.
+        raise unprocessable('close_date_required',
+                            f'Moving a deal to {stage} needs actual_close_date: the day it was {stage.lower()}')
+    if 'stage' in patch or 'actual_close_date' in patch:
+        closed_on = patch.get('actual_close_date', instance.actual_close_date)
+        if stage in policy.CLOSED_DEAL_STAGES and not closed_on:
+            raise unprocessable('close_date_required', f'A deal that is {stage} needs its actual_close_date')
+        if stage not in policy.CLOSED_DEAL_STAGES and closed_on:
+            raise unprocessable('invalid_value',
+                                f'A deal in the stage {stage} is open and has no actual_close_date: '
+                                'it cannot be kept or set')
+    if patch.get('lost_reason') and stage != 'Lost':
+        raise unprocessable('invalid_value', 'lost_reason applies only to a deal that is Lost')
+
+
+def _only_changes(serializer_class, instance, current, patch):
+    """The part of a field update that would change the record, with what a deal's stage brings along.
+
+    A closing date stays with a close even when the record already has it, and a move
+    to an open stage clears one that is there, so the reviewer sees both.
+    """
+    changes = {key: value for key, value in patch.items()
+               if not _same(serializer_class, key, current.get(key), value)}
+    if instance._meta.model_name == 'opportunity' and changes.get('stage'):
+        if patch.get('actual_close_date'):
+            changes['actual_close_date'] = patch['actual_close_date']  # with an open stage: _check_opportunity refuses
+        elif changes['stage'] not in policy.CLOSED_DEAL_STAGES and instance.actual_close_date:
+            changes['actual_close_date'] = None
+    return changes
 
 
 _PHONE_PUNCTUATION = re.compile(r'[\s().\-/]')
@@ -582,7 +624,39 @@ def _confidence(body):
     return float(value)
 
 
-def _existing_outcome(fingerprint, user, is_agent):
+def _own_automatic(kind, collection, target_id, company_id, patch, changes, user, evidence):
+    """The caller's own change that was already applied automatically on this very evidence (a retry), or None.
+
+    ``patch`` is the request, ``changes`` the part of it the record does not have. A
+    retry asks for what was applied, plus at most values the record already had.
+    """
+    rows = ChangeProposal.objects.filter(
+        kind=kind, target_collection=collection, target_id=target_id, company_id=company_id,
+        proposer=user, status=AUTO_APPLIED_STATUS,
+        evidence_quote=evidence['evidence_quote'], evidence_occurred_at=evidence['evidence_occurred_at'],
+        evidence_source_system=evidence['evidence_source_system'], evidence_source_ref=evidence['evidence_source_ref'],
+    ).order_by('-created_at')
+    for row in rows:
+        asked = {key: value for key, value in patch.items() if key in row.patch or key in changes}
+        if _fingerprint(kind, collection, target_id, company_id, asked) == row.fingerprint:
+            return row
+    return None
+
+
+def _said_again(decided, evidence):
+    """Whether an applied field update is stated again by a source from after it was applied.
+
+    A deal can go back a stage and then move on again. The record no longer has the
+    value (that is refused earlier), so the newer statement is a new change.
+    """
+    applied_at = decided.auto_applied_at or decided.reviewed_at
+    # Only a stored message has a date; one the agent states is a claim.
+    occurred_at = evidence['activity'].occurred_at if evidence['activity'] is not None else None
+    return (decided.kind == 'field_update' and decided.status in APPLIED_STATUSES
+            and applied_at is not None and occurred_at is not None and occurred_at > applied_at)
+
+
+def _existing_outcome(fingerprint, user, is_agent, evidence):
     """The caller's own open proposal (a replay), or None; raises for a duplicate."""
     open_row = ChangeProposal.objects.filter(fingerprint=fingerprint, status=OPEN_STATUS).first()
     if open_row is not None:
@@ -594,12 +668,15 @@ def _existing_outcome(fingerprint, user, is_agent):
         return None  # a person may raise a decided change again
     decided = (ChangeProposal.objects.filter(fingerprint=fingerprint, status__in=DECIDED_STATUSES)
                .order_by('-updated_at').first())
-    if decided is None:
+    if decided is None or _said_again(decided, evidence):
         return None
     if decided.status == 'rejected':
         raise ServiceError(409, 'previously_rejected',
                            'The same change was rejected before and is not raised again by an agent')
-    raise ServiceError(409, 'already_applied', 'The same change was already accepted')
+    if decided.status == UNDONE_STATUS:
+        raise ServiceError(409, 'previously_undone',
+                           'The same change was applied before and a person undid it; an agent does not raise it again')
+    raise ServiceError(409, 'already_applied', 'The same change was already made')
 
 
 def _check_cap(user):
@@ -613,18 +690,27 @@ def _check_cap(user):
 
 
 def create_proposal(user, body, *, via):
-    """Store one proposal. Returns (proposal, replayed). Raises ServiceError."""
+    """Store one proposal, and apply it at once when the rules allow that.
+
+    Returns (proposal, replayed). ``proposal.status`` is ``auto_applied`` when the
+    change was made, ``proposed`` when it waits for a person (``wait_code`` and
+    ``wait_detail`` say why). Raises ServiceError when it is refused.
+    """
     if not policy.proposals_enabled():
         raise _not_enabled()
     if user is None or not getattr(user, 'is_authenticated', False):
         raise ServiceError(401, 'not_authenticated', 'Authentication required')
     _check_cap(user)
     try:
-        return _create(user, body, via)
+        proposal, replayed = _create(user, body, via)
     except ServiceError as exc:
         if exc.status in COUNTED_REFUSAL_STATUSES:
             ProposalRefusal.objects.create(proposer=user, code=str(exc.code)[:40])
         raise
+    if not replayed:
+        from agent_inbox.auto_apply import attempt
+        attempt(proposal)
+    return proposal, replayed
 
 
 def _create(user, body, via):
@@ -650,6 +736,15 @@ def _create(user, body, via):
     batch_key = batch_field(body)
 
     _, serializer_class = _collection(collection)
+    asked, current = patch, {}
+    if instance is not None:
+        current = _plain(serializer_class(instance).data)
+        if kind == 'field_update':
+            patch = _only_changes(serializer_class, instance, current, patch)
+    retried = _own_automatic(kind, collection, target_id, company.pk, asked, patch, user, evidence)
+    if retried is not None:
+        return retried, True
+
     current_values, expected_version = {}, ''
     if instance is not None:
         target_state = _state_of(instance, company.pk)
@@ -658,13 +753,12 @@ def _create(user, body, via):
     else:
         target_state = ''
     if instance is not None:
-        if collection == 'contact':
-            _check_billing_email(instance, patch)
-        current = _plain(serializer_class(instance).data)
+        if collection == 'opportunity':
+            _check_opportunity(instance, patch)
         current_values = {key: current.get(key) for key in patch}
         expected_version = str(current.get('updated_at') or '')
         if kind == 'field_update':
-            if all(_same(serializer_class, key, current_values[key], value) for key, value in patch.items()):
+            if not patch:
                 raise unprocessable('no_change', 'The record already has these values')
             _serializer_check(serializer_class(instance, data=patch, partial=True))
         else:
@@ -676,7 +770,7 @@ def _create(user, body, via):
         _serializer_check(serializer_class(data={'company': str(company.pk), **patch}))
 
     fingerprint = _fingerprint(kind, collection, target_id, company.pk, patch)
-    replayed = _existing_outcome(fingerprint, user, is_agent)
+    replayed = _existing_outcome(fingerprint, user, is_agent, evidence)
     if replayed is not None:
         return replayed, True
 
@@ -691,6 +785,7 @@ def _create(user, body, via):
                 current_values=current_values,
                 expected_version=expected_version,
                 target_state=target_state,
+                click_reasons=list(policy.click_reasons(kind, collection, patch, instance)),
                 rationale=rationale,
                 proposer=user,
                 proposer_username=str(user.username)[:150],
@@ -707,7 +802,7 @@ def _create(user, body, via):
             if kind == 'field_update':
                 _supersede_older(proposal)
     except IntegrityError:
-        replayed = _existing_outcome(fingerprint, user, is_agent)
+        replayed = _existing_outcome(fingerprint, user, is_agent, evidence)
         if replayed is not None:
             return replayed, True
         raise
@@ -869,8 +964,8 @@ class _Refusal(Exception):
         self.error = error
 
 
-def _require_person(request, proposal=None):
-    if not policy.proposals_enabled():
+def _require_person(request, proposal=None, *, needs_switch=True):
+    if needs_switch and not policy.proposals_enabled():
         raise _not_enabled()
     refusal = policy.review_refusal(request, proposal)
     if refusal:
@@ -892,8 +987,12 @@ def _locked(proposal_id):
     return proposal
 
 
-def _as_reviewer(request, call):
-    """Run a crm_app.mcp write tool with the reviewer as the authenticated caller."""
+def _as_caller(request, call):
+    """Run a crm_app.mcp write tool with ``request.user`` as the authenticated caller.
+
+    That is the reviewer for an accept or an undo, and the agent itself for an
+    automatic change.
+    """
     from mcp_server.djangomcp import django_request_ctx
 
     token = django_request_ctx.set(request)
@@ -945,6 +1044,9 @@ def _final_patch(proposal, body, with_edits):
         applied.pop(key, None)
     for key, value in edits.items():
         applied[key] = _clean_value(key, value)
+    if 'stage' not in applied and 'actual_close_date' not in edits and proposal.patch.get(
+            'stage') and applied.get('actual_close_date', '') is None:
+        del applied['actual_close_date']  # it was cleared only because of the stage
     required = policy.PROPOSAL_REQUIRED_FIELDS.get(proposal.kind, frozenset())
     if not applied or any(not applied.get(key) for key in required):
         raise bad('Nothing applicable is left after the edits')
@@ -960,7 +1062,7 @@ def _mark_decided(proposal, request, note):
     proposal.decision_note = note
 
 
-def _tag_audit(model_name, record_id, before_ids, proposal, request):
+def _tag_audit(model_name, record_id, before_ids, proposal, extra=None):
     from crm_app.models import AuditLog
 
     rows = list(AuditLog.objects.filter(model_name=model_name, record_id=str(record_id))
@@ -975,6 +1077,7 @@ def _tag_audit(model_name, record_id, before_ids, proposal, request):
         'change_proposal_kind': proposal.kind,
         'change_proposal_proposer': proposal.proposer_username,
         'applied_via': 'change_proposal',
+        **(extra or {}),
     }
     row.save(update_fields=['additional_data'])
     return row
@@ -1020,6 +1123,24 @@ def _needs_acknowledgement(proposal):
                         proposal=_plain(snapshot(proposal)))
 
 
+def _check_click_reasons(proposal, instance):
+    """Refuse when the reasons a person must decide are not the ones the reviewer was shown."""
+    reasons = list(policy.click_reasons(proposal.kind, proposal.target_collection, proposal.patch, instance))
+    if reasons == (proposal.click_reasons or []):
+        return
+    proposal.click_reasons = reasons
+    if reasons:
+        proposal.wait_code, proposal.wait_detail = 'needs_click', policy.click_detail(reasons)[:WAIT_DETAIL_MAX]
+        detail = f'Why this change needs a person is not what you were shown. {proposal.wait_detail}'
+    else:
+        proposal.wait_code = proposal.wait_detail = ''
+        detail = 'The reason this change needed a person no longer holds.'
+    proposal.save()
+    raise _Refusal(ServiceError(409, 'click_reasons_changed',
+                                f'{detail} Nothing was applied; look at it again and decide.',
+                                proposal=_plain(snapshot(proposal))))
+
+
 def _keep_error(proposal, error):
     proposal.last_apply_error = str(error.detail)[:APPLY_ERROR_MAX]
     proposal.save()
@@ -1046,8 +1167,21 @@ def _new_contact_data(company_id, applied):
     return {'company': str(company_id), **applied, **flags, 'is_primary': False, 'is_active': False}
 
 
-def _apply(request, proposal, applied, acknowledged=frozenset()):
-    """Apply ``applied`` to the target as the reviewer. Returns the write tool's data or raises _Refusal."""
+def _deal_authorization(proposal, applied):
+    """The write path's authorization for a deal's money or its closing: this exact patch, by this click."""
+    return json.dumps({
+        'kind': 'explicit_user_commercial', 'source_thread_id': f'change-proposal:{proposal.pk}',
+        'record_id': str(proposal.target_id), 'authorized_changes': applied,
+    })
+
+
+def _apply(request, proposal, applied, acknowledged=frozenset(), *, automatic=None):
+    """Apply ``applied`` to the target as ``request.user``. Returns (record id, audit row, reply) or raises _Refusal.
+
+    ``automatic`` is None for a reviewer's accept. For a change applied without a
+    person it is the extra audit data; the write path then gets no authorization
+    for a deal's money or closing, so it refuses those whatever the caller decided.
+    """
     from crm_app.mcp import create_record, update_record
     from crm_app.models import AuditLog, Contact
 
@@ -1071,9 +1205,11 @@ def _apply(request, proposal, applied, acknowledged=frozenset()):
             raise _Refusal(_not_acceptable(proposal))
         if state in ACKNOWLEDGE_STATES and ACKNOWLEDGE_STATES[state] not in acknowledged:
             raise _Refusal(_needs_acknowledgement(proposal))
-        if proposal.target_collection == 'contact':
+        if automatic is None:
+            _check_click_reasons(proposal, instance)
+        if proposal.target_collection == 'opportunity':
             try:
-                _check_billing_email(instance, applied)
+                _check_opportunity(instance, applied)
             except ServiceError as error:
                 raise _keep_error(proposal, error) from None
         if proposal.kind == 'note':
@@ -1085,9 +1221,11 @@ def _apply(request, proposal, applied, acknowledged=frozenset()):
         record_id = proposal.target_id
         before = set(AuditLog.objects.filter(model_name=model.__name__, record_id=record_id)
                      .values_list('pk', flat=True))
-        reply = _as_reviewer(request, lambda: update_record(
+        reply = _as_caller(request, lambda: update_record(
             proposal.target_collection, record_id, json.dumps(data),
             expected_version=str(current.get('updated_at') or ''), expected_values=json.dumps(expected),
+            **({'authorization_context': _deal_authorization(proposal, applied)}
+               if proposal.target_collection == 'opportunity' and automatic is None else {}),
         ))
     else:
         if proposal.kind == 'task':
@@ -1123,7 +1261,7 @@ def _apply(request, proposal, applied, acknowledged=frozenset()):
             data = _new_contact_data(proposal.company_id, applied)
         else:
             data = {'company': str(proposal.company_id), **applied}
-        reply = _as_reviewer(request, lambda: create_record(proposal.target_collection, json.dumps(data)))
+        reply = _as_caller(request, lambda: create_record(proposal.target_collection, json.dumps(data)))
         record_id = None
 
     outcome, detail = _tool_outcome(reply)
@@ -1144,7 +1282,7 @@ def _apply(request, proposal, applied, acknowledged=frozenset()):
         # Model fields the serializer does not expose follow the same rule.
         flags = {field.name: False for field in Contact._meta.concrete_fields if field.name.startswith('receives_')}
         Contact.objects.filter(pk=record_id).update(**flags, is_primary=False, is_active=False)
-    audit = _tag_audit(model.__name__, record_id, before, proposal, request)
+    audit = _tag_audit(model.__name__, record_id, before, proposal, automatic)
     return record_id, audit, detail
 
 
@@ -1235,6 +1373,9 @@ def reopen(request, proposal_id, body):
                                                         f'{proposal.status}', status=proposal.status)
             _require_person(request, proposal)
             _check_seen(proposal, body)
+            if not proposal.patch:
+                raise ServiceError(409, 'source_redacted', 'The source message was deleted, so there is nothing '
+                                                           'left to decide')
             # An open twin past its expiry no longer counts as waiting for review.
             twins = ChangeProposal.objects.select_for_update().filter(
                 fingerprint=proposal.fingerprint, status=OPEN_STATUS)

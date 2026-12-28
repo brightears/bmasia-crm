@@ -54,7 +54,7 @@ def test_tools_are_listed_with_descriptions(agent):
                                 HTTP_AUTHORIZATION=f'Token {token.key}')
     tools = {item['name']: item for item in response.json()['result']['tools']}
     assert {'log_activity', 'propose_change', 'list_proposals'} <= set(tools)
-    assert 'Never applied automatically' in tools['propose_change']['description']
+    assert 'Most changes wait.' in tools['propose_change']['description']
     assert 'verbatim' in tools['propose_change']['description']
     assert 'idempotency_key' in tools['log_activity']['description']
 

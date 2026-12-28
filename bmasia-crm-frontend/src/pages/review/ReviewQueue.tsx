@@ -42,6 +42,7 @@ import reviewApi, {
 } from '../../services/reviewApi';
 import { EmptyState, PageHeader } from '../../components/ui';
 import ProposalCard, { CardHandlers, CardNotice, ConflictChoice, ContactInfo, DecisionResult } from './ProposalCard';
+import AutoApplied from './AutoApplied';
 import ReasonDialog from './ReasonDialog';
 import PlainText from './PlainText';
 import {
@@ -65,6 +66,7 @@ import {
   sortProposals,
   writeQuery,
   friendlyRefusal,
+  supportsUndo,
   targetStateOf,
   LOOKUP_CAP,
   LOOKUP_CONCURRENCY,
@@ -115,7 +117,7 @@ const summary = (p: ChangeProposal) =>
   `${p.company_name}: ${KIND_LABEL[p.kind] || p.kind}${
     p.kind === 'field_update'
       ? ` (${Object.keys(p.patch || {})
-          .map(fieldLabel)
+          .map((k) => fieldLabel(k, p.kind))
           .join(', ')})`
       : ''
   }`;
@@ -156,9 +158,10 @@ const ReviewQueue: React.FC = () => {
   const { user } = useAuth();
   const me = user?.username;
   const [search, setSearch] = useSearchParams();
-  const query = readQuery(search);
-
   const [settings, setSettings] = useState<ReviewSettings | null>(null);
+  const asked = readQuery(search);
+  // An older server has no list of automatic changes: a saved link to it opens the first tab.
+  const query: ReviewQuery = asked.tab === 'auto' && !supportsUndo(settings) ? { ...asked, tab: 'open' } : asked;
   const [settingsLoad, setSettingsLoad] = useState<Load>('loading');
   const [openRows, setOpenRows] = useState<ChangeProposal[]>([]);
   const [openLoad, setOpenLoad] = useState<Load>('loading');
@@ -197,6 +200,8 @@ const ReviewQueue: React.FC = () => {
   const [expiringSoon, setExpiringSoon] = useState<{ count: number; atLeast: boolean; days: number } | null>(null);
   /** Bumped after every decision and on Refresh, so the expiry count is read again. */
   const [expiryTick, setExpiryTick] = useState(0);
+  /** Bumped on Refresh, so the list of automatic changes is read again. */
+  const [autoTick, setAutoTick] = useState(0);
   const armed = useRef<Record<string, boolean>>({});
   const [dialog, setDialog] = useState<DialogState>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
@@ -793,12 +798,14 @@ const ReviewQueue: React.FC = () => {
 
   const shown = useMemo(
     () =>
-      query.tab === 'decided'
-        ? decided.rows.filter((p) => !query.evidence || p.evidence === query.evidence)
-        : sortProposals(
-            filteredOpen.filter((p) => inTab(p, query.tab)),
-            query.sort,
-          ),
+      query.tab === 'auto'
+        ? []
+        : query.tab === 'decided'
+          ? decided.rows.filter((p) => !query.evidence || p.evidence === query.evidence)
+          : sortProposals(
+              filteredOpen.filter((p) => inTab(p, query.tab)),
+              query.sort,
+            ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [query.tab, query.sort, query.evidence, decided.rows, filteredOpen, sticky],
   );
@@ -979,7 +986,11 @@ const ReviewQueue: React.FC = () => {
     <PageHeader
       breadcrumbs={[{ label: 'Today', to: '/today' }, { label: 'Review' }]}
       title="Review"
-      subtitle="Changes suggested from email, chat, calls and agent conversations. Nothing changes in the CRM until a person accepts it."
+      subtitle={
+        settings?.auto_apply_enabled
+          ? 'Changes suggested from email, chat, calls and agent conversations. Agents apply safe ones themselves; the rest wait for a person.'
+          : 'Changes suggested from email, chat, calls and agent conversations. Nothing changes in the CRM until a person accepts it.'
+      }
       actions={actions}
     />
   );
@@ -999,13 +1010,14 @@ const ReviewQueue: React.FC = () => {
     return (
       <Box data-testid="review-off">
         {header()}
-        <Paper variant="outlined">
+        <Paper variant="outlined" sx={{ mb: 3 }}>
           <EmptyState
             icon={<ToggleOffOutlined />}
             title="Suggestions are not switched on yet"
             description="Once they are, changes that agents and jobs suggest from email, chat and calls will wait here for a person to accept or reject them."
           />
         </Paper>
+        {supportsUndo(settings) && <AutoApplied readOnly={pageReadOnly} switchedOn={false} proposalsOff />}
       </Box>
     );
   }
@@ -1094,6 +1106,7 @@ const ReviewQueue: React.FC = () => {
           resetView();
           loadOpen(query.sort);
           setExpiryTick((t) => t + 1);
+          setAutoTick((t) => t + 1);
           if (query.tab === 'decided') loadDecided(1);
         }}
         disabled={busy.size > 0}
@@ -1190,7 +1203,11 @@ const ReviewQueue: React.FC = () => {
   const listLoad = query.tab === 'decided' ? decided.load : openLoad;
   const notLoaded = openTotal - openRows.length;
   const showExpiring =
-    query.tab !== 'decided' && openLoad === 'ready' && notLoaded > 0 && query.sort === 'newest' && expiringSoon;
+    (query.tab === 'open' || query.tab === 'look') &&
+    openLoad === 'ready' &&
+    notLoaded > 0 &&
+    query.sort === 'newest' &&
+    expiringSoon;
 
   return (
     <Box>
@@ -1203,7 +1220,7 @@ const ReviewQueue: React.FC = () => {
         </Alert>
       )}
 
-      {query.tab !== 'decided' && openLoad === 'ready' && notLoaded > 0 && (
+      {(query.tab === 'open' || query.tab === 'look') && openLoad === 'ready' && notLoaded > 0 && (
         <Alert
           severity="warning"
           sx={{ mb: 2 }}
@@ -1262,11 +1279,12 @@ const ReviewQueue: React.FC = () => {
             }
           />
           <Tab value="decided" label="Decided" />
+          {supportsUndo(settings) && <Tab value="auto" label="Applied automatically" />}
         </Tabs>
         <Box
           sx={{
             p: 1.5,
-            display: 'grid',
+            display: query.tab === 'auto' ? 'none' : 'grid',
             gap: 1.5,
             gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(6, minmax(0, 1fr))' },
           }}
@@ -1364,7 +1382,11 @@ const ReviewQueue: React.FC = () => {
         </Paper>
       )}
 
-      {listLoad === 'error' && (
+      {query.tab === 'auto' && (
+        <AutoApplied key={autoTick} readOnly={pageReadOnly} switchedOn={settings?.auto_apply_enabled === true} />
+      )}
+
+      {query.tab !== 'auto' && listLoad === 'error' && (
         <Alert
           severity="error"
           sx={{ mb: 2 }}
@@ -1376,15 +1398,16 @@ const ReviewQueue: React.FC = () => {
         </Alert>
       )}
 
-      {listLoad === 'loading' && shown.length === 0 && (
+      {query.tab !== 'auto' && listLoad === 'loading' && shown.length === 0 && (
         <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }} aria-busy="true">
           <CircularProgress aria-label="Loading suggestions" />
         </Box>
       )}
 
-      {listLoad !== 'error' && !(listLoad === 'loading' && shown.length === 0) && shown.length === 0 && (
-        <Paper variant="outlined">{emptyFor(query.tab)}</Paper>
-      )}
+      {query.tab !== 'auto' &&
+        listLoad !== 'error' &&
+        !(listLoad === 'loading' && shown.length === 0) &&
+        shown.length === 0 && <Paper variant="outlined">{emptyFor(query.tab)}</Paper>}
 
       {groups &&
         groups.map((group) => (

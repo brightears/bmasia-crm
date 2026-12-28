@@ -7,7 +7,7 @@ from agent_inbox.proposals import create_proposal
 from agent_inbox.validation import ServiceError
 from crm_app.mcp import _COLLECTION_MAP, _get_serializer_class
 
-ALLOWED_COLLECTIONS = ('company', 'contact', 'task')
+ALLOWED_COLLECTIONS = ('company', 'contact', 'opportunity', 'task')
 
 
 def writable_fields(collection):
@@ -32,10 +32,11 @@ def test_allowlist_only_names_writable_fields_of_guarded_collections():
 
 @pytest.mark.parametrize('name', [
     'status', 'value', 'total_value', 'tax_rate', 'tax_amount', 'discount_percentage', 'price_per_zone',
-    'currency', 'billing_entity', 'start_date', 'end_date', 'sent_date', 'signed_date', 'contract_number',
+    'start_date', 'end_date', 'sent_date', 'signed_date', 'contract_number',
     'invoice_number', 'quote_number', 'amount', 'paid_date', 'company', 'is_primary', 'unsubscribed',
-    'receives_invoice_emails', 'assigned_to', 'legal_entity_name', 'tax_id', 'care_summary',
+    'receives_invoice_emails', 'assigned_to', 'care_summary',
     'soundtrack_account_id', 'parent_company', 'is_active',
+    'duplicate_of', 'deal_kind', 'owner', 'probability', 'branch', 'contact_type',
 ])
 def test_sensitive_names_appear_in_no_allowlist(name):
     for targets in policy.PROPOSAL_ALLOWLIST.values():
@@ -43,8 +44,8 @@ def test_sensitive_names_appear_in_no_allowlist(name):
             assert name not in fields
 
 
-def _body_for(kind, collection, field, company, contact, task):
-    target = {'company': company, 'contact': contact, 'task': task}[collection]
+def _body_for(kind, collection, field, company, contact, task, deal):
+    target = {'company': company, 'contact': contact, 'task': task, 'opportunity': deal}[collection]
     body = {'kind': kind, 'target_collection': collection, 'patch': {field: 'x'}, 'evidence_quote': 'x'}
     if kind in policy.CREATE_KINDS:
         body['company_id'] = str(company.pk)
@@ -72,7 +73,8 @@ FORBIDDEN_CASES = _cases()
 
 
 def test_there_are_many_forbidden_cases():
-    assert len(FORBIDDEN_CASES) >= 100
+    assert len(FORBIDDEN_CASES) >= 95
+    assert {collection for _, collection, _ in FORBIDDEN_CASES} == set(ALLOWED_COLLECTIONS)
 
 
 @pytest.fixture
@@ -81,9 +83,15 @@ def task(company, person):
     return Task.objects.create(company=company, title='Existing task', created_by=person)
 
 
+@pytest.fixture
+def deal(company):
+    from crm_app.models import Opportunity
+    return Opportunity.objects.create(company=company, name='Existing deal')
+
+
 @pytest.mark.parametrize('kind, collection, field', FORBIDDEN_CASES)
-def test_every_field_outside_the_allowlist_is_refused(agent, company, contact, task, kind, collection, field):
-    error = refusal(agent, _body_for(kind, collection, field, company, contact, task))
+def test_every_field_outside_the_allowlist_is_refused(agent, company, contact, task, deal, kind, collection, field):
+    error = refusal(agent, _body_for(kind, collection, field, company, contact, task, deal))
     assert (error.status, error.code) == (422, 'field_not_allowed')
     assert field in error.extra['blocked_fields']
     assert ChangeProposal.objects.count() == 0

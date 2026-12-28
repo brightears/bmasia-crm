@@ -90,7 +90,7 @@ const EditForm: React.FC<EditFormProps> = ({
                 select
                 fullWidth
                 size="small"
-                label={fieldLabel(k)}
+                label={fieldLabel(k, p.kind)}
                 value={values[k] ?? ''}
                 disabled={isDropped || busy}
                 error={Boolean(error)}
@@ -110,7 +110,7 @@ const EditForm: React.FC<EditFormProps> = ({
               <TextField
                 fullWidth
                 size="small"
-                label={fieldLabel(k)}
+                label={fieldLabel(k, p.kind)}
                 value={values[k] ?? ''}
                 multiline={rule.multiline}
                 minRows={rule.multiline ? 3 : undefined}
