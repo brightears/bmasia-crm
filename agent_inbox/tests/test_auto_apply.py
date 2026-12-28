@@ -145,11 +145,13 @@ def test_anything_but_a_real_true_leaves_the_change_waiting(agent, quiet, value)
     assert company.website == OLD_SITE and proposal.auto_applied_at is None
 
 
-def test_the_switch_is_off_and_both_lists_are_empty_by_default():
+def test_the_switch_is_off_and_the_lists_are_empty_by_default():
     from bmasia_crm import settings as configured
-    assert getattr(configured, 'AGENT_AUTO_APPLY_ENABLED', False) is False
-    for name in ('AGENT_AUTO_APPLY_USERNAMES', 'AGENT_INBOX_TRUSTED_RECORDER_USERNAMES'):
-        assert not getattr(configured, name, None)
+    assert configured.AGENT_AUTO_APPLY_ENABLED is False
+    assert configured.AGENT_AUTO_APPLY_DAILY_CAP == '100'
+    for name in ('AGENT_AUTO_APPLY_USERNAMES', 'AGENT_INBOX_TRUSTED_RECORDER_USERNAMES',
+                 'AGENT_INBOX_OWN_PHONE_NUMBERS'):
+        assert getattr(configured, name) == []
 
 
 def test_turning_the_switch_on_does_not_release_what_waits(agent, quiet):

@@ -401,7 +401,7 @@ CAPTURE_GMAIL_PROJECT_UNITS_PER_MINUTE = config('CAPTURE_GMAIL_PROJECT_UNITS_PER
                                                 cast=int)
 # Activity log and change-proposal review queue (agent_inbox). Both write
 # surfaces are off by default; while off they answer "not enabled" and the
-# read endpoints still work. Accepting a proposal is always a person's click.
+# read endpoints still work.
 AGENT_ACTIVITY_WRITES_ENABLED = config('AGENT_ACTIVITY_WRITES_ENABLED', default=False, cast=bool)
 CHANGE_PROPOSALS_ENABLED = config('CHANGE_PROPOSALS_ENABLED', default=False, cast=bool)
 # Read as text and parsed in agent_inbox/policy.py, so a malformed value falls
@@ -415,6 +415,14 @@ AGENT_INBOX_AGENT_USERNAMES = config('AGENT_INBOX_AGENT_USERNAMES', default='', 
 # The people who may accept or reject change proposals (comma list of CRM
 # usernames). Empty means nobody can review yet. Agent names are ignored.
 CHANGE_PROPOSAL_REVIEWER_USERNAMES = config('CHANGE_PROPOSAL_REVIEWER_USERNAMES', default='', cast=Csv())
+# Agents' safe changes applied without a click (agent_inbox/auto_apply.py). Off, and
+# with nobody named, so every change waits. Undo works whatever these say.
+AGENT_AUTO_APPLY_ENABLED = config('AGENT_AUTO_APPLY_ENABLED', default=False, cast=bool)
+AGENT_AUTO_APPLY_DAILY_CAP = config('AGENT_AUTO_APPLY_DAILY_CAP', default='100')
+AGENT_AUTO_APPLY_USERNAMES = config('AGENT_AUTO_APPLY_USERNAMES', default='', cast=Csv())
+AGENT_INBOX_TRUSTED_RECORDER_USERNAMES = config('AGENT_INBOX_TRUSTED_RECORDER_USERNAMES', default='', cast=Csv())
+# Every number in our own signatures; such a number is never taken for a client's.
+AGENT_INBOX_OWN_PHONE_NUMBERS = config('AGENT_INBOX_OWN_PHONE_NUMBERS', default='', cast=Csv())
 # Dotted path of the mail-capture app's "message purged" signal. When it exists,
 # activities and proposals citing a purged message are redacted
 # (agent_inbox/redaction.py); when it does not, nothing is connected.

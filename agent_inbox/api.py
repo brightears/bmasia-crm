@@ -1,7 +1,8 @@
 """REST API for activities and change proposals (``/api/v1/activities/``, ``/api/v1/change-proposals/``).
 
 Authenticated users only. Writes answer 403 ``not_enabled`` while their switch
-is off; reads always work. Accepting or rejecting needs a person signed in to
+is off; reads always work, and so does undoing a change that was applied
+automatically. Accepting, rejecting or undoing needs a person signed in to
 the website (``agent_inbox.policy.review_refusal``). Agent accounts see only
 their own proposals, and other recorders' activity bodies are withheld from
 them.
@@ -14,13 +15,14 @@ from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 
 from agent_inbox import activities as activity_service
-from agent_inbox import policy
+from agent_inbox import auto_apply, policy
 from agent_inbox import proposals as proposal_service
 from agent_inbox.models import (
     ACTIVITY_DIRECTION_CHOICES, ACTIVITY_KIND_CHOICES, PROPOSAL_KIND_CHOICES, PROPOSAL_STATUS_CHOICES,
     PROPOSAL_TARGET_CHOICES, PROPOSER_KIND_CHOICES, SOURCE_SYSTEM_CHOICES, Activity, ChangeProposal,
 )
 from agent_inbox.serializers import ActivitySerializer, ChangeProposalSerializer
+from agent_inbox.submit import outcome_of, refusal_of
 from agent_inbox.validation import ServiceError
 
 
@@ -149,7 +151,7 @@ class ChangeProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
     serializer_class = ChangeProposalSerializer
     filterset_class = ChangeProposalFilter
     parser_classes = (JSONParser,)
-    ordering_fields = ['created_at', 'expires_at', 'reviewed_at', 'confidence']
+    ordering_fields = ['created_at', 'expires_at', 'reviewed_at', 'confidence', 'auto_applied_at']
     ordering = ['-created_at']
     search_fields = ['rationale', 'evidence_quote', 'company__name']
 
@@ -199,9 +201,11 @@ class ChangeProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
         try:
             proposal, replayed = proposal_service.create_proposal(request.user, _body(request), via='rest')
         except ServiceError as exc:
-            return _error(exc)
-        data = {**self.get_serializer(proposal).data, 'replayed': replayed}
-        return Response(data, status=status.HTTP_200_OK if replayed else status.HTTP_201_CREATED)
+            return Response({**exc.body(), 'outcome': refusal_of(exc).outcome}, status=exc.status)
+        outcome = outcome_of(proposal, replayed)
+        data = {**self.get_serializer(proposal).data, 'replayed': replayed, 'outcome': outcome.outcome,
+                'outcome_code': outcome.code, 'outcome_detail': outcome.detail}
+        return Response(data, status=outcome.http_status)
 
     @action(detail=True, methods=['post'])
     def accept(self, request, pk=None):
@@ -238,6 +242,15 @@ class ChangeProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
             return _error(exc)
         return Response(self.get_serializer(proposal).data)
 
+    @action(detail=True, methods=['post'])
+    def undo(self, request, pk=None):
+        """Take back a change that was applied automatically: {note, seen_version}. Works while proposals are off."""
+        try:
+            proposal = auto_apply.undo(request, pk, _body(request))
+        except ServiceError as exc:
+            return _error(exc)
+        return Response(self.get_serializer(proposal).data)
+
     @action(detail=False, methods=['post'], url_path='bulk-reject')
     def bulk_reject(self, request):
         try:
@@ -256,8 +269,9 @@ class ChangeProposalViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, vi
             },
             'proposals_enabled': policy.proposals_enabled(),
             'activity_writes_enabled': policy.activity_writes_enabled(),
+            'auto_apply_enabled': policy.auto_apply_enabled(),
             # What this server understands, so the page need not learn it from a refusal.
-            'supports': sorted(['target_states', *proposal_service.ACKNOWLEDGE_STATES.values()]),
+            'supports': sorted(['target_states', 'undo', *proposal_service.ACKNOWLEDGE_STATES.values()]),
             'target_states': {
                 'acceptable': sorted({'present', 'no_duplicate'}),
                 'needs_acknowledgement': {state: flag for state, flag in sorted(

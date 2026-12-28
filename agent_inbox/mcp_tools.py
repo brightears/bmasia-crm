@@ -24,6 +24,7 @@ from agent_inbox import activities as activity_service
 from agent_inbox import proposals as proposal_service
 from agent_inbox.models import PROPOSAL_STATUS_CHOICES, ChangeProposal
 from agent_inbox.serializers import ActivitySerializer
+from agent_inbox.submit import APPLIED, outcome_of, refusal_of
 from agent_inbox.validation import ServiceError, aware_datetime, batch_field
 from crm_app.services import agent_gate
 
@@ -104,6 +105,7 @@ OWN_PROPOSAL_FIELDS = (
     'current_values', 'evidence_quote', 'evidence_verified', 'activity_id', 'rationale', 'confidence',
     'batch_key', 'fingerprint', 'decision_note', 'reviewed_at', 'target_changed_at', 'last_apply_error',
     'applied_record_id', 'superseded_by_id', 'evidence_occurred_at', 'history', 'expires_at', 'created_at',
+    'wait_code', 'wait_detail', 'auto_applied_at', 'undone_at', 'undo_note',
 )
 
 
@@ -164,12 +166,16 @@ def propose_change(**arguments):
             body['confidence'] = None  # the tool's "not given" value
         proposal, replayed = proposal_service.create_proposal(user, _without_empty(body), via='mcp')
     except ServiceError as exc:
-        return _refusal(exc)
-    return _reply({
-        'ok': True, 'replayed': replayed, 'id': str(proposal.pk), 'status': proposal.status,
-        'evidence_verified': proposal.evidence_verified, 'expires_at': proposal.expires_at,
-        'note': 'Stored for human review. Nothing has been changed; check list_proposals for the outcome.',
-    })
+        return _reply({'ok': False, 'outcome': refusal_of(exc).outcome, 'status': exc.status, **exc.body()})
+    outcome = outcome_of(proposal, replayed)
+    reply = {
+        'ok': True, 'outcome': outcome.outcome, 'code': outcome.code, 'note': outcome.detail,
+        'replayed': replayed, 'id': str(proposal.pk), 'status': proposal.status,
+        'evidence_verified': proposal.evidence_verified,
+    }
+    if outcome.outcome == APPLIED:
+        return _reply({**reply, 'record_id': outcome.record_id, 'audit_id': outcome.audit_id})
+    return _reply({**reply, 'expires_at': proposal.expires_at})
 
 
 def list_proposals(status='', batch_key='', since='', limit=50):

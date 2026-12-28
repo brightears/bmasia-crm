@@ -2526,10 +2526,11 @@ _INBOX_ACTIVITY_INSTRUCTIONS = """
 - Query collection `activity` (published fields only; bodies are not published)."""
 
 _INBOX_PROPOSAL_INSTRUCTIONS = """
-- `propose_change(...)` suggests a change to a company, contact or new contact/task.
-  A proposal is never applied automatically: a person accepts or rejects it on the
-  CRM website. The evidence_quote must be copied verbatim from the source.
-- `list_proposals(...)` shows your own proposals and how they were decided.
+- `propose_change(...)` submits a change to a company, contact or deal, or a new
+  contact or task, with its evidence. The reply's outcome says whether it was applied,
+  waits for a person on the CRM website, or was refused, and why. The evidence_quote
+  must be copied verbatim from the source.
+- `list_proposals(...)` shows your own proposals and what became of them.
 - Query collection `changeproposal` (published fields only; proposed values are not published)."""
 
 
@@ -2580,8 +2581,8 @@ def _changeproposal_query_toolset():
         ]
         search_fields = []
         extra_instructions = (
-            "Proposed record changes waiting for or decided by a person. status: proposed, accepted, edited, "
-            "rejected, expired, superseded, failed. Use list_proposals for the values and outcome of your own."
+            "Proposed record changes: waiting for a person, decided by one, or applied automatically. status: "
+            "proposed, accepted, edited, rejected, expired, superseded, failed, auto_applied, undone. Use list_proposals for the values and outcome of your own."
         )
 
     return ChangeProposalQuery
@@ -2664,24 +2665,37 @@ def propose_change(
     confidence: float = -1.0,
     batch_key: str = '',
 ) -> str:
-    """Propose a change to a CRM record for a person to review. Never applied automatically.
+    """Submit a change to a CRM record with the evidence for it.
 
-    Use it when a source (an email, chat, call, sheet row or conversation) suggests
-    that a company's or contact's details are out of date, that a new contact should
-    be added, that notes should be added, or that a follow-up task is needed, and no
-    person has checked it yet. The proposal waits in the review queue; a person
-    accepts, edits or rejects it on the CRM website, and only then is the record
-    changed. Keep using update_record for changes you are already allowed to make
-    directly, for example a correction a person has asked you to make. Proposing
-    nothing is fine when the source is unclear: never guess a value.
+    Use it when a source (an email, chat, call, sheet row or conversation) shows
+    that a company's, contact's or deal's details are out of date, that a new contact
+    should be added, that notes should be added, or that a follow-up task is needed,
+    and no person has checked it yet. Read "outcome" in the reply:
+    - applied: the record has the change now. A person can still undo it.
+    - waiting: stored, nothing changed; a person accepts, edits or rejects it on the
+      CRM website. "code" and "note" say why it waits.
+    - refused: nothing changed.
+    Most changes wait. One is applied at once only when the server allows that for you
+    and the quote stands in a message the CRM's own mail reader stored (activity_id).
+    A contact detail or website must also stand in the quote word for word, and the
+    message must be inbound.
+    Keep using update_record for changes you are already allowed to make directly, for
+    example a correction a person has asked you to make. Proposing nothing is fine when
+    the source is unclear: never guess a value.
 
-    Allowed (anything else is refused):
+    Allowed (anything else is refused); fields the record already has are left out:
         kind=field_update, target_collection=contact: name, email, phone, mobile, title,
-            department, preferred_contact_method, linkedin_url. The email of a contact
-            that receives invoices or payment emails, or is the billing or primary
-            contact, is changed by a person only.
-        kind=field_update, target_collection=company: phone, email, website, address_line1,
-            address_line2, city, state, postal_code, country.
+            department, preferred_contact_method, linkedin_url. Name, email and numbers
+            wait when the contact receives documents or payment emails or is the primary,
+            billing or deciding contact.
+        kind=field_update, target_collection=company: website; and, always waiting: phone,
+            email, address_line1, address_line2, city, state, postal_code, country,
+            legal_entity_name, tax_id, billing_entity.
+        kind=field_update, target_collection=opportunity: stage, follow_up_date; and,
+            always waiting: expected_value, currency, actual_close_date, lost_reason, and
+            closing, reopening or moving back a deal. Won and Lost need actual_close_date
+            every time; an open deal has none, and reopening clears it.
+        One field that waits makes the whole change wait, so send it separately.
         kind=note, target_collection=company or contact: {"notes": "<text to append>"}.
         kind=new_contact (company_id required): name and email required; phone, mobile,
             title, department, preferred_contact_method, linkedin_url, notes. The new
@@ -2689,8 +2703,8 @@ def propose_change(
         kind=task (company_id required): title required; description, priority (Low,
             Medium, High, Urgent), task_type, due_date, related_contact, related_contract,
             related_opportunity.
-        Never: contract, quote or invoice fields, status, money, dates of a term,
-        company identity or billing fields, deletes or merges.
+        Never: contract, quote or invoice fields, dates of a term, a company's name,
+        cancellations, deletes or merges.
 
     Args:
         kind: field_update, note, new_contact or task.
@@ -2699,7 +2713,7 @@ def propose_change(
             that support the change, verbatim: no paraphrase, no translation. When
             activity_id points to a logged activity with a body, the quote must occur
             in it word for word (whitespace may differ) or the proposal is refused.
-        target_collection, target_id: The record to change (company or contact UUID)
+        target_collection, target_id: The record to change (company, contact or opportunity UUID)
             for field_update and note. Leave target_id empty for new_contact and task.
         company_id: The company for new_contact and task (optional check otherwise).
         activity_id: The logged activity the evidence comes from: one you logged, or one a
@@ -2714,10 +2728,12 @@ def propose_change(
         confidence: 0 to 1; leave at -1 when you have none.
         batch_key: Groups proposals from one source so a reviewer sees them together.
 
-    Returns: JSON {"ok": true, "id", "status": "proposed", "replayed"} or a refusal with a
-    code such as field_not_allowed, quote_not_verbatim, activity_not_usable,
-    duplicate_open, previously_rejected, person_only_change, no_change or daily_cap.
-    Refused attempts count towards your daily cap. Do not raise a rejected change again.
+    Returns: JSON {"ok": true, "outcome": "applied" or "waiting", "code", "note", "id",
+    "status", "replayed", and "record_id" when applied}, or {"ok": false, "outcome":
+    "refused"} with a code such as field_not_allowed, quote_not_verbatim,
+    activity_not_usable, duplicate_open, previously_rejected, previously_undone,
+    close_date_required, no_change or daily_cap. Refused attempts count towards your
+    daily cap. Do not raise a rejected or undone change again.
     """
     return _inbox_tools.propose_change(
         kind=kind, patch_json=patch_json, evidence_quote=evidence_quote,
@@ -2730,17 +2746,17 @@ def propose_change(
 
 
 def list_proposals(status: str = '', batch_key: str = '', since: str = '', limit: int = 50) -> str:
-    """List your own change proposals and how a person decided them. Read-only.
+    """List your own change proposals and what became of them. Read-only.
 
-    Use it to see whether your proposals were accepted, edited or rejected (with the
-    reviewer's note), so you do not raise a rejected change again and can learn
-    which evidence reviewers accept. Each item also carries target_state (present,
+    Use it to see whether your proposals were applied automatically, undone, accepted,
+    edited or rejected (with the reviewer's note), so you do not raise a rejected or
+    undone change again and can learn which evidence reviewers accept. Each item also carries target_state (present,
     inactive, moved, missing; for a new contact duplicate or no_duplicate) and
     target_state_reason, as last checked by a reviewer; reading here changes nothing.
 
     Args:
         status: Optional comma list: proposed, accepted, edited, rejected, expired,
-            superseded, failed.
+            superseded, failed, auto_applied, undone.
         batch_key: Optional batch to show.
         since: Optional ISO 8601 time; default the last 90 days (by last change).
         limit: 1-100, newest first (default 50).

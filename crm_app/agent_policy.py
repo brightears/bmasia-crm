@@ -138,9 +138,10 @@ PRINCIPALS = {
 }
 
 # Activity log and review queue (agent_inbox). Every active agent may record an
-# interaction (log_activity -> create 'activity') and propose a change for a
-# person to review (propose_change -> create 'changeproposal'); neither tool
-# changes a CRM record. list_proposals is a read and is not gated. Deciding on a
+# interaction (log_activity -> create 'activity') and submit a change with its
+# evidence (propose_change -> create 'changeproposal'). It waits for a person, unless
+# agent_inbox/auto_apply.py may apply it (AGENT_AUTO_APPLY_ENABLED, off by default).
+# list_proposals is a read and is not gated. Deciding on a
 # proposal is not an agent verb: the review endpoints refuse every agent account.
 INBOX_COLLECTIONS = frozenset({'activity', 'changeproposal'})
 # Lead research (research-leads submit / record_outreach): an agent may propose new

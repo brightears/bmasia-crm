@@ -33,7 +33,7 @@ class ActivityAdmin(_ReadOnlyAdmin):
 @admin.register(ChangeProposal)
 class ChangeProposalAdmin(_ReadOnlyAdmin):
     list_display = ('created_at', 'company', 'kind', 'target_collection', 'status', 'proposer_username',
-                    'reviewer_username', 'expires_at')
+                    'reviewer_username', 'auto_applied_at', 'expires_at')
     list_filter = ('status', 'kind', 'target_collection', 'proposer_kind')
     search_fields = ('company__name', 'proposer_username', 'batch_key', 'fingerprint', 'target_id')
     date_hierarchy = 'created_at'

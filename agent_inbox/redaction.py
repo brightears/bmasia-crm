@@ -9,9 +9,9 @@ held here, in one transaction:
   summary, body, participants, source link and payload hash blanked; the row,
   its ids and timestamps stay, marked ``is_redacted``;
 - every proposal that cites it (through such an activity or its own evidence
-  source): evidence quote, rationale, evidence link, decision note and history
-  notes blanked; for a note proposal that was not applied, its text too; open
-  ones are closed as ``superseded`` with the reason in their history;
+  source): evidence quote, rationale, evidence link, decision and undo notes and
+  history notes blanked; for a note proposal whose text is not in the record, that
+  text too; open ones are closed as ``superseded`` with the reason in their history;
 - a tombstone (``RedactedSource``: system, reference, when, reason; no content),
   so the same message cannot be recorded or cited again.
 
@@ -32,13 +32,14 @@ from django.db.models import Q
 from django.utils import timezone
 
 from agent_inbox.message_ids import canonical_message_id
-from agent_inbox.models import OPEN_STATUS, REASON_MAX, Activity, ChangeProposal, RedactedSource
+from agent_inbox.models import (
+    APPLIED_STATUSES, OPEN_STATUS, REASON_MAX, UNDONE_STATUS, Activity, ChangeProposal, RedactedSource,
+)
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_REASON = 'The source message was purged.'
 CLOSED_DETAIL = 'Closed: the source message was redacted.'
-APPLIED_STATUSES = ('accepted', 'edited')
 
 
 def _canonical_ref(source_system, source_ref):
@@ -101,7 +102,8 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
         review = []
         for proposal in citing:
             changed = _redact_proposal(proposal, reason, now, counts)
-            if proposal.kind == 'note' and proposal.status in APPLIED_STATUSES:
+            # An undone note is out of the record, but its text is still in the record's history.
+            if proposal.kind == 'note' and proposal.status in (*APPLIED_STATUSES, UNDONE_STATUS):
                 review.append({
                     'proposal_id': str(proposal.pk), 'target_collection': proposal.target_collection,
                     'target_id': proposal.target_id, 'audit_id': str(proposal.applied_audit_id or ''),
@@ -128,10 +130,15 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
 
 def _redact_proposal(proposal, reason, now, counts):
     changed = False
-    for field in ('evidence_quote', 'rationale', 'evidence_source_url', 'decision_note'):
+    for field in ('evidence_quote', 'rationale', 'evidence_source_url', 'decision_note', 'undo_note'):
         if getattr(proposal, field):
             setattr(proposal, field, '')
             changed = True
+    if proposal.status == UNDONE_STATUS and proposal.undo_data is not None:
+        # Needed only to undo, which is done. While a change stands it is kept: it holds
+        # the record's earlier values and, for a note, no text of the message.
+        proposal.undo_data = None
+        changed = True
     history = proposal.history or []
     if any(entry.get('note') for entry in history):
         proposal.history = [{**entry, 'note': ''} for entry in history]
