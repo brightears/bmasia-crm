@@ -102,11 +102,12 @@ def redact_for_source(source_system, source_ref, reason=DEFAULT_REASON):
             activity.redacted_at = now
             activity.save()
             counts['activities'] += 1
-        citing = ChangeProposal.objects.select_for_update().filter(
+        citing = ChangeProposal.objects.filter(
             Q(activity__in=[activity.pk for activity in activities]) | Q(evidence_source_ref__in=forms)
         )
+        _lock_in_order(citing)
         review = []
-        for proposal in citing:
+        for proposal in _in_lock_order(citing):  # read again: one may have been decided before it was locked
             changed = _redact_proposal(proposal, now, counts)
             # Undoing takes the text out of the notes or retires the record, but the record's history
             # keeps it, and so does a retired contact or task.
@@ -140,6 +141,33 @@ def _record_id(proposal):
     return proposal.target_id or proposal.applied_record_id
 
 
+def _in_lock_order(proposals):
+    """Locked newest first, as every other place that locks several proposals does (the model's ordering)."""
+    return proposals.select_for_update().order_by('-created_at', 'pk')
+
+
+def _old_copies(proposal):
+    """Note proposals for the same record that still keep a copy of its notes."""
+    return ChangeProposal.objects.filter(
+        kind='note', target_collection=proposal.target_collection, target_id=_record_id(proposal),
+    ).exclude(pk=proposal.pk).exclude(
+        current_values={'notes': ''}).exclude(current_values={'notes': None}).exclude(
+        current_values={'notes': policy.NOTES_NOT_KEPT})
+
+
+def _lock_in_order(citing):
+    """Lock the citing proposals and every old copy _clear_copied_notes may change, in one go.
+
+    Two purges that touch the same record then wait for each other instead of deadlocking.
+    """
+    wanted = set()
+    for proposal in citing:
+        wanted.add(proposal.pk)
+        if proposal.kind != 'task' and _record_id(proposal):
+            wanted.update(_old_copies(proposal).values_list('pk', flat=True))
+    list(_in_lock_order(ChangeProposal.objects.filter(pk__in=wanted)).values_list('pk', flat=True))
+
+
 def _clear_copied_notes(proposal):
     """Note proposals made since may keep the record's notes as they were, with this proposal's text in them.
 
@@ -149,11 +177,7 @@ def _clear_copied_notes(proposal):
     applied_at = proposal.auto_applied_at or proposal.reviewed_at
     if proposal.kind == 'task' or applied_at is None:
         return
-    ChangeProposal.objects.filter(
-        kind='note', target_collection=proposal.target_collection, target_id=_record_id(proposal),
-        created_at__gte=applied_at,
-    ).exclude(pk=proposal.pk).exclude(current_values={'notes': ''}).exclude(current_values={'notes': None}).update(
-        current_values={'notes': policy.NOTES_NOT_KEPT})
+    _old_copies(proposal).filter(created_at__gte=applied_at).update(current_values={'notes': policy.NOTES_NOT_KEPT})
 
 
 def redact_if_purged(proposal):

@@ -85,10 +85,10 @@ AUTOMATIC = override_settings(
     AGENT_INBOX_TRUSTED_RECORDER_USERNAMES=['mail-reader'], CAPTURE_INTERNAL_DOMAINS=['ours.example.com'])
 
 
-def _captured(company):
+def _captured(company, number=1):
     """One message as the server's mail reader would record it."""
     return record_activity(make_user('mail-reader'), activity_body(
-        company, idempotency_key='test:race-00001', source_ref='race-1@mail.example.com', body=SAID),
+        company, idempotency_key=f'test:race-0000{number}', source_ref=f'race-{number}@mail.example.com', body=SAID),
         via='job')[0]
 
 
@@ -271,3 +271,47 @@ def test_undoing_a_purged_note_and_accepting_a_later_one_do_not_block_each_other
     assert [getattr(replies[name], 'status_code', replies[name]) for name in ('undo', 'accept')] == [200, 200]
     company.refresh_from_db()
     assert company.notes == 'Existing company note\n\nTwo'
+
+
+@AUTOMATIC
+@pytest.mark.parametrize('stored', ['placeholder', 'old copy'])
+def test_two_purges_at_once_do_not_block_each_other(agent, company, monkeypatch, stored):
+    """Two notes from one message, and between them, on the same record, a note from another."""
+    from agent_inbox import policy, redaction
+    one, two = _captured(company), _captured(company, 2)
+    rows = [create_proposal(agent, _automatic(company, message, {'notes': text}, kind='note'), via='job')[0]
+            for message, text in ((one, 'First'), (two, 'Second'), (one, 'Third'))]
+    assert [row.status for row in rows] == ['auto_applied'] * 3, [row.wait_detail for row in rows]
+    if stored == 'old copy':  # as they were stored until December 2026
+        ChangeProposal.objects.filter(pk__in=[row.pk for row in rows[1:]]).update(
+            current_values={'notes': 'Existing company note\n\nFirst'})
+    started = {message.source_ref: threading.Event() for message in (one, two)}
+    redact, mine, errors = redaction._redact_proposal, threading.local(), []
+
+    def after_both_have_locked(*args):
+        if mine.ref:
+            started[mine.ref].set()
+            for event in started.values():
+                event.wait(2)  # the other one has its rows by now, or waits for ours
+            mine.ref = None
+        return redact(*args)
+    monkeypatch.setattr(redaction, '_redact_proposal', after_both_have_locked)
+
+    def purge(ref):
+        mine.ref = ref
+        try:
+            redaction.redact_for_source('gmail', ref)
+        except Exception as error:  # a deadlock
+            errors.append(error)
+        finally:
+            connections.close_all()
+    threads = [threading.Thread(target=purge, args=(ref,)) for ref in started]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert errors == [] and not any(thread.is_alive() for thread in threads)
+    for row in rows:
+        row.refresh_from_db()
+        assert row.evidence_quote == ''
+        assert row.current_values == {'notes': policy.NOTES_NOT_KEPT}
