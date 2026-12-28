@@ -155,7 +155,9 @@ def test_our_own_people_and_numbers_are_not_the_customers(ready, mail, ann):
     quote = 'Write to Olaf Office, olaf@office.example.com, or call +66 2 000 0000.'
     run = read(contact_changes=[contact_change('mobile', '+66 2 000 0000', quote)],
                new_contacts=[new_contact('Olaf Office', 'olaf@office.example.com', quote)])
-    assert (run.changes_applied, run.changes_waiting) == (0, 2) and run.codes['own_value'] == 2
+    assert (run.changes_applied, run.changes_waiting) == (0, 2)
+    # the new person is at a domain that is not the customer's, which is reason enough to wait
+    assert run.codes == {'own_value': 1, 'click_requested': 1}
 
 
 def test_our_own_mail_says_nothing_about_the_customers_details(ready, mail):

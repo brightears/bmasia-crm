@@ -151,6 +151,9 @@ def problems() -> list:
         ('MAIL_TO_CRM_PER_RUN', limit.per_run), ('MAIL_TO_CRM_TIMEOUT_SECONDS', limit.timeout),
     ) if not value]
     found += account_problems()
+    if not inbox_policy.own_phone_numbers_known():
+        found.append('AGENT_INBOX_OWN_PHONE_NUMBERS is empty or holds no whole number. Without it a number from our own '
+                     'signature could be taken for the customer\'s.')
     if not inbox_policy.activity_writes_enabled():
         found.append('AGENT_ACTIVITY_WRITES_ENABLED is off.')
     if not inbox_policy.proposals_enabled():

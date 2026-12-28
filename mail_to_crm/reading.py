@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 
 from django.core.exceptions import ValidationError
@@ -25,6 +25,7 @@ from agent_inbox.validation import has_control, quote_occurs_in
 from case_routing.policy import TOPICS
 from crm_app.models import Opportunity, Task
 from mail_to_crm.blanking import REMOVED, blank, visible
+from mail_to_crm.screening import is_domain_of
 
 PROMPT_VERSION = 'mail-2'
 MAX_CONTACTS, MAX_DEALS, MAX_ITEMS = 15, 10, 8
@@ -285,6 +286,10 @@ def _day(value, message):
 WORDS_UNCHECKED = 'an AI wrote this from an email, and nothing can check that the quote says the same'
 
 
+NOT_PROVEN = 'it is not proven that the email comes from the address it names as its sender'
+OTHER_DOMAIN = 'the new address is not at a domain we know from this customer'
+
+
 class _Checker:
     def __init__(self, message, company, context, screened):
         self.message, self.company, self.context, self.screened = message, company, context, screened
@@ -316,7 +321,8 @@ class _Checker:
             raise _Drop('value_not_usable')
         if self.company.contacts.filter(email__iexact=dict(patch)['email']).exists():
             raise _Drop('no_change')
-        return Change('new_contact', 'contact', '', patch, quote)
+        doubt = '' if is_domain_of(dict(patch)['email'], self.company) else OTHER_DOMAIN
+        return Change('new_contact', 'contact', '', patch, quote, doubt)
 
     def website(self, row, quote):
         self._may_change(about_people=True)
@@ -422,6 +428,8 @@ def check(data, message, company, context, screened) -> Findings:
             except _Drop as reason:
                 found.dropped[str(reason)] += 1
                 continue
+            if isinstance(item, Change) and not screened.proven:
+                item = replace(item, click_because=NOT_PROVEN)
             kept = found.changes if isinstance(item, Change) else found.cases
             if item in kept:
                 found.dropped['twice'] += 1

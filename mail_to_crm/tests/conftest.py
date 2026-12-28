@@ -127,6 +127,8 @@ def mail(mailbox, company, ann):
             conversation = MailConversation.objects.create(
                 conversation_key=f'thread-{number}@mail.example.com', link_state='auto' if len(matched) == 1 else 'none',
                 company=matched[0] if len(matched) == 1 else None)
+        if direction == 'inbound':  # signed by the sender's own mail server, unless a test says otherwise
+            fields.setdefault('dkim_pass_domains', [sender.rpartition('@')[2]])
         message = MailMessage.objects.create(**{
             'rfc_message_id': message_id or f'message-{number}@mail.example.com', 'conversation': conversation,
             'sent_at': now, 'from_address': sender, 'from_name': sender_name, 'subject': subject,

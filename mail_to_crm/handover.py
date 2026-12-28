@@ -127,6 +127,8 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
     intro = f'Read by AI in an email of {sent.day} {sent:%b %Y}. Check the email before you act on it.'
     if not screened.known_sender:
         intro += ' The sender is not known in the CRM at this company.'
+    if not screened.proven:
+        intro += ' It is not proven that the email comes from the address it names as its sender.'
     for place, (topic, found) in enumerate(_by_topic(cases)):
         def open_with(source_ref):
             return open_or_update_case(

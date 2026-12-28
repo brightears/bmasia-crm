@@ -1574,6 +1574,7 @@ class _Runner:
                     subject=parsed.subject,
                     direction=result.direction,
                     flags=self._message_flags(parsed, result),
+                    dkim_pass_domains=list(parsed.dkim_pass_domains),
                     in_reply_to=parsed.in_reply_to,
                     references=list(parsed.references),
                     has_attachments=bool(plan.attachments if plan.attachments is not None

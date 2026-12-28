@@ -446,6 +446,11 @@ def _own_phone_ends() -> frozenset:
     return frozenset(number[-_PHONE_COMPARED:] for number in numbers if len(number) >= _PHONE_COMPARED)
 
 
+def own_phone_numbers_known() -> bool:
+    """Whether AGENT_INBOX_OWN_PHONE_NUMBERS holds at least one whole number."""
+    return bool(_own_phone_ends())
+
+
 def _host(field, value) -> str:
     if field == 'email':
         return value.rpartition('@')[2]

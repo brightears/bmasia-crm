@@ -10,7 +10,7 @@ never-rule can arrive while the model is reading.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from agent_inbox.message_ids import canonical_message_id, gmail_ref_problem
 from agent_inbox.models import BODY_MAX
@@ -19,7 +19,7 @@ from crm_app.models import Company, Contact
 from mail_capture import conf as capture_conf
 from mail_capture.credentials import never_mailboxes
 from mail_capture.models import CompanyDomain
-from mail_capture.parse import Address, domain_in, is_internal, match_key
+from mail_capture.parse import Address, domain_in, is_internal, match_key, sender_is_proven
 from mail_capture.rules import SKIP_SYSTEM_LABELS, is_freemail, message_rule_action
 from mail_capture.snapshot import load_rules
 from mail_to_crm.blanking import blank, visible
@@ -51,7 +51,18 @@ _CONFIDENTIAL_BODY = re.compile(
     r'|employment (?:contract|agreement)|letter of resignation|severance pay|disciplinary (?:action|hearing)'
     r'|shareholders? (?:agreement|meeting|loan)|exit (?:share|package)|sale of the company)\b'
     r'|เงินเดือน|สลิปเงินเดือน|หนังสือลาออก|ผู้ถือหุ้น|เงินปันผล', re.IGNORECASE)
+_FORWARD_SUBJECT = re.compile(r'^\s*(?:fwd?|wg|tr|rv|i|ส่งต่อ)\s*[:：]', re.IGNORECASE)
+_FORWARD_BODY = re.compile(
+    r'^[ \t>*]*(?:-{2,}\s*(?:Forwarded message|Weitergeleitete Nachricht|ข้อความที่ส่งต่อ|Message transféré|Mensaje reenviado)\s*-{2,}'
+    r'|Begin forwarded message:|Anfang der weitergeleiteten Nachricht:)', re.IGNORECASE | re.MULTILINE)
 _WORD = re.compile(r'\w')
+
+
+@dataclass(frozen=True)
+class Known:
+    """The companies in the CRM as a mail may speak of them. Read once per run."""
+    names: tuple = ()    # (name, company id, whether it counts only when written as a name)
+    domains: dict = field(default_factory=dict)  # mail domain -> ids of the companies that use it
 
 
 @dataclass(frozen=True)
@@ -60,7 +71,7 @@ class Rules:
     capture: tuple
     never: frozenset
     allowed: frozenset
-    names: tuple = ()  # (name, company id) of every company whose name is telling enough
+    known: Known = field(default_factory=Known)
 
 
 @dataclass(frozen=True)
@@ -69,55 +80,126 @@ class Screened:
     reason: str = ''
     company: Company | None = None
     known_sender: bool = False
+    proven: bool = False       # the mail server vouches for the sender's address
     text: str = ''             # what the model reads and what is stored: secrets blanked
     parts: tuple = ()          # the original sender line, subject and body, to check quotes against
 
 
-def current_rules(names=None) -> Rules:
+def current_rules(known=None) -> Rules:
     from mail_to_crm import conf
-    return Rules(load_rules(), frozenset(never_mailboxes()), conf.mailboxes(), company_names() if names is None else names)
+    return Rules(load_rules(), frozenset(never_mailboxes()), conf.mailboxes(), known_companies() if known is None else known)
 
 
 def _plain(text) -> str:
     return normalise_for_quote(text).casefold()
 
 
-def company_names() -> tuple:
-    """Names of two words or more. Our own (they stand in our signature) are left out."""
+# What a company is, not what it is called. "Seaview" is the telling part of "Seaview Hotel & Spa".
+_KIND_WORDS = frozenset(
+    'the a an and & by at of in on hotel hotels resort resorts spa spas restaurant restaurants bar bars cafe café coffee bistro club '
+    'lounge kitchen grill bakery villa villas residence residences residency suites suite inn hostel lodge apartments serviced '
+    'group holding holdings company co ltd limited plc inc llc corp corporation gmbh ag pte sdn bhd pty pt public international '
+    'management hospitality properties property services service mall store stores shop shops retail fitness gym clinic hospital '
+    'school office offices branch head thailand thai บริษัท จำกัด มหาชน โรงแรม ร้านอาหาร ร้าน'.split())
+# One-word names that are also places or everyday words. Alone they say nothing; with a second word they count.
+_COMMON_WORDS = frozenset(
+    'bangkok phuket samui pattaya krabi huahin hua hin chiang mai asia asian singapore hong kong macau vietnam hanoi saigon '
+    'indonesia bali jakarta malaysia philippines manila japan tokyo china india dubai maldives europe germany london siam sukhumvit '
+    'silom sathorn riverside river beach bay sea ocean island garden gardens park city town central plaza tower square place point '
+    'north south east west sunset sunrise sun moon star royal grand golden silver blue green red black white new old first one two '
+    'three home house world global music sound lobby pool roof rooftop food fresh happy good best design studio press media house '
+    'january february march april may june july august september october november december '
+    'monday tuesday wednesday thursday friday saturday sunday '
+    'example sample test support sales team info'.split())
+_THAI = re.compile('[\u0e00-\u0e7f]')
+_ADDRESS_IN_TEXT = re.compile(r'(?<![\w.+-])[\w.+-]{1,64}@((?:[\w-]{1,63}\.){1,8}[a-z]{2,24})(?![\w-])', re.IGNORECASE)
+
+
+def _spoken_names(name) -> list:
+    """The ways a mail may write this company name: (text, only when written as a name)."""
+    whole = normalise_for_quote(name)
+    words = whole.replace('(', ' ').replace(')', ' ').replace(',', ' ').split()
+    core = [word for word in words if word.casefold().strip('.') not in _KIND_WORDS]
+    found = []
+    for text, few in ((whole, len(words)), (' '.join(core), len(core))):
+        if few > 1 or (few == 1 and _THAI.search(text) and len(text) >= 6):
+            found.append((text, len(text) < 8 or text != whole))
+        elif few == 1 and len(text) >= 3 and text.casefold() not in _COMMON_WORDS | _KIND_WORDS:
+            found.append((text, len(text) < 7))
+    return found
+
+
+def known_companies() -> Known:
+    """Our own names (they stand in our signature) and shared mail providers are left out."""
     ours = {label.split()[0].casefold() for label, _ in Company._meta.get_field('billing_entity').choices or ()}
-    rows = []
-    for pk, name in Company.objects.values_list('pk', 'name'):
-        name = _plain(name)
-        if len(name) >= 8 and ' ' in name and name.split()[0] not in ours:
-            rows.append((name, pk))
-    return tuple(rows)
+    names, domains = {}, {}
+    for pk, *both in Company.objects.values_list('pk', 'name', 'legal_entity_name'):
+        for name in filter(None, both):
+            if _plain(name).split()[:1] and _plain(name).split()[0] not in ours:
+                names.update(((text, pk, strict), None) for text, strict in _spoken_names(name))
+    listed = [*CompanyDomain.objects.values_list('domain', 'company_id'),
+              *((email.lower().rpartition('@')[2], pk) for email, pk in Contact.objects.values_list('email', 'company_id') if email)]
+    internal = capture_conf.internal_domains()
+    for domain, pk in listed:
+        if domain and not is_freemail(domain) and not domain_in(domain, internal):
+            domains.setdefault(domain, set()).add(pk)
+    return Known(tuple(names), domains)
 
 
 def _says_name(name, text) -> bool:
     at = text.find(name)
     while at >= 0:
         end = at + len(name)
+        if _THAI.search(name):  # Thai puts no spaces between words
+            return True
         if not (at and _WORD.match(text[at - 1])) and not (end < len(text) and _WORD.match(text[end])):
             return True
         at = text.find(name, at + 1)
     return False
 
 
-def names_another_company(company, text, names) -> bool:
-    """Whether the mail names a company in the CRM other than this one or its group."""
-    text = _plain(text)
-    own, node, seen = [], company, set()
+def _group_of(company) -> tuple:
+    """(ids of the company and those above it, their names)."""
+    names, node, seen = [], company, set()
     while node is not None and node.pk not in seen:
         seen.add(node.pk)
-        own += [_plain(node.name), _plain(node.legal_entity_name)]
+        names += [_plain(node.name), _plain(node.legal_entity_name)]
         node = node.parent_company
-    others = [name for name, pk in names if pk not in seen and name in text]
+    return seen, [name for name in names if name]
+
+
+def names_another_company(company, text, addresses, known) -> bool:
+    """Whether the mail names a company in the CRM other than this one or its group, or an address of one.
+
+    ``addresses`` are those it was sent from and to."""
+    ids, own = _group_of(company)
+    for domain in {found.lower() for found in _ADDRESS_IN_TEXT.findall(' '.join([text, *addresses]))}:
+        owners = {pk for listed, pks in known.domains.items() if domain_in(domain, (listed,)) for pk in pks}
+        if owners and not owners & ids:
+            return True
+    written = normalise_for_quote(text)
+    text = _plain(text)
+    others = []
+    for name, pk, strict in known.names:
+        name = name.casefold()
+        if pk in ids or name not in text:
+            continue
+        # Part of our own name, so it says nothing about somebody else ("Riverside" at "Riverside Hotel").
+        if any(_says_name(name, mine) for mine in own):
+            continue
+        others.append((name, strict))
     # A longer name that holds ours ("... Hotel Beach") is another company, so it is looked for first.
-    if any(_says_name(name, text) for name in others if any(mine and mine in name for mine in own)):
+    if any(_says_name(name, text) for name, _ in others if any(mine in name for mine in own)):
         return True
-    for mine in sorted(filter(None, own), key=len, reverse=True):
+    for mine in sorted(own, key=len, reverse=True):
         text = text.replace(mine, ' \n ')
-    return any(_says_name(name, text) for name in others)
+    return any(_says_name(name, text) and (not strict or _written_as_a_name(name, written)) for name, strict in others)
+
+
+def _written_as_a_name(name, written) -> bool:
+    """A short name counts only with a capital letter: "Zuma" and "ZUMA", not "zuma"."""
+    return any(found[0][0].isupper() or bool(_THAI.match(found[0]))
+               for found in re.finditer(rf'(?<!\w){re.escape(name)}(?!\w)', written, re.IGNORECASE))
 
 
 def _never(message, copies, addresses, rules) -> str:
@@ -179,19 +261,22 @@ def matched_company(message):
     return (None, 'several_companies') if people - {company.pk} else (company, '')
 
 
+def is_domain_of(address, company) -> bool:
+    """Whether the address is at a domain that only this company's people use, as far as the CRM knows."""
+    domain = match_key(address).rpartition('@')[2]
+    if not domain or is_freemail(domain):
+        return False
+    known = {email.lower().rpartition('@')[2]
+             for email in Contact.objects.filter(company=company).values_list('email', flat=True)} - {''}
+    listed = CompanyDomain.objects.filter(company=company, shared_group_domain=False).values_list('domain', flat=True)
+    return domain_in(domain, [*listed, *known])
+
+
 def is_known_sender(message, company) -> bool:
     """Whether the sender belongs to the company as far as the CRM knows."""
     key = match_key(message.from_address)
-    domain = key.rpartition('@')[2]
-    if not domain:
-        return False
-    known = {match_key(email) for email in Contact.objects.filter(company=company).values_list('email', flat=True)}
-    if key in known:
-        return True
-    if is_freemail(domain):
-        return False
-    listed = CompanyDomain.objects.filter(company=company, shared_group_domain=False).values_list('domain', flat=True)
-    return domain_in(domain, [*listed, *{address.rpartition('@')[2] for address in known} - {''}])
+    known = {match_key(email) for email in Contact.objects.filter(company=company).values_list('email', flat=True)} - {''}
+    return key in known or is_domain_of(message.from_address, company)
 
 
 def screen(message, rules: Rules) -> Screened:
@@ -211,7 +296,9 @@ def screen(message, rules: Rules) -> Screened:
     company, reason = matched_company(message)
     if company is None:
         return Screened(FOR_PERSON, reason)
-    if names_another_company(company, f'{subject}\n{body}', rules.names):
+    if message.direction == 'inbound' and (_FORWARD_SUBJECT.search(subject) or _FORWARD_BODY.search(body)):
+        return Screened(FOR_PERSON, 'forwarded')  # somebody else's words, perhaps about somebody else
+    if names_another_company(company, f'{subject}\n{body}', [item.address for item in addresses], rules.known):
         return Screened(FOR_PERSON, 'several_companies')
     sender = ''
     if message.direction == 'inbound':
@@ -221,4 +308,5 @@ def screen(message, rules: Rules) -> Screened:
     if len(text) > BODY_MAX:
         return Screened(FOR_PERSON, 'too_long')
     known = message.direction == 'outbound' or is_known_sender(message, company)
-    return Screened(READ, '', company, known, text, (sender, subject, body))
+    proven = message.direction == 'outbound' or sender_is_proven(message.from_address, message.dkim_pass_domains)
+    return Screened(READ, '', company, known, proven, text, (sender, subject, body))

@@ -181,11 +181,12 @@ class _Run:
                 self.codes['purged_meanwhile'] += 1
                 return
             fresh = _loaded().get(pk=message.pk)
-            now = screening.screen(fresh, screening.current_rules(self.rules.names))
+            now = screening.screen(fresh, screening.current_rules(self.rules.known))
             if now.status != screening.READ:
                 self._screened_out(fresh, now)
                 return
-            if (now.company, now.text, now.known_sender) != (screened.company, screened.text, screened.known_sender):
+            if (now.company, now.text, now.known_sender, now.proven) != (
+                    screened.company, screened.text, screened.known_sender, screened.proven):
                 self.codes['changed_meanwhile'] += 1  # read again next time
                 return
             if not conf.enabled():

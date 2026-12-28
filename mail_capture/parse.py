@@ -31,6 +31,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone as dt_timezone
 
+from .visible_html import Hidden
+
 
 # Column limits (see models.py).
 MAX_SUBJECT = 300
@@ -85,9 +87,23 @@ _REPLY_PREFIX_RE = re.compile(
 )
 _WS_RE = re.compile(r'\s+')
 _QUOTE_INTRO_RE = re.compile(
-    r'^(?:On .{0,200} wrote:|-{2,}\s*Original Message\s*-{2,}|_{10,}|From: .{1,500})$',
+    r'^(?:On .{0,200} wrote:|_{10,}|From: .{1,500}'
+    r'|-{2,}\s*(?:Original Message|Ursprüngliche Nachricht|Originalnachricht|Message d.origine|Mensaje original'
+    r'|ข้อความต้นฉบับ)\s*-{2,})$',
     re.IGNORECASE,
 )
+# "On <date> <name> wrote:" in the languages our customers write in. Mail programs wrap it, so up to
+# three lines are read as one; it always names a date or an address, which has a digit or an @.
+_WROTE_RE = re.compile(
+    r'^(?=.*[\d@])(?:On .{0,400} wrote|Am .{0,400}schrieb.{0,300}|เมื่อ.{0,400}เขียนว่า|ใน.{0,400}เขียนว่า|Le .{0,400} a écrit'
+    r'|El .{0,400} escribió|Il .{0,400} ha scritto|Op .{0,400} schreef.{0,300}|Em .{0,400} escreveu)\s*[:：]$',
+    re.IGNORECASE,
+)
+# Outlook puts no line above the older mail, only its header: a sender, then a date, a recipient or a subject.
+_HEADER_FROM_RE = re.compile(r'^\W{0,3}(?:From|Von|จาก|De|Da|Van)\s*[:：]', re.IGNORECASE)
+_HEADER_NEXT_RE = re.compile(
+    r'^\W{0,3}(?:Sent|Date|To|Subject|Gesendet|Datum|An|Betreff|ส่ง|ส่งเมื่อ|วันที่|ถึง|เรื่อง|Envoyé|À|Objet|Enviado|Para|Asunto'
+    r'|Inviato|A|Oggetto|Verzonden|Aan|Onderwerp)\s*[:：]', re.IGNORECASE)
 
 
 class Flags(set):
@@ -668,25 +684,26 @@ def _tag_end(value, start):
 
 def html_to_text(value):
     """Visible text of HTML in one linear pass. Comments (``<!-- ... -->``),
-    script and style content are dropped; '>' inside quoted attributes does
-    not end a tag; block tags become line breaks. At most ``MAX_HTML_CHARS``
+    script and style content are dropped, and so is text that the mail hides
+    from its reader (``visible_html``); '>' inside quoted attributes does not
+    end a tag; block tags become line breaks. At most ``MAX_HTML_CHARS``
     read (the stored text is capped at 64 KB anyway)."""
     value = (value or '')[:MAX_HTML_CHARS]
     out = []
     pos, n = 0, len(value)
-    skipping = None
+    skipping, hidden = None, Hidden(value)
     while pos < n:
         lt = value.find('<', pos)
         if lt == -1:
-            if skipping is None:
+            if skipping is None and not hidden.now:
                 out.append(value[pos:])
             break
-        if skipping is None and lt > pos:
+        if skipping is None and lt > pos and not hidden.now:
             out.append(value[pos:lt])
         nxt = value[lt + 1:lt + 2]
         if not (nxt.isalpha() or nxt in ('/', '!')):
             # '<' not followed by a tag name is text ("x < y"), as in browsers.
-            if skipping is None:
+            if skipping is None and not hidden.now:
                 out.append('<')
             pos = lt + 1
             continue
@@ -700,7 +717,7 @@ def html_to_text(value):
         if end == -1:
             break               # unclosed tag: the rest is not readable markup
         if end == -2:
-            if skipping is None:
+            if skipping is None and not hidden.now:
                 out.append('<')
             pos = lt + 1
             continue
@@ -721,19 +738,42 @@ def html_to_text(value):
             skipping = name
         elif name:
             out.append('\n' if name in _BREAK_TAGS else ' ')
+            if closing:
+                hidden.end(name)
+            else:
+                hidden.start(name, tag)
+            if hidden.too_deep:
+                break           # nobody writes this; the text so far is kept
         pos = end + 1
     text = html.unescape(''.join(out))
     lines = [_WS_RE.sub(' ', line).strip() for line in text.splitlines()]
     return '\n'.join(line for line in lines if line)
 
 
+def _starts_older_mail(lines, at):
+    first = lines[at].strip()[:600]
+    if _HEADER_FROM_RE.match(first):
+        following = [line for line in (row.strip() for row in lines[at + 1:at + 9]) if line][:4]
+        return sum(bool(_HEADER_NEXT_RE.match(line[:600])) for line in following) >= 2
+    joined = ''
+    for line in lines[at:at + 3]:
+        joined = f'{joined} {line.strip()[:600]}'.strip()
+        if len(joined) > 900 or not first:
+            return False
+        if joined.endswith((':', '：')) and _WROTE_RE.match(joined):
+            return True
+    return False
+
+
 def strip_quoted(text):
     """Drop quoted history: lines starting with '>' and everything after a
-    reply introduction such as 'On ... wrote:'."""
+    reply introduction such as 'On ... wrote:' or an older mail's header, in
+    English, German, Thai and a few more languages."""
     kept = []
-    for line in (text or '').splitlines():
+    lines = (text or '').splitlines()
+    for at, line in enumerate(lines):
         stripped = line.strip()
-        if len(stripped) <= 600 and _QUOTE_INTRO_RE.match(stripped):
+        if len(stripped) <= 600 and _QUOTE_INTRO_RE.match(stripped) or _starts_older_mail(lines, at):
             break
         if stripped.startswith('>'):
             continue
@@ -924,6 +964,17 @@ def gmail_dkim_pass_domains(values):
         if domain and domain not in out:
             out.append(domain)
     return out[:5]
+
+
+def sender_is_proven(from_address, pass_domains):
+    """Whether a valid signature belongs to the domain of the From address, or
+    to its parent or a part of it (DMARC's relaxed alignment). Anybody can
+    write any From address; only the owner of the domain can sign for it."""
+    from .rules import is_public_suffix
+    sender = address_domain((from_address or '').lower())
+    return bool(sender) and any(
+        not is_public_suffix(domain) and (domain_in(sender, (domain,)) or domain_in(domain, (sender,)))
+        for domain in pass_domains or () if isinstance(domain, str) and domain)
 
 
 def _first(headers, name):
