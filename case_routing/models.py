@@ -8,6 +8,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from case_routing.policy import TOPIC_CHOICES, UNCLEAR
 from crm_app.models import User as CrmUser
@@ -193,3 +194,20 @@ class CaseNotificationRun(models.Model):
     until = models.DateTimeField(null=True, blank=True, help_text='The lock ends here even if the run died')
     mail_failures = models.PositiveIntegerField(default=0)
     mail_retry_at = models.DateTimeField(null=True, blank=True)
+
+
+class UnfinishedPurge(models.Model):
+    """A deleted message whose words may still stand in the evidence of a case (case_routing/purge.py).
+
+    Stored before the clean-up and deleted together with it, so what is here failed or was interrupted.
+    It holds the message's reference and the class of the error, never any text.
+    """
+    source_ref = models.CharField(max_length=500, unique=True)
+    attempts = models.PositiveIntegerField(default=0, help_text='Failed attempts. 0: being done now, or interrupted')
+    last_error = models.CharField(max_length=100, blank=True, default='',
+                                  help_text='Class name of the last error, never its message')
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_tried_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ['last_tried_at', 'id']
