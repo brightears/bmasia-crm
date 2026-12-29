@@ -456,14 +456,14 @@ def test_long_wording_after_an_in_witness_line_does_not_travel():
     assert all(not item.getPlainText().startswith('In witness') for item in lead)
 
 
-def test_contacts_clause_is_found_behind_a_status_line_and_an_extra_contact_line():
+def test_contacts_clause_is_found_behind_a_separate_line_and_an_extra_contact_line():
     styles = document_styles()
     flow = _flowables([
         Paragraph('<b>9.</b> Contacts:<br/>BMA: Example Coordinator<br/>E: coordinator@example.com<br/>'
                   'T: +00 0000 0000<br/><br/>Client: Jordan Example<br/>E: jordan@example.com',
                   styles['body']),
         Spacer(1, 20),
-        Paragraph('<b>ACTIVE CONTRACT</b>', styles['body']),
+        Paragraph('<b>Example separate line</b>', styles['body']),
         Spacer(1, 14),
         KeepTogether([Spacer(1, 20), _signing_source(_contract('status', signers=3))]),
     ], CONTENT_WIDTH, styles)
