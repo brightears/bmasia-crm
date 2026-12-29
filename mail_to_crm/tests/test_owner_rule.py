@@ -40,6 +40,18 @@ def test_a_note_and_a_task_wait_for_a_click(ready, mail, company, sentence):
         assert shown['evidence_quote'] == sentence and 'nothing can check' in shown['wait_detail']
 
 
+@pytest.mark.parametrize('sentence, topic', [
+    ('Wir kündigen zum 31. März.', 'renewal'), ('ขอไม่ใช้บริการต่อค่ะ', 'renewal'), ('Wir haben uns auf 12.000 pro Zone geeinigt.', 'sales'),
+    ('We agreed on twelve thousand per zone.', 'sales'), ('It is 12,000 per zone per year.', 'sales')])
+def test_what_the_word_list_does_catch_is_a_case_and_no_note(ready, mail, company, sentence, topic):
+    mail(sentence)
+    run = read(notes=[note('They are happy with everything.', sentence)], tasks=[task('Send flowers', sentence)])
+    assert (run.changes_applied, run.changes_waiting) == (0, 0), run.codes
+    assert RoutedCase.objects.get().topic == topic
+    company.refresh_from_db()
+    assert not company.notes and not Task.objects.exists()
+
+
 def test_the_question_is_asked_about_every_mail():
     assert SCHEMA['properties']['money_or_contract']['properties']['answer']['enum'] == ['no', *MONEY_OR_CONTRACT]
     assert 'money_or_contract' in SCHEMA['required']

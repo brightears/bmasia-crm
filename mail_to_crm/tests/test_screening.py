@@ -5,7 +5,7 @@ import pytest
 from django.test import override_settings
 
 from agent_inbox.models import Activity
-from case_routing.models import CaseEvidence
+from case_routing.models import CaseEvidence, RoutedCase
 from crm_app.models import Company, Contact, EmailLog
 from mail_capture.models import CaptureMailbox, CaptureRule, CompanyDomain, MailConversation, MailMatch
 from mail_to_crm import runner
@@ -99,12 +99,19 @@ def test_mail_the_crm_sent_itself(ready, mail, company):
     assert state_after() == ('skipped', 'sent_by_crm')
 
 
-@pytest.mark.parametrize('fields', [
-    {'subject': 'Need 24 hr support'}, {'body': 'We want to unsubscribe from the service at the end of May.'},
-    {'body': 'Please change the bank transfer date of the invoice.'}, {'body': 'The password is not working.'}])
+@pytest.mark.parametrize('fields', [{'subject': 'Need 24 hr support'}, {'body': 'The password is not working.'}])
 def test_ordinary_mail_is_not_skipped_by_mistake(ready, mail, fields):
     mail(**{'body': PLAIN, **fields})
+    assert state_after(FakeModel()) == ('done', 'no_findings')
+
+
+@pytest.mark.parametrize('body, topic', [
+    ('We want to unsubscribe from the service at the end of May.', 'renewal'),
+    ('Please change the bank transfer date of the invoice.', 'finance')])
+def test_mail_that_sounds_like_a_newsletter_or_the_bank_reaches_somebody(ready, mail, body, topic):
+    mail(body)
     assert state_after(FakeModel())[0] == 'done'
+    assert RoutedCase.objects.get().topic == topic
 
 
 # ------------------------------------------------------------------ for a person

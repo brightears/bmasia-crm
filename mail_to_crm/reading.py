@@ -7,8 +7,8 @@ its words stand in the mail exactly as quoted. What may change is decided by age
 that, every note and task waits for a person: nothing can check that its words say what the quote
 says, and so does every job title and department. And the model has to say of each mail whether it is
 about cancelling, prices or terms; unless that is a plain "no" and the words of the mail agree, somebody
-gets a case and nothing of a customer's mail changes by itself. The word lists below only add cases and
-clicks, they allow nothing.
+gets a case and nothing of a customer's mail changes by itself. The word lists (words.py) only add cases
+and clicks, they allow nothing.
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from crm_app.models import Opportunity, Task
 from mail_capture.parse import BODY_FLAGS, FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST
 from mail_to_crm.blanking import REMOVED, blank, visible
 from mail_to_crm.screening import is_domain_of
+from mail_to_crm.words import about_invoices, about_records, case_topic_for, says_cancel
 
 PROMPT_VERSION = 'mail-2'
 MAX_CONTACTS, MAX_DEALS, MAX_ITEMS = 15, 10, 8
@@ -196,41 +197,6 @@ def clean(text, limit) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
-_CANCEL = re.compile(
-    r"\bcancel\w*|\bterminat\w*|\bdiscontinu\w*|\bnon-?renewal|\bunsubscrib\w*"
-    r"|\b(?:not|n[o']t|don.t|won.t|no longer)\b[^.\n]{0,30}\b(?:renew\w*|continue|extend|need (?:the|your) (?:service|music))"
-    r"|\b(?:stop|end|close|quit|leave|suspend)\w*\b[^.\n]{0,20}\b(?:service|subscription|contract|account|agreement|licen[cs]e)s?\b"
-    r'|\b(?:ge)?kündig\w*|\babbestell\w*|\babzubestellen|\bstornier\w*|\bbeend(?:en|et|igen|igt)\b|\bvertragsende\b'
-    r'|\bnicht (?:mehr |weiter )?(?:verlänger\w*|weiterführen|fortsetzen|fortführen)|\brésili\w*|\brescind\w*'
-    r'|ยกเลิก|ไม่ต่อ(?:สัญญา|อายุ)|เลิกใช้|เลิกสัญญา|หยุดใช้บริการ|ไม่ใช้บริการ', re.IGNORECASE)
-_APPOINTMENT = re.compile(r'\b(?:meeting|call|appointment|visit|training)\b', re.IGNORECASE)
-_SERVICE = re.compile(r'\b(?:service|contract|subscription|music|account|agreement|renew\w*|zones?|licen[cs]e)\b', re.IGNORECASE)
-_INVOICE = re.compile(r'\b(?:invoic\w*|payments?|paid|unpaid|refund\w*|credit notes?|receipts?|overdue|purchase orders?|withholding tax|vat)\b'
-                      r'|\brechnung(?:en|s\w*)?\b|\bzahlung\w*|\bbezahl\w*|\bgutschrift\w*|\büberweis\w*'
-                      r'|ใบแจ้งหนี้|ชำระ|ใบเสร็จ|ใบกำกับภาษี|หัก ณ ที่จ่าย|โอนเงิน', re.IGNORECASE)
-_CURRENCY = r'(?:THB|USD|SGD|EUR|HKD|GBP|AUD|MYR|IDR|VND|PHP|baht|dollars?|euros?|บาท|US\$|S\$|HK\$|[$€£฿¥])'
-_AMOUNT = re.compile(rf'{_CURRENCY}\s?\d|\d[\d,.]{{0,15}}\s?(?:k|m)?\s?{_CURRENCY}|\b(?:pric\w*|discount\w*|fees?|costs?|budget|rates?)\b|ราคา|ส่วนลด'
-                     r'|\b(?:\d[\d,.]{2,12}|thousand|hundred|tausend|hundert) (?:per|a|an|each|every|pro|je|for each) \w'
-                     r'|\b(?:preis(?:e|en|es)?|rabatt\w*|kosten|gebühr\w*)\b', re.IGNORECASE)
-_CONTRACT = re.compile(r'\b(?:contract\w*|agreements?|renew\w*|notice period|terms (?:of|and))\b|\bvertr(?:ag|äge)\w*|\bverlänger\w*|\blaufzeit\w*|สัญญา|ต่ออายุ', re.IGNORECASE)
-_RECORDS = re.compile(r'\b(?:merg\w*|delet\w*|eras\w*|duplicate (?:record|contact|company|account)s?)\b|ลบข้อมูล', re.IGNORECASE)
-
-
-def says_cancel(text) -> bool:
-    """Sentence by sentence, so that a cancelled meeting is no cancellation and does not cover up one either."""
-    return any(_CANCEL.search(one) and not (_APPOINTMENT.search(one) and not _SERVICE.search(one))
-               for one in re.split(r'[.!?\n]+', text))
-
-
-def case_topic_for(text) -> str:
-    """The topic under which this has to go to somebody, or '' when it may be passed on as a change."""
-    for topic, found in (('renewal', says_cancel(text)), ('finance', _INVOICE.search(text)), ('sales', _AMOUNT.search(text)),
-                         ('renewal', _CONTRACT.search(text)), ('unclear', _RECORDS.search(text))):
-        if found:
-            return topic
-    return ''
-
-
 class _Drop(Exception):
     """This one finding is not usable; the argument is a code for the log."""
 
@@ -393,7 +359,7 @@ class _Checker:
         return Change('task', 'task', '', tuple(patch), quote, WORDS_UNCHECKED)
 
     def deal_steps(self, row, quote):
-        if says_cancel(quote) or _RECORDS.search(quote):
+        if says_cancel(quote) or about_records(quote):
             return self._case_instead('The email speaks of ending or removing something about an open deal.', quote)
         self._may_change()
         deal = self.context.deals.get(row['deal'])
@@ -414,7 +380,7 @@ class _Checker:
         topic = row['topic']
         if says_cancel(quote):
             topic = 'renewal'
-        elif topic in ('unclear', 'sales') and _INVOICE.search(quote):
+        elif topic in ('unclear', 'sales') and about_invoices(quote):
             topic = 'finance'
         return CaseFinding(topic, summary, row['urgency'], quote)
 
