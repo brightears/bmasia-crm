@@ -33,6 +33,7 @@ SUBJECTS = {
     'finance': 'Email about an invoice or payment',
     'unclear': 'Email that needs somebody to look at it',
 }
+_WEIGHT = ('renewal', 'finance', 'sales', 'technical', 'soundtrack', 'beat_breeze', 'music_design', 'unclear')
 _SWITCHED_OFF_OR_FULL = frozenset({'daily_cap', 'not_enabled', 'not_an_agent_account', 'not_authenticated'})
 
 
@@ -56,7 +57,7 @@ class Passed:
     reason: str = ''
 
 
-def _link(message_id) -> str:
+def mail_link(message_id) -> str:
     """Finds the message in the reader's own mailbox; it opens nothing for somebody who does not have it."""
     link = f'https://mail.google.com/mail/#search/rfc822msgid%3A{url_quote(message_id, safe="")}'
     return link if len(link) <= 500 else ''
@@ -84,7 +85,7 @@ def _record(user, message, company, contact, screened, ref):
         'participants': people[:PARTICIPANTS_MAX],
         'source_system': 'gmail',
         'source_ref': ref,
-        'source_url': _link(ref),
+        'source_url': mail_link(ref),
         'restricted': True,  # people read it; agent accounts do not
     }, via='job')
     return activity
@@ -118,6 +119,12 @@ def _by_topic(cases):
     return sorted(topics.items())
 
 
+def _as_one(cases):
+    """Everything in one case, under the topic that weighs most. For senders the CRM does not know."""
+    cases = sorted(cases, key=lambda case: _WEIGHT.index(case.topic))
+    return [(cases[0].topic, cases)]
+
+
 def _was_unclear(company, ref):
     return CaseEvidence.objects.filter(source_key=source_hash(company.pk, 'gmail', ref), topic=UNCLEAR).exists()
 
@@ -129,12 +136,13 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
         intro += ' The sender is not known in the CRM at this company.'
     if not screened.proven:
         intro += ' It is not proven that the email comes from the address it names as its sender.'
-    for place, (topic, found) in enumerate(_by_topic(cases)):
+    groups = _by_topic(cases) if screened.known_sender or not cases else _as_one(cases)
+    for place, (topic, found) in enumerate(groups):
         def open_with(source_ref):
             return open_or_update_case(
                 actor=user, company=company, topic=topic, subject=SUBJECTS[topic],
                 summary='\n\n'.join([intro, *(case.summary for case in found)]),
-                source=CaseSource('gmail', source_ref, _link(ref), next((case.quote for case in found if case.quote), ''),
+                source=CaseSource('gmail', source_ref, mail_link(ref), next((case.quote for case in found if case.quote), ''),
                                   message.sent_at),
                 matter_key=f'mail:{message.conversation_id}', contact=contact,
                 priority=max((case.urgency for case in found), key=URGENCIES.index), different_topic='new_case')

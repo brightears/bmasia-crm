@@ -1,6 +1,7 @@
 """When mail capture deletes a message, its words go from the evidence of a case as well."""
 from datetime import timedelta
 from io import StringIO
+from urllib.parse import quote
 
 import pytest
 from django.core.management import CommandError, call_command
@@ -51,6 +52,20 @@ def test_other_sources_stay(evidence, stored, system):
     row = evidence(stored, system)
     purged(REF)
     assert told(row) == (True, True, True)
+
+
+def test_a_summary_loses_only_the_line_of_the_deleted_message(evidence):
+    """Also when the domain is written in other letters, and never the line of a message whose ID only begins the same."""
+    def line(ref):
+        return f'- Forwarded mail. https://mail.example.com/#search/rfc822msgid%3A{quote(ref, safe="")}'
+
+    others = ['2 x Forwarded mail', line(OTHER), line(f'{REF}.example.org')]
+    row = evidence('mail-summary:2026-12-29:1', 'agent')
+    CaseEvidence.objects.filter(pk=row.pk).update(
+        summary='\n'.join([*others, line(REF.partition('@')[0] + '@' + REF.partition('@')[2].upper())]))
+    purged(REF)
+    row.refresh_from_db()
+    assert row.summary.split('\n') == [*others, purge.DELETED_LINE]
 
 
 def test_a_second_signal_changes_nothing_more(evidence):

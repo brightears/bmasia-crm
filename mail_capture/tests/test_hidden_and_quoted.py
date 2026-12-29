@@ -103,7 +103,7 @@ def _b64(text):
     ('ann@example.com', ['mail.example.com'], True), ('ann@example.com', ['other.example.org'], False),
     ('ann@example.com', ['com'], False), ('ann@example.co.th', ['co.th'], False), ('ann@example.com', [], False),
     ('ann@example.com', None, False), ('', ['example.com'], False), ('ann@example.com', [None, 5], False),
-    ('ann@badexample.com', ['example.com'], False),
+    ('ann@badriverside.example.com', ['riverside.example.com'], False),
 ])
 def test_whose_signature_proves_the_sender(sender, domains, proven):
     assert sender_is_proven(sender, domains) is proven

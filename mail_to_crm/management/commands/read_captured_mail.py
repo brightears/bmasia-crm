@@ -42,6 +42,7 @@ class Command(BaseCommand):
         problems = conf.problems()
         for problem in problems:
             self.stdout.write(f'Not ready: {problem}')
+        self._notices()
         rows = runner.preview()
         for message, status, reason, _ in rows:
             words = {'read': 'would be read', 'skipped': 'never read', 'for_person': 'needs a person'}[status]
@@ -54,7 +55,12 @@ class Command(BaseCommand):
             self.stdout.write(f'At most {sum(costs):.2f} US dollars for these; usually much less.')
         self.stdout.write('Dry run: no model was asked and nothing was written.')
 
+    def _notices(self):
+        for notice in conf.notices():
+            self.stdout.write(f'Note: {notice}')
+
     def _report(self, run):
+        self._notices()
         self.stdout.write(
             f'{run.messages_done} read, {run.messages_skipped} never read, {run.messages_for_person} need a person, '
             f'{run.messages_failed} failed.')

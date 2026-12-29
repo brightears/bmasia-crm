@@ -301,7 +301,8 @@ def test_a_failed_reading_creates_nothing_and_is_tried_a_few_times(ready, mail, 
         assert (state.status, state.reason, state.attempts) == (status, code, attempt)
         assert run.outcome == 'ok' and run.cost_usd == Decimal('0.01') and run.messages_failed == 1
     assert runner.run(NoModel()).calls == 0
-    assert Activity.objects.count() == RoutedCase.objects.count() == ChangeProposal.objects.count() == 0
+    assert Activity.objects.count() == ChangeProposal.objects.count() == 0
+    assert not RoutedCase.objects.exclude(matter_key__startswith='mail-summary:').exists()
     assert runner.try_again() == 1
     assert runner.run(FakeModel(full_answer())).messages_done == 1
 

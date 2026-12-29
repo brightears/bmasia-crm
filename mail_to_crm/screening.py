@@ -38,15 +38,27 @@ _AUTOMATED_SUBJECT = re.compile(
 _NEWSLETTER = re.compile(  # the footer of a mailing; not a client who wants to "unsubscribe from the service"
     r'\bunsubscribe(?: here\b|\b[^\n]{0,30}(?:\blink\b|https?:|from (?:this|these|future|our) '
     r'(?:e-?mails?|mailings?|newsletters?|(?:mailing )?lists?|messages?|updates)\b))|(?:click|tap|link)[^\n]{0,60}\bunsubscribe\b'
-    r'|^[^\w\n]{0,10}unsubscribe[^\w\n]{0,10}$|\bto unsubscribe\b[ ,:]*(?:please )?(?:click|reply|visit|follow)'
+    r'|\bto unsubscribe\b[ ,:]*(?:please )?(?:click|reply|visit|follow)'
     r'|\bopt[ -]out (?:of|from) (?:receiving|(?:this|these|future|our) (?:e-?mails?|mailings?|newsletters?|(?:mailing )?lists?|messages?))\b|view (?:this (?:email|message) )?in (?:your |a )?browser'
-    r'|manage (?:your )?(?:email )?preferences'
+    r'|manage (?:(?:your )?email|your) preferences'
     # German: a line with nothing else, or the newsletter, the wish to leave it and a link in one line
-    r'|^[^\w\n]{0,10}(?:(?:hier|jetzt|newsletter|vom newsletter) (?:abmelden|abbestellen|austragen)|abmelden|abbestellen)[^\w\n]{0,10}$'
-    r'|\b(?:newsletter|verteiler|mailingliste|e-?mails?)\b[^\n]{0,60}\b(?:abmelden|abzumelden|abbestellen|abzubestellen|austragen|auszutragen|erhalten)\b'
+    r'|^[^\w\n]{0,10}(?:hier|jetzt|newsletter|vom newsletter) (?:abmelden|abbestellen|austragen)[^\w\n]{0,10}$'
+    r'|\b(?:newsletter|verteiler|mailingliste|e-?mails?)\b[^\n]{0,60}\b(?:abmelden|abzumelden|abbestellen|abzubestellen|austragen|auszutragen)\b'
     r'[^\n]{0,30}(?:\bhier\b|\bklick\w*|https?:)'
+    r'|\bkeine\b[^\n]{0,40}\b(?:newsletter|e-?mails?|nachrichten)\b[^\n]{0,20}\bmehr (?:erhalten|bekommen|empfangen)\b'
     r'|\bklick\w* [^\n]{0,60}\b(?:newsletter|verteiler|mailingliste|e-?mails?)\b[^\n]{0,30}\b(?:abmelden|abzumelden|abbestellen|abzubestellen|austragen)\b'
     r'|(?:im|in ihrem) browser (?:ansehen|anzeigen|öffnen)|ยกเลิกการรับ(?:ข่าวสาร|อีเมล|จดหมาย)|เลิกรับข่าวสาร', re.IGNORECASE | re.MULTILINE)
+# One word at the very end of a mail is the link of a mailing, but only below a text. Alone or after "Hello" it is a wish.
+_LAST_WORD = re.compile(r'\n[^\w\n]{0,10}(?:unsubscribe|abmelden|abbestellen)[^\w\n]{0,10}\s*\Z', re.IGNORECASE)
+_SALUTATION = re.compile(
+    r'^\W*(?:hello|hi|dear|good (?:morning|afternoon|day)|hallo|guten (?:tag|morgen)|sehr geehrte\w*|liebe\w*|danke|thanks?|thank you)\b'
+    r'[^\n]{0,60}$', re.IGNORECASE)
+# A mail that names one of these is never taken for a mailing or for a private resignation.
+_NAMES_THE_SERVICE = re.compile(
+    r'\b(?:contracts?|agreements?|(?:music)?services?|subscriptions?|(?:musik|wartungs|service|miet|dauer)?vertr(?:ag|äge)\w*'
+    r'|(?:musik)?dienst(?:e|es|leistung\w*)?|(?:musik)?abos?|abonnements?)\b'
+    r'|สัญญา(?!จ้าง)|บริการ', re.IGNORECASE)
+_CANCELS = re.compile(r'\bcancel\w*|\bterminat(?:e|ed|ing|ion)\b|(?<!an)kündig\w*|บอกเลิก|ยกเลิก(?!การรับ)', re.IGNORECASE)
 _CONFIDENTIAL_SUBJECT = re.compile(
     r'\b(?:salar(?:y|ies)|payroll|pay ?slips?|wages?|bonus(?:es)?|(?-i:HR)|human resources|employment (?:contract|agreement|offer)'
     r'|resignation|severance|termination of employment|disciplinary|performance review|(?:sick|annual|maternity) leave'
@@ -60,16 +72,18 @@ _CONFIDENTIAL_SUBJECT = re.compile(
     r'|gesellschafter\w*|dividenden?|firmenverkauf|unternehmenswert)\b'
     r'|เงินเดือน|สลิปเงินเดือน|ลาออก|สัญญาจ้าง|ใบลา|ผู้ถือหุ้น|เงินปันผล|รหัสผ่าน|ใบอนุญาตทำงาน', re.IGNORECASE)
 _CONFIDENTIAL_BODY = re.compile(
-    r'\b(?:salar(?:y|ies)(?! surveys?)|my (?:pay|wages?)|payroll|pay ?slips?|I (?:hereby |am |have |will |want to |would like to )?resign(?:ed|ing)?|(?:quit|leave) my job'
+    r'\b(?:salar(?:y|ies)(?! surveys?)|my (?:pay(?! ?phone)|wages?)|payroll|pay ?slips?|I (?:hereby |am |have |will |want to |would like to )?resign(?:ed|ing)?|(?:quit|leave) my job'
     r'|employment (?:contract|agreement)|letter of resignation|severance pay|disciplinary (?:action|hearing)'
     r'|shareholders? (?:agreement|meeting|loan)|exit (?:share|package)|sale of the company'
     r'|(?:passport|id card) (?:scan|copy|photo)|(?:scan|copy|photo) of (?:my|your|his|her|their|the) (?:passport|id card)'
     r'|medical (?:certificate|reports?|records?(?! (?:archive|room|office|department|area)))|sick note|(?:my|his|her|their) diagnosis|diagnosed with'
     r'|(?:mein|dein|ihr|sein|unser)e?s? (?:gehalt|gehälter|lohn)|gehalts\w+|gehaltserhöhung|lohn(?:abrechnung\w*|erhöhung)|arbeits(?:vertrag\w*|verhältnis\w*|unfähigkeit\w*)'
     r'|ich verdiene|kündige (?:hiermit )?(?:meine stelle|meinen job|meine anstellung)|(?:meine stelle|meinen job|meine anstellung) (?:\w+ ){0,2}(?:ge)?kündig\w*'
-    r'|kündig\w*[^.\n]{0,60}\bletzte[rn]? arbeitstag|letzte[rn]? arbeitstag[^.\n]{0,60}kündig\w*|abmahnung|abfindung|krank(?:meldung|schreibung|geschrieben)|gesellschafter(?:versammlung|vertrag|darlehen)'
+    r'|abmahnung|abfindung|krank(?:meldung|schreibung|geschrieben)|gesellschafter(?:versammlung|vertrag|darlehen)'
     r'|(?:reisepass|ausweis)kopie|(?:kopie|scan) (?:meines|seines|ihres|des) (?:reisepass|ausweis|personalausweis)\w*|ärztliches? \w+)\b'
-    r'|เงินเดือน|สลิปเงินเดือน|หนังสือลาออก|(?:ขอ|จะ|ดิฉัน|ผม)ลาออก|ลาออกจากงาน|ใบลา(?:ป่วย|ออก|พัก)|ลาป่วย|ขอหยุดงาน|ขอลา(?:งาน|กิจ|พักร้อน)|ค่าจ้างเดือน|ใบรับรองแพทย์|สัญญาจ้างงาน|ผู้ถือหุ้น|เงินปันผล', re.IGNORECASE)
+    r'|เงินเดือน|สลิปเงินเดือน|หนังสือลาออก|(?:ขอ|จะ|ดิฉัน|ผม)ลาออก|ลาออกจากงาน|ใบลา(?:ป่วย|ออก|พัก)|ลาป่วย|ขอหยุดงาน|(?<!พนักงาน)ขอลา(?:งาน|กิจ|พักร้อน)|ค่าจ้างเดือน|ใบรับรองแพทย์|สัญญาจ้างงาน|ผู้ถือหุ้น|เงินปันผล', re.IGNORECASE)
+# Somebody gives up their own job, unless the mail names a contract or a service.
+_RESIGNS = re.compile(r'kündig\w*[^.\n]{0,60}\bletzte[rn]? arbeitstag\b|\bletzte[rn]? arbeitstag[^.\n]{0,60}kündig\w*', re.IGNORECASE)
 _FORWARD_SUBJECT = re.compile(r'^\s*(?:fwd?|wg|tr|rv|i|ส่งต่อ)\s*[:：]', re.IGNORECASE)
 _FORWARD_BODY = re.compile(
     r'^[ \t>*]*(?:-{2,}\s*(?:Forwarded message|Weitergeleitete Nachricht|ข้อความที่ส่งต่อ|Message transféré|Mensaje reenviado)\s*-{2,}'
@@ -239,6 +253,18 @@ def _never(message, copies, addresses, rules) -> str:
     return '' if usable else 'mailbox_not_allowed'
 
 
+def _is_mailing(subject, body) -> bool:
+    """Whether the text looks like a newsletter. Never when it names a service or speaks of cancelling."""
+    whole = f'{subject}\n{body}'
+    if _NAMES_THE_SERVICE.search(whole) or _CANCELS.search(whole):
+        return False
+    if _NEWSLETTER.search(body):
+        return True
+    last = _LAST_WORD.search(body)
+    above = body[:last.start()].splitlines() if last else []
+    return any(_WORD.search(line) and not _SALUTATION.match(line) for line in above)
+
+
 def _confidential_or_automated(message, addresses, subject, body) -> str:
     domains, own_addresses = capture_conf.internal_domains(), capture_conf.internal_addresses()
     if not any(not is_internal(item, domains, own_addresses) for item in addresses):
@@ -247,10 +273,12 @@ def _confidential_or_automated(message, addresses, subject, body) -> str:
         return 'sent_by_crm'
     if _CONFIDENTIAL_SUBJECT.search(subject) or _CONFIDENTIAL_BODY.search(body):
         return 'confidential'
+    if _RESIGNS.search(body) and not _NAMES_THE_SERVICE.search(f'{subject}\n{body}'):
+        return 'confidential'
     if _AUTOMATED_SUBJECT.search(subject):
         return 'automated'
     if message.direction == 'inbound' and (_AUTOMATED_SENDER.search(message.from_address.partition('@')[0])
-                                           or _NEWSLETTER.search(body)):
+                                           or _is_mailing(subject, body)):
         return 'automated'
     return ''
 

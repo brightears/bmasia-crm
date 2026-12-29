@@ -47,11 +47,12 @@ def rows():
 def test_everything_is_off_and_empty_in_the_settings_file():
     text = open(f'{__file__.rsplit("/mail_to_crm/", 1)[0]}/bmasia_crm/settings.py', encoding='utf-8').read()
     lines = [line for line in text.splitlines() if line.startswith('MAIL_TO_CRM_')]
-    assert len(lines) == 12
+    assert len(lines) == 16
     for line in lines:
         name = line.split(' ')[0]
         wanted = {'MAIL_TO_CRM_ENABLED': 'default=False', 'MAIL_TO_CRM_MAX_ATTEMPTS': "default='3'",
-                  'MAIL_TO_CRM_MAX_AGE_DAYS': "default='14'"}.get(name, "default=''")
+                  'MAIL_TO_CRM_MAX_AGE_DAYS': "default='14'", 'MAIL_TO_CRM_ALL_CHANGES_WAIT': 'default=True',
+                  'MAIL_TO_CRM_UNKNOWN_PER_SENDER': "default='3'", 'MAIL_TO_CRM_UNKNOWN_PER_COMPANY': "default='10'"}.get(name, "default=''")
         assert wanted in line
 
 
@@ -76,6 +77,8 @@ def test_everything_set_is_ready(ready):
     ('AGENT_INBOX_TRUSTED_RECORDER_USERNAMES', [], 'TRUSTED_RECORDER'),
     ('AGENT_ACTIVITY_WRITES_ENABLED', False, 'ACTIVITY_WRITES'), ('CHANGE_PROPOSALS_ENABLED', False, 'CHANGE_PROPOSALS'),
     ('CASE_ROUTING_ENABLED', False, 'CASE_ROUTING'),
+    ('MAIL_TO_CRM_SUMMARY_COMPANY_ID', '', 'SUMMARY_COMPANY_ID'), ('MAIL_TO_CRM_SUMMARY_COMPANY_ID', 'ours', 'SUMMARY_COMPANY_ID'),
+    ('MAIL_TO_CRM_SUMMARY_COMPANY_ID', '00000000-0000-4000-8000-000000000009', 'SUMMARY_COMPANY_ID'),
 ])
 def test_one_missing_setting_stops_it(ready, mail, name, value, says):
     mail(PLAIN)

@@ -2,13 +2,15 @@
 
 The receiver listens to the signal agent_inbox listens to (AGENT_INBOX_MAIL_PURGED_SIGNAL). Of every
 piece of evidence from that message it blanks the quote, the summary and the link, also of a second
-matter in the same mail (``<message-id>#topic``). The case, its ticket, who holds it and what people
-wrote about it stay. A notification that was sent earlier may have carried the quote; that cannot be
-called back. A clean-up that fails is noted in UnfinishedPurge and tried again.
+matter in the same mail (``<message-id>#topic``). In a summary that lists several messages (MAIL_SUMMARY)
+only the line of that message goes. The case, its ticket, who holds it and what people wrote about it
+stay. A notification that was sent earlier may have carried the quote; that cannot be called back.
+A clean-up that fails is noted in UnfinishedPurge and tried again.
 """
 import logging
 import time
 from datetime import timedelta
+from urllib.parse import quote, unquote
 
 from django.db import DatabaseError, connection, transaction
 from django.db.models import F, Q
@@ -20,6 +22,9 @@ TRIES = 3
 PAUSE = 0.1  # seconds, times the number of tries so far
 RETRY_AT_PURGE = 10
 RETRY_AFTER = timedelta(minutes=10)
+MAIL_SUMMARY = 'mail-summary:'  # how the source of a summary of messages begins (mail_to_crm.summary)
+MAIL_LINK = 'rfc822msgid%3A'  # comes before the Message-ID in a link to a message; the link ends its line
+DELETED_LINE = '- An email that has been deleted since.'
 
 
 def _message_of(ref):
@@ -29,19 +34,41 @@ def _message_of(ref):
     return f"{local}{at}{rest.partition('#')[0]}".strip('<>')
 
 
+def _without(summary, ref) -> str:
+    """The summary without the lines that link to this message."""
+    def kept(line):
+        _, found, message_id = line.rpartition(MAIL_LINK)
+        return DELETED_LINE if found and _message_of(unquote(message_id)) == ref else line
+
+    return '\n'.join(kept(line) for line in summary.split('\n'))
+
+
+def _drop_from_summaries(ref) -> int:
+    from case_routing.models import CaseEvidence
+    rows = CaseEvidence.objects.filter(source_system='agent', source_ref__startswith=MAIL_SUMMARY,
+                                       summary__icontains=MAIL_LINK + quote(ref, safe=''))
+    done = 0
+    for pk, summary in rows.values_list('pk', 'summary'):
+        shorter = _without(summary, ref)
+        if shorter != summary:
+            done += CaseEvidence.objects.filter(pk=pk).update(summary=shorter)
+    return done
+
+
 def blank_evidence_of(refs) -> int:
     """Blank what was copied from these messages (canonical refs). Returns how many pieces of evidence."""
     from case_routing.models import CaseEvidence
     from crm_app.models import AuditLog
 
     with transaction.atomic():
-        found = []
+        found, listed = [], 0
         for ref in sorted({_message_of(ref) for ref in refs if ref}):
             rows = CaseEvidence.objects.filter(source_system='gmail').filter(
                 Q(source_ref__istartswith=ref) | Q(source_ref__istartswith=f'<{ref}'))
             found += [pk for pk, stored in rows.values_list('pk', 'source_ref') if _message_of(stored) == ref]
+            listed += _drop_from_summaries(ref)
         done = CaseEvidence.objects.filter(pk__in=found).exclude(quote='', summary='', source_url='').update(
-            quote='', summary='', source_url='')
+            quote='', summary='', source_url='') + listed
         if done:
             AuditLog.objects.create(
                 user=None, action='UPDATE', model_name='CaseEvidence', record_id='source-redaction',

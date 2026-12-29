@@ -16,6 +16,7 @@ OURS = 'office.example.com'
 CLIENT = 'riverside.example.com'
 MAILBOX = f'hello@{OURS}'
 READER = 'mail-reader'
+OUR_RECORD = '00000000-0000-4000-8000-000000000001'  # our own company, which carries the daily summary
 ANN = f'ann.sample@{CLIENT}'
 
 READY = {
@@ -31,6 +32,8 @@ READY = {
     'AGENT_INBOX_OWN_PHONE_NUMBERS': ['+66 2 000 0000'],
     'CASE_ROUTING_ENABLED': True,
     'MAIL_TO_CRM_ENABLED': True,
+    'MAIL_TO_CRM_ALL_CHANGES_WAIT': False,
+    'MAIL_TO_CRM_SUMMARY_COMPANY_ID': OUR_RECORD,
     'MAIL_TO_CRM_USERNAME': READER,
     'MAIL_TO_CRM_MAILBOXES': [MAILBOX],
     'MAIL_TO_CRM_MODEL': 'claude-opus-5-6',
@@ -86,6 +89,7 @@ def people(database):
 
 @pytest.fixture
 def ready(reader, people):
+    Company.objects.create(id=OUR_RECORD, name='Zephyrine House', billing_entity='BMAsia Limited')
     return reader
 
 

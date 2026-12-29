@@ -66,6 +66,7 @@ class MailReadState(models.Model):
         ('retry', 'Failed; will be tried again'),
         ('gave_up', 'Failed too often'),
         ('for_person', 'Needs a person'),
+        ('too_old', 'Not read in time'),
         ('skipped', 'Never read'),
     ]
 
@@ -78,6 +79,10 @@ class MailReadState(models.Model):
     attempts = models.PositiveSmallIntegerField(default=0)
     checked_at = models.DateTimeField()
     run = models.ForeignKey(MailReadRun, on_delete=models.SET_NULL, null=True, blank=True, related_name='states')
+    reported_at = models.DateTimeField(null=True, blank=True, help_text='When it was listed in a daily summary case')
+    # No foreign key: only counted and compared.
+    unknown_sender_at = models.UUIDField(
+        null=True, blank=True, help_text='The company at which a sender the CRM does not know caused a case with this message')
 
     class Meta:
         ordering = ['-checked_at']

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -19,12 +20,16 @@ from case_routing import policy as case_policy
 from case_routing.models import CaseRoutingRule
 from case_routing.routing import fallback_rule
 from crm_app.agent_policy import principal_for_username
+from crm_app.models import Company
 from mail_capture import conf as capture_conf
 from mail_capture.credentials import never_mailboxes
+from mail_capture.models import MailMessage
 from mail_to_crm.claude_model import PRICES, REGIONS
 
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_MAX_AGE_DAYS = 14
+DEFAULT_UNKNOWN_PER_SENDER = 3
+DEFAULT_UNKNOWN_PER_COMPANY = 10
 
 
 @dataclass(frozen=True)
@@ -58,10 +63,40 @@ def enabled() -> bool:
     return getattr(settings, 'MAIL_TO_CRM_ENABLED', False) is True
 
 
+def all_changes_wait() -> bool:
+    """MAIL_TO_CRM_ALL_CHANGES_WAIT: every change read in a mail waits for a click. Anything but a real False is on."""
+    return getattr(settings, 'MAIL_TO_CRM_ALL_CHANGES_WAIT', True) is not False
+
+
 def mailboxes() -> frozenset:
     """The mailboxes that may be read (MAIL_TO_CRM_MAILBOXES), without those on capture's never-list."""
     listed = {str(value).strip().lower() for value in getattr(settings, 'MAIL_TO_CRM_MAILBOXES', ()) or ()}
     return frozenset(listed - {''} - never_mailboxes())
+
+
+def readable_mail():
+    """Stored messages with text in a mailbox that may be read, of any age. Can hold a message twice."""
+    return MailMessage.objects.filter(
+        copies__mailbox__email__in=mailboxes(), copies__mailbox__enabled=True, copies__mailbox__body_mode='body',
+    ).exclude(body_text__isnull=True).exclude(body_text='')
+
+
+def summary_company():
+    """Our own company record, which carries the daily summary case, or None."""
+    try:
+        return Company.objects.filter(pk=uuid.UUID(_text('MAIL_TO_CRM_SUMMARY_COMPANY_ID'))).first()
+    except ValueError:
+        return None
+
+
+def unknown_per_sender() -> int:
+    """How many mails of one sender the CRM does not know may cause a case in 24 hours."""
+    return _whole('MAIL_TO_CRM_UNKNOWN_PER_SENDER', DEFAULT_UNKNOWN_PER_SENDER)
+
+
+def unknown_per_company() -> int:
+    """The same for all unknown senders at one company together."""
+    return _whole('MAIL_TO_CRM_UNKNOWN_PER_COMPANY', DEFAULT_UNKNOWN_PER_COMPANY)
 
 
 def model_name() -> str:
@@ -117,6 +152,8 @@ def account_problems(user=None) -> list:
         problems.append('The service account is not active.')
     if inbox_policy.holds_api_token(user):
         problems.append('The service account has an API token. It must have none.')
+    if user.is_staff or user.is_superuser:
+        problems.append('The service account is staff or superuser. It must be neither.')
     if user.has_usable_password():
         problems.append('The service account has a password, so somebody could sign in as it. It must have none.')
     if not inbox_policy.is_agent_by_name(user):
@@ -126,7 +163,18 @@ def account_problems(user=None) -> list:
         problems.append('The service account is not in AGENT_INBOX_TRUSTED_RECORDER_USERNAMES.')
     if principal_for_username(user.username) or CaseRoutingRule.objects.filter(agent_id=user.pk).exists():
         problems.append('The service account is a working agent. The reader needs an account of its own.')
+    if CaseRoutingRule.objects.filter(person_id=user.pk).exists():
+        problems.append('The service account is the person in a routing rule. The reader needs an account of its own.')
     return problems
+
+
+def notices() -> list:
+    """What somebody should know although the reader may run."""
+    name = _text('MAIL_TO_CRM_USERNAME').casefold()
+    listed = {str(value).strip().casefold() for value in getattr(settings, 'AGENT_AUTO_APPLY_USERNAMES', ()) or ()}
+    if name and name not in listed:
+        return ['The service account is not in AGENT_AUTO_APPLY_USERNAMES, so every change it finds waits for a person.']
+    return []
 
 
 def problems() -> list:
@@ -162,4 +210,7 @@ def problems() -> list:
         found.append('CASE_ROUTING_ENABLED is off.')
     elif fallback_rule() is None:
         found.append('Case routing has no active rule for unclear matters, so a case could be left without an owner.')
+    if summary_company() is None:
+        found.append('MAIL_TO_CRM_SUMMARY_COMPANY_ID does not name our own company in the CRM. The daily summary of the '
+                     'mail nobody could place needs it.')
     return found

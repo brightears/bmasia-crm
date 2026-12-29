@@ -27,6 +27,7 @@ from agent_inbox.validation import has_control, quote_occurs_in
 from case_routing.policy import TOPICS
 from crm_app.models import Opportunity, Task
 from mail_capture.parse import BODY_FLAGS, FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST
+from mail_to_crm import conf
 from mail_to_crm.blanking import REMOVED, blank, visible
 from mail_to_crm.screening import is_domain_of
 from mail_to_crm.words import about_invoices, about_records, case_topic_for, says_cancel
@@ -267,6 +268,7 @@ OTHER_DOMAIN = 'the new address is not at a domain we know from this customer'
 FREE_WORDS_UNCHECKED = 'a job title or department can say anything'
 MONEY_IN_MAIL = 'the email speaks of cancelling, prices or the contract'
 NOT_SEEN = 'its reader may not have seen these words'
+ALL_WAIT = 'for now every change from an email waits for a person'
 SAID_NO = 'The AI saw nothing about cancelling, prices, invoices or the contract in this email, but its words speak of that.'
 NOT_ALL_READ = 'Part of this email is hidden, is missing in the stored text or was written by somebody else before. Please read the email itself.'
 
@@ -435,5 +437,7 @@ def check(data, message, company, context, screened) -> Findings:
     if inbound and flags & {FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST}:
         found.cases.append(CaseFinding('unclear', NOT_ALL_READ, 'medium', ''))
     proven, others = '' if screened.proven else NOT_PROVEN, (MONEY_IN_MAIL if about and inbound else '', NOT_SEEN if flags else '')
+    if conf.all_changes_wait():
+        others = (*others, ALL_WAIT)
     found.changes = [replace(item, click_because=_reasons(proven, item.click_because, *others)) for item in found.changes]
     return found
