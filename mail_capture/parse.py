@@ -661,6 +661,7 @@ def walk_parts(payload, flags=None):
 _RAW_TAGS = {'script', 'style', 'title'}   # what stands inside is no markup
 _RAW_END = {name: re.compile(rf'</{name}(?=[\s/>])', re.IGNORECASE | re.ASCII) for name in _RAW_TAGS}
 _TAG_NAME = re.compile(r'[^\s/>]{1,50}')
+_HEAD_TAGS = {'base', 'basefont', 'bgsound', 'link', 'meta', 'noscript', 'template'}
 _BREAK_TAGS = {'br', 'p', 'div', 'tr', 'li', 'h1', 'h2', 'h3', 'h4', 'table'}
 # '<' then anything but '<' or '>', then '>': it cannot overlap itself, so the
 # scan is linear even on a run of unclosed '<' (the old '<[^>]+>' was not).
@@ -783,7 +784,8 @@ def html_to_text(value, flags=None, seen=None):
             if name == 'head':
                 in_head = kind == 'open' and not tag.endswith('/')
                 continue
-            in_head = in_head and name != 'body'
+            # Any tag that has no place in a head ends one that was never closed, as in browsers.
+            in_head = in_head and (kind == 'close' or name in _HEAD_TAGS)
             if in_head:
                 continue
             out.append('\n' if name in _BREAK_TAGS else ' ')
@@ -819,6 +821,21 @@ def _starts_older_mail(lines, at):
     return False
 
 
+def _own_text_below(lines) -> bool:
+    """Whether somebody wrote below or between the '>' lines of an older mail. What stands under a signature
+    line does not count, and neither does the introduction of a still older mail."""
+    quoted = False
+    for at, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('>'):
+            quoted = True
+        elif quoted and stripped == '--':
+            return False
+        elif quoted and _letters(stripped[:600]) and not _QUOTE_INTRO_RE.match(stripped[:600]) and not _starts_older_mail(lines, at):
+            return True
+    return False
+
+
 def strip_quoted(text, flags=None):
     """Drop quoted history: lines starting with '>' and everything after a
     reply introduction such as 'On ... wrote:' or an older mail's header, in
@@ -826,7 +843,9 @@ def strip_quoted(text, flags=None):
 
     With nothing above it the older mail is all there is (a forwarded mail, or
     an answer written below), so it stays, and ``flags`` gets
-    FLAG_BODY_QUOTED_FIRST: its words need not be the sender's."""
+    FLAG_BODY_QUOTED_FIRST: its words need not be the sender's. An answer written
+    below or between the lines of an older mail is dropped with it, and ``flags``
+    gets FLAG_BODY_LEFT_OUT."""
     kept = []
     lines = (text or '').splitlines()
     written = False     # a line above that is neither blank nor part of an older mail's header
@@ -834,6 +853,8 @@ def strip_quoted(text, flags=None):
         stripped = line.strip()
         older = len(stripped) <= 600 and bool(_QUOTE_INTRO_RE.match(stripped)) or _starts_older_mail(lines, at)
         if older and written:
+            if flags is not None and _own_text_below(lines[at:]):
+                flags.add(FLAG_BODY_LEFT_OUT)
             break
         if stripped.startswith('>'):
             continue
@@ -848,7 +869,7 @@ def strip_quoted(text, flags=None):
 
 
 _LINK_IN_PLAIN_RE = re.compile(r'<((?:https?://|mailto:|tel:)[^<>\s]{1,2000})>', re.IGNORECASE)
-_PICTURE_IN_PLAIN_RE = re.compile(r'\[(?:image: ([^\[\]]{0,300})|cid:[\w.@$-]{1,200})\]')
+_PICTURE_IN_PLAIN_RE = re.compile(r'\[(?:cid:[\w.@$-]{1,200}|(?:image: )?([^\[\]]{0,300}))\]')
 _NUMBERED_RE = re.compile(r'^\s{0,20}\d{1,3}[.)]\s', re.MULTILINE)
 
 

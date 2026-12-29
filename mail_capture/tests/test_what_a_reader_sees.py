@@ -171,6 +171,36 @@ def test_the_answer_below_a_quoted_mail_is_kept():
     assert text.endswith('No, please stop it.') and '> Is' not in text and flags == {FLAG_BODY_QUOTED_FIRST}
 
 
+# ------------------------------------------------------------------ an answer below the older mail is dropped
+
+INTRO = 'On Mon, Jan 5, 2026 Olaf <olaf@office.example.com> wrote:'
+
+
+@pytest.mark.parametrize('below, said', [
+    ('> Will you renew?\nNo, we cancel.', True), ('> Is it loud?\n\nYes.\n\n> And the bar?\n', True), ('> Old\n\nBitte kündigen.', True),
+    ('> Old\n> more', False), ('> Old\n\nOn Sun, Jan 4, 2026 Ann <ann@example.com> wrote:\n> older', False), ('> Old\n\n-- \nAnn Sample', False),
+    ('> Old\n\n***\n', False)])
+def test_an_answer_below_a_quoted_mail_is_said(below, said):
+    text, flags = read(part('plain', f'Hello, see below.\n\n{INTRO}\n{below}'))
+    assert text == 'Hello, see below.' and flags == ({FLAG_BODY_LEFT_OUT} if said else set())
+
+
+# ------------------------------------------------------------------ a head that is never closed, pictures in the text version
+
+
+@pytest.mark.parametrize('markup', [
+    '<html><head><meta charset=utf-8><div>Shown</div></html>', '<head><title>Not shown</title><style>p{color:red}</style><p>Shown',
+    '<html><head><title>Not shown</title><meta name=a></head><body>Shown</body></html>', '<head><link rel=x><body>Shown'])
+def test_the_text_after_an_unclosed_head_is_kept(markup):
+    assert read(part('html', markup)) == ('Shown', set())
+
+
+@pytest.mark.parametrize('words, flags', [('Logo of the hotel', set()), ('We cancel', {FLAG_BODY_UNCLEAR})])
+def test_the_name_of_a_picture_in_brackets(words, flags):
+    """Outlook writes a picture's text in brackets; words that name no picture of the mail are still a difference."""
+    assert read(both(f'Hello\n[{words}]\nAnn', '<p>Hello</p><img alt="Logo of the hotel"><p>Ann</p>'))[1] == flags
+
+
 # ------------------------------------------------------------------ whose signature
 
 
