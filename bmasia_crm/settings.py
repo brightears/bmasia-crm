@@ -567,6 +567,10 @@ LOGGING = {
             'level': 'INFO',
             'propagate': True,
         },
+        # The Claude API client (mail_to_crm) and the HTTP libraries below it: at DEBUG they log
+        # whole requests, which hold the text of a customer's email.
+        **{name: {'level': 'WARNING', 'propagate': True}
+           for name in ('anthropic', 'httpx', 'httpx2', 'httpcore', 'httpcore2')},
     },
 }
 

@@ -11,6 +11,7 @@ not in ``PRICES`` cannot be used, because its cost could not be limited.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from decimal import ROUND_UP, Decimal
 from typing import Protocol
@@ -26,6 +27,7 @@ MAX_OUTPUT_TOKENS = 6000  # the model's thinking counts too
 _OVERHEAD_TOKENS = 1000
 _SMALLEST = Decimal('0.000001')
 API_URL = 'https://api.anthropic.com'
+_TALKATIVE = ('anthropic', 'httpx', 'httpx2', 'httpcore', 'httpcore2')
 _STOPS = {'refusal': 'refusal', 'max_tokens': 'cut_off', 'schema_enforcement_failed': 'schema_failed'}
 
 
@@ -74,6 +76,10 @@ class ClaudeModel:
         import anthropic
 
         self.model, self.region = model, region
+        # At DEBUG these write whole requests, mail text included, into the log. The settings pin them too;
+        # ANTHROPIC_LOG=debug in the environment undoes that when the package is imported, so again here.
+        for name in _TALKATIVE:
+            logging.getLogger(name).setLevel(logging.WARNING)
         # The address is fixed so that no environment variable can send mail elsewhere. No automatic
         # second try: a later run tries again, so the cost of one message stays known.
         self._client = anthropic.Anthropic(api_key=api_key, base_url=API_URL, timeout=float(timeout), max_retries=0,
