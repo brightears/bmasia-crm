@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 import pytest
+from django.test import override_settings
 from django.utils import timezone
 
 from mail_capture.models import MailboxCopy
@@ -104,3 +105,79 @@ def test_mail_that_may_not_be_read_does_not_fill_up_the_scan(ready, mail, monkey
     for _ in range(3):
         runner.run(FakeModel())
     assert MailReadState.objects.get(pk=hidden[0].pk).status == 'done'  # the label was taken off
+
+
+# ------------------------------------------------------------------ failed mail gets its turn, an outage does not use up the day
+
+
+def failed_before(message, code='answer_not_usable', attempts=1):
+    return MailReadState.objects.create(message=message, status='retry', reason=code, attempts=attempts,
+                                        checked_at=timezone.now() - timedelta(hours=2))
+
+
+@pytest.mark.parametrize('per_run, retried', [('1', 1), ('4', 1), ('10', 2)])
+def test_a_failed_message_gets_a_place_when_there_is_always_newer_mail(ready, mail, per_run, retried):
+    old = [mail(GOOD) for _ in range(3)]
+    for message in old:
+        failed_before(message)
+    for _ in range(12):
+        mail(GOOD)
+    with override_settings(MAIL_TO_CRM_PER_RUN=per_run):
+        run = runner.run(FakeModel())
+    assert run.reason == 'per_run' and run.calls == int(per_run)
+    assert MailReadState.objects.filter(pk__in=[row.pk for row in old], status='done').count() == retried
+
+
+def test_the_first_place_that_the_daily_limit_leaves_goes_to_it_too(ready, mail):
+    late = failed_before(mail(GOOD))
+    MailReadRun.objects.create(outcome='ok', calls=2, finished_at=timezone.now())
+    for _ in range(4):
+        mail(GOOD)
+    with override_settings(MAIL_TO_CRM_DAILY_MESSAGES='3'):
+        assert runner.run(FakeModel()).reason == 'daily_messages'
+    late.refresh_from_db()
+    assert late.status == 'done'
+
+
+def test_after_an_outage_new_mail_shows_first_whether_it_works_again(ready, mail):
+    bad = mail(BAD)
+    runner.run(breaks_on(BAD))
+    hours_pass()
+    mail(GOOD)
+    run = runner.run(breaks_on(BAD))
+    assert (run.outcome, run.messages_done, run.messages_failed) == ('ok', 1, 1)
+    assert MailReadState.objects.get(pk=bad.pk).attempts == 1
+
+
+def test_a_long_outage_does_not_use_up_the_day(ready, mail):
+    for _ in range(9):
+        mail(GOOD)
+    calls = [runner.run(FakeModel(down())).calls for _ in range(10)]
+    assert calls == [3, 1, 1] + [0] * 7
+    MailReadRun.objects.update(updated_at=timezone.now() - timedelta(hours=2))
+    assert runner.run(FakeModel(down())).calls == 1
+
+
+def test_a_run_that_waits_out_an_outage_still_says_why(ready, mail):
+    for _ in range(6):
+        mail(GOOD)
+    for _ in range(3):
+        runner.run(FakeModel(down()))
+    run = runner.run(NoModel())
+    assert (run.outcome, run.reason, run.calls) == ('stopped', 'service_unavailable', 0)
+
+
+# ------------------------------------------------------------------ who gets the blame when a run ends at a limit
+
+
+@pytest.mark.parametrize('answered, attempts', [(True, 1), (False, 0)])
+def test_the_blame_when_a_run_ends_at_a_limit(ready, mail, answered, attempts):
+    """Asked, no answer, and then the limit: it was the message only if another one was answered in this run."""
+    if answered:
+        mail(GOOD)
+    bad = mail(BAD)
+    mail(GOOD)
+    with override_settings(MAIL_TO_CRM_PER_RUN='2' if answered else '1'):
+        run = runner.run(breaks_on(BAD))
+    assert run.reason == 'per_run'
+    assert MailReadState.objects.get(pk=bad.pk).attempts == attempts

@@ -61,10 +61,11 @@ def _loaded():
         'copies__mailbox', 'participants__contact', 'matches', 'conversation__matches')
 
 
-def candidates() -> list:
+def candidates(retries_first=0) -> list:
     """IDs of the messages to look at: new ones, then failed ones, then those whose answer may have changed.
 
     The last two groups start with the one looked at longest ago, so that no message holds up the others.
+    ``retries_first``: so many of the failed ones come before the new ones, see _places_for_retries.
     """
     now = timezone.now()
     recent = MailMessage.objects.filter(
@@ -77,9 +78,21 @@ def candidates() -> list:
     waiting = recent.filter(Q(mail_read_state__status='for_person') | Q(
         mail_read_state__status='skipped', mail_read_state__reason='mailbox_not_allowed'))
     looked_at, found = 'mail_read_state__checked_at', []
-    for rows, order in ((fresh, 'sent_at'), (failed, looked_at), (waiting, looked_at)):
-        found += [row[0] for row in rows.order_by(order, 'pk').values_list('pk', order).distinct()[:SCAN_CAP - len(found)]]
+    for rows, order, most in ((failed, looked_at, retries_first), (fresh, 'sent_at', SCAN_CAP), (failed, looked_at, SCAN_CAP),
+                              (waiting, looked_at, SCAN_CAP)):
+        rows = rows.exclude(pk__in=found[:retries_first]).order_by(order, 'pk').values_list('pk', order).distinct()
+        found += [row[0] for row in rows[:min(most, SCAN_CAP - len(found))]]
     return found
+
+
+def _places_for_retries(limits, before) -> int:
+    """A fifth of a run, and at least one place, goes to failed messages first. When there is always more new
+    mail than the limits allow, a failed one would otherwise grow too old without a second try. As they come
+    first in the run, they also get the first places that the daily limit has left.
+
+    None after a run that the service or the account ended: then new mail shows first whether it works again.
+    """
+    return 0 if before is not None and before.reason in UNSURE else max(1, limits.per_run // 5)
 
 
 def preview() -> list:
@@ -119,9 +132,16 @@ class _Run:
         self.rules = screening.current_rules()
         self.codes, self.in_a_row = Counter(), 0
         self.suspects, self.answered = [], False
-        before = MailReadRun.objects.exclude(pk=run.pk).order_by('-started_at').first()
+        # The last runs that asked the model: one that did not says nothing about the service.
+        last = list(MailReadRun.objects.exclude(pk=run.pk).filter(calls__gt=0).order_by('-started_at')[:PROBLEMS_IN_A_ROW])
+        before = last[0] if last else None
+        down = before is not None and before.reason in UNSURE
         # After a run that ended like this, one more message is enough to see that nothing has changed.
-        self.patience = 1 if before is not None and before.reason in UNSURE else PROBLEMS_IN_A_ROW
+        self.patience = 1 if down else PROBLEMS_IN_A_ROW
+        # After several such runs one an hour, or a long outage would use up the daily limit.
+        long_down = len(last) == PROBLEMS_IN_A_ROW and all(one.reason in UNSURE for one in last)
+        self.still_down = before.reason if long_down and before.updated_at > timezone.now() - UNSURE_WAIT else ''
+        self.places_for_retries = _places_for_retries(limits, before)
 
     # -------------------------------------------------------------- booking
 
@@ -142,6 +162,8 @@ class _Run:
     def _book(self, text) -> Decimal:
         """Reserves the highest cost of one call, or stops at a limit."""
         self._still_ours()
+        if self.still_down:
+            raise _Stop(self.still_down)
         if self.run.calls >= self.limits.per_run:
             raise _Stop('per_run', 'ok')
         used = MailReadRun.objects.filter(updated_at__gte=timezone.now() - timedelta(hours=24)).aggregate(
@@ -301,7 +323,7 @@ def run(model=None) -> MailReadRun:
     outcome, reason, going = 'interrupted', 'interrupted', None
     try:
         going = _Run(row, user, model, limits)
-        for pk in candidates():
+        for pk in candidates(going.places_for_retries):
             going.one(pk)
         going.finish()
         outcome, reason = 'ok', ''
