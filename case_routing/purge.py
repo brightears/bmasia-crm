@@ -1,0 +1,188 @@
+"""A case follows the mail it came from: when mail capture deletes a message, its words go here too.
+
+The receiver listens to the signal agent_inbox listens to (AGENT_INBOX_MAIL_PURGED_SIGNAL). Of every
+piece of evidence from that message it blanks the quote, the summary and the link, also of a second
+matter in the same mail (``<message-id>#topic``). In a summary that lists several messages (MAIL_SUMMARY)
+only the line of that message goes. The case, its ticket, who holds it and what people wrote about it
+stay. A notification that was sent earlier may have carried the quote; that cannot be called back.
+A clean-up that fails is noted in UnfinishedPurge and tried again.
+"""
+import logging
+import time
+from datetime import timedelta
+from urllib.parse import quote, unquote
+
+from django.db import DatabaseError, connection, transaction
+from django.db.models import F, Q
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+TRIES = 3
+PAUSE = 0.1  # seconds, times the number of tries so far
+RETRY_AT_PURGE = 10
+RETRY_AFTER = timedelta(minutes=10)
+MAIL_SUMMARY = 'mail-summary:'  # how the source of a summary of messages begins (mail_to_crm.summary)
+MAIL_LINK = 'rfc822msgid%3A'  # comes before the Message-ID in a link to a message; the link ends its line
+DELETED_LINE = '- An email that has been deleted since.'
+
+
+def _message_of(ref):
+    """The message a reference points to: without brackets, without ``#topic``, the domain in small letters."""
+    from case_routing.services import source_identity
+    local, at, rest = source_identity('gmail', ref).partition('@')
+    return f"{local}{at}{rest.partition('#')[0]}".strip('<>')
+
+
+def _without(summary, ref) -> str:
+    """The summary without the lines that link to this message."""
+    def kept(line):
+        _, found, message_id = line.rpartition(MAIL_LINK)
+        return DELETED_LINE if found and _message_of(unquote(message_id)) == ref else line
+
+    return '\n'.join(kept(line) for line in summary.split('\n'))
+
+
+def _drop_from_summaries(ref) -> int:
+    from case_routing.models import CaseEvidence
+    rows = CaseEvidence.objects.filter(source_system='agent', source_ref__startswith=MAIL_SUMMARY,
+                                       summary__icontains=MAIL_LINK + quote(ref, safe=''))
+    done = 0
+    for pk, summary in rows.values_list('pk', 'summary'):
+        shorter = _without(summary, ref)
+        if shorter != summary:
+            done += CaseEvidence.objects.filter(pk=pk).update(summary=shorter)
+    return done
+
+
+def blank_evidence_of(refs) -> int:
+    """Blank what was copied from these messages (canonical refs). Returns how many pieces of evidence."""
+    from case_routing.models import CaseEvidence
+    from crm_app.models import AuditLog
+
+    with transaction.atomic():
+        found, listed = [], 0
+        for ref in sorted({_message_of(ref) for ref in refs if ref}):
+            rows = CaseEvidence.objects.filter(source_system='gmail').filter(
+                Q(source_ref__istartswith=ref) | Q(source_ref__istartswith=f'<{ref}'))
+            found += [pk for pk, stored in rows.values_list('pk', 'source_ref') if _message_of(stored) == ref]
+            listed += _drop_from_summaries(ref)
+        done = CaseEvidence.objects.filter(pk__in=found).exclude(quote='', summary='', source_url='').update(
+            quote='', summary='', source_url='') + listed
+        if done:
+            AuditLog.objects.create(
+                user=None, action='UPDATE', model_name='CaseEvidence', record_id='source-redaction',
+                additional_data={'kind': 'source_redaction', 'via': 'case_routing', 'evidence': done})
+    return done
+
+
+def on_mail_purged(sender=None, source_system='gmail', source_refs=None, **kwargs):
+    """Receiver of ``mail_purged``. Returns how many pieces of evidence were blanked.
+
+    The mail is gone already and nobody asks twice. So the references are stored first, and each goes together
+    with its clean-up; what is left is tried again at a later purge or by ``retry_case_purges``.
+    """
+    if source_system != 'gmail':
+        return 0
+    refs = sorted({_message_of(ref) for ref in source_refs or [] if ref} - {''})
+    stored = _store_unfinished(refs)
+    done = 0
+    for ref in refs:
+        count, _ = _blank_or_note(ref, stored)
+        done += count or 0
+    if not connection.in_atomic_block:
+        try:
+            retry_unfinished(limit=RETRY_AT_PURGE, older_than=RETRY_AFTER)
+        except Exception as error:
+            logger.warning('case_routing: earlier failures not retried: %s', type(error).__name__)
+    return done
+
+
+def _store_unfinished(refs) -> bool:
+    """Whether every reference has its entry. A failure here does not stop the clean-up."""
+    from case_routing.models import UnfinishedPurge
+    try:
+        with transaction.atomic():
+            UnfinishedPurge.objects.bulk_create([UnfinishedPurge(source_ref=ref) for ref in refs], ignore_conflicts=True)
+        return True
+    except Exception as error:
+        logger.error('case_routing: %d deleted messages not stored before the clean-up: %s', len(refs), type(error).__name__)
+        _recover_connection()
+        return False
+
+
+def _blank_and_forget(ref, only_stored):
+    """The clean-up and the end of its entry, together. None when another run has the entry or finished it."""
+    from case_routing.models import UnfinishedPurge
+    with transaction.atomic():
+        entry = UnfinishedPurge.objects.select_for_update(skip_locked=only_stored).filter(source_ref=ref).first()
+        if entry is None and only_stored:
+            return None
+        done = blank_evidence_of([ref])
+        if entry is not None:
+            entry.delete()
+        return done
+
+
+def _blank_or_note(ref, stored, only_stored=False):
+    """(count, None), or (None, the error) once the failure is noted. Never raises."""
+    tries = 0
+    while True:
+        tries += 1
+        try:
+            return _blank_and_forget(ref, only_stored), None
+        except Exception as error:
+            # Inside somebody's transaction its locks are still held, so trying again would not help.
+            if tries < TRIES and isinstance(error, DatabaseError) and not connection.in_atomic_block:
+                time.sleep(PAUSE * tries)
+                continue
+            _recover_connection()
+            _note_failure(ref, error, tries, stored)
+            return None, error
+
+
+def _note_failure(ref, error, tries, stored):
+    """The class only: the message of a database error can quote the row."""
+    from case_routing.models import UnfinishedPurge
+    name, now = type(error).__name__[:100], timezone.now()
+    logger.error('case_routing: the evidence from a deleted message was not blanked: %s', name)
+    try:
+        with transaction.atomic():
+            noted = UnfinishedPurge.objects.filter(source_ref=ref).update(
+                attempts=F('attempts') + tries, last_error=name, last_tried_at=now)
+            if not noted and not stored:  # stored and gone means that another run finished it
+                UnfinishedPurge.objects.create(source_ref=ref, attempts=tries, last_error=name, last_tried_at=now)
+    except Exception as second:
+        logger.error('case_routing: that failure could not be noted: %s', type(second).__name__)
+
+
+def _recover_connection():
+    """A connection that was lost is opened again for the next statement; inside a transaction it cannot be."""
+    if not connection.in_atomic_block:
+        connection.close_if_unusable_or_obsolete()
+
+
+def retry_unfinished(limit=None, older_than=None) -> dict:
+    """Finish what is open, longest untouched first. One that another run has is left to it."""
+    from case_routing.models import UnfinishedPurge
+    rows = UnfinishedPurge.objects.order_by('last_tried_at', 'pk')
+    if older_than is not None:
+        rows = rows.filter(last_tried_at__lt=timezone.now() - older_than)
+    counts = {'cleared': 0, 'failed': 0, 'left_to_another_run': 0}
+    for ref in list(rows.values_list('source_ref', flat=True)[:limit]):
+        done, error = _blank_or_note(ref, stored=True, only_stored=True)
+        counts['failed' if error else 'left_to_another_run' if done is None else 'cleared'] += 1
+    return counts
+
+
+def connect(path) -> bool:
+    """Listen to the signal at this dotted path. False when there is none."""
+    from django.utils.module_loading import import_string
+    try:
+        signal = import_string(path) if path else None
+    except ImportError:
+        return False
+    if not hasattr(signal, 'connect'):
+        return False
+    signal.connect(on_mail_purged, dispatch_uid='case_routing.purge.on_mail_purged')
+    return True

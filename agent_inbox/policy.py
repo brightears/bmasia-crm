@@ -248,6 +248,12 @@ def click_reasons(kind, collection, patch, instance=None) -> tuple:
     return tuple(dict.fromkeys(reasons))
 
 
+# A caller may ask for a person's click on a change the rules would let through (the key
+# ``click_because`` of a change). It can only make a change wait, never let one through.
+CLICK_REQUESTED = 'click_requested'
+CLICK_BECAUSE_MAX = 200
+
+
 def click_detail(reasons) -> str:
     return f'Always decided by a person: {"; ".join(reasons)}.'
 
@@ -438,6 +444,11 @@ def _own_domains() -> frozenset:
 def _own_phone_ends() -> frozenset:
     numbers = (re.sub(r'[^0-9]', '', number) for number in _names('AGENT_INBOX_OWN_PHONE_NUMBERS'))
     return frozenset(number[-_PHONE_COMPARED:] for number in numbers if len(number) >= _PHONE_COMPARED)
+
+
+def own_phone_numbers_known() -> bool:
+    """Whether AGENT_INBOX_OWN_PHONE_NUMBERS holds at least one whole number."""
+    return bool(_own_phone_ends())
 
 
 def _host(field, value) -> str:

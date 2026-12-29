@@ -28,8 +28,11 @@ import email.utils
 import hashlib
 import html
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone as dt_timezone
+
+from .visible_html import MAX_TAG, Hidden, attributes_of
 
 
 # Column limits (see models.py).
@@ -73,6 +76,11 @@ FLAG_DATE_MISMATCH = 'date_mismatch'
 FLAG_SYNTHETIC_ID = 'synthetic_id'
 FLAG_PLACEHOLDER_ID = 'placeholder_message_id'   # <>, <none> and the like: treated as missing
 FLAG_NO_INTERNAL_DATE = 'no_internal_date'       # Gmail gave no usable date: capture time used
+# About the body. A reader of the stored text cannot take it for what the sender visibly wrote.
+FLAG_BODY_UNCLEAR = 'body_unclear'               # styling that cannot be judged, or two versions that differ
+FLAG_BODY_LEFT_OUT = 'body_left_out'             # much of the mail is not in the stored text
+FLAG_BODY_QUOTED_FIRST = 'body_quoted_first'     # it starts with an older mail; nothing stands above that
+BODY_FLAGS = frozenset({FLAG_BODY_UNCLEAR, FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST})
 
 _FOLD_RE = re.compile(r'\r?\n[ \t]*')
 _ANGLE_ID_RE = re.compile(r'<([^<>\s]+)>')
@@ -85,9 +93,23 @@ _REPLY_PREFIX_RE = re.compile(
 )
 _WS_RE = re.compile(r'\s+')
 _QUOTE_INTRO_RE = re.compile(
-    r'^(?:On .{0,200} wrote:|-{2,}\s*Original Message\s*-{2,}|_{10,}|From: .{1,500})$',
+    r'^(?:On .{0,200} wrote:|_{10,}|From: .{1,500}'
+    r'|-{2,}\s*(?:Original Message|Ursprüngliche Nachricht|Originalnachricht|Message d.origine|Mensaje original'
+    r'|ข้อความต้นฉบับ)\s*-{2,})$',
     re.IGNORECASE,
 )
+# "On <date> <name> wrote:" in the languages our customers write in. Mail programs wrap it, so up to
+# three lines are read as one; it always names a date or an address, which has a digit or an @.
+_WROTE_RE = re.compile(
+    r'^(?=.*[\d@])(?:On .{0,400} wrote|Am .{0,400}schrieb.{0,300}|เมื่อ.{0,400}เขียนว่า|ใน.{0,400}เขียนว่า|Le .{0,400} a écrit'
+    r'|El .{0,400} escribió|Il .{0,400} ha scritto|Op .{0,400} schreef.{0,300}|Em .{0,400} escreveu)\s*[:：]$',
+    re.IGNORECASE,
+)
+# Outlook puts no line above the older mail, only its header: a sender, then a date, a recipient or a subject.
+_HEADER_FROM_RE = re.compile(r'^\W{0,3}(?:From|Von|จาก|De|Da|Van)\s*[:：]', re.IGNORECASE)
+_HEADER_NEXT_RE = re.compile(
+    r'^\W{0,3}(?:Sent|Date|To|Subject|Gesendet|Datum|An|Betreff|ส่ง|ส่งเมื่อ|วันที่|ถึง|เรื่อง|Envoyé|À|Objet|Enviado|Para|Asunto'
+    r'|Inviato|A|Oggetto|Verzonden|Aan|Onderwerp)\s*[:：]', re.IGNORECASE)
 
 
 class Flags(set):
@@ -636,11 +658,15 @@ def walk_parts(payload, flags=None):
                 stack.append((child, depth + 1))
 
 
-_SKIP_TAGS = {'script', 'style', 'head', 'title'}
+_RAW_TAGS = {'script', 'style', 'title'}   # what stands inside is no markup
+_RAW_END = {name: re.compile(rf'</{name}(?=[\s/>])', re.IGNORECASE | re.ASCII) for name in _RAW_TAGS}
+_TAG_NAME = re.compile(r'[^\s/>]{1,50}')
+_HEAD_TAGS = {'base', 'basefont', 'bgsound', 'link', 'meta', 'noscript', 'template'}
 _BREAK_TAGS = {'br', 'p', 'div', 'tr', 'li', 'h1', 'h2', 'h3', 'h4', 'table'}
 # '<' then anything but '<' or '>', then '>': it cannot overlap itself, so the
 # scan is linear even on a run of unclosed '<' (the old '<[^>]+>' was not).
 MAX_HTML_CHARS = 128 * 1024
+MUCH_LEFT_OUT = 200          # letters and digits
 
 
 def _tag_end(value, start):
@@ -666,91 +692,226 @@ def _tag_end(value, start):
     return -1
 
 
-def html_to_text(value):
-    """Visible text of HTML in one linear pass. Comments (``<!-- ... -->``),
-    script and style content are dropped; '>' inside quoted attributes does
-    not end a tag; block tags become line breaks. At most ``MAX_HTML_CHARS``
-    read (the stored text is capped at 64 KB anyway)."""
-    value = (value or '')[:MAX_HTML_CHARS]
-    out = []
+def _html_pieces(value):
+    """('text', text), ('open' | 'close', name, tag) and ('style', css, tag) in the order of the mail, in one linear
+    pass. Comments are dropped; '>' inside a quoted attribute does not end a tag. ('odd',): not readable as HTML."""
     pos, n = 0, len(value)
-    skipping = None
     while pos < n:
         lt = value.find('<', pos)
         if lt == -1:
-            if skipping is None:
-                out.append(value[pos:])
-            break
-        if skipping is None and lt > pos:
-            out.append(value[pos:lt])
-        nxt = value[lt + 1:lt + 2]
-        if not (nxt.isalpha() or nxt in ('/', '!')):
-            # '<' not followed by a tag name is text ("x < y"), as in browsers.
-            if skipping is None:
-                out.append('<')
-            pos = lt + 1
-            continue
+            yield 'text', value[pos:]
+            return
+        if lt > pos:
+            yield 'text', value[pos:lt]
+        after = value[lt + 1:lt + 3]
         if value.startswith('<!--', lt):
             close = value.find('-->', lt + 4)
             if close == -1:
-                break
+                return
             pos = close + 3
+            continue
+        if after[:1] in ('!', '?') or after[:1] == '/' and not after[1:].isalpha():
+            close = value.find('>', lt)     # a browser drops it as a comment
+            if close == -1:
+                return
+            pos = close + 1
+            continue
+        if not after[:1].isalpha() and after[:1] != '/':
+            yield 'text', '<'               # text ("x < y"), as in browsers
+            pos = lt + 1
             continue
         end = _tag_end(value, lt)
         if end == -1:
-            break               # unclosed tag: the rest is not readable markup
+            return                          # unclosed tag: the rest is not readable markup
         if end == -2:
-            if skipping is None:
-                out.append('<')
+            yield ('odd',)
+            yield 'text', '<'
             pos = lt + 1
             continue
+        pos = end + 1
         tag = value[lt + 1:end].strip()
         closing = tag.startswith('/')
-        body = tag.lstrip('/').lstrip()
-        name = ''
-        for ch in body:
-            if ch.isalnum():
-                name += ch
+        tag = tag.lstrip('/')
+        name = _TAG_NAME.match(tag)[0].lower()
+        if not closing and name in _RAW_TAGS:
+            close = _RAW_END[name].search(value, pos)
+            raw_end = close.start() if close else n
+            if name == 'style':
+                yield 'style', value[pos:raw_end], tag
+            pos = raw_end
+            continue
+        yield 'close' if closing else 'open', name, tag
+
+
+def _letters(text):
+    return sum(ch.isalnum() for ch in text)
+
+
+def html_to_text(value, flags=None, seen=None):
+    """Visible text of HTML. Script, style and head are dropped, and so is text
+    that the mail hides from its reader (``visible_html``); block tags become
+    line breaks. At most ``MAX_HTML_CHARS`` are read (the stored text is capped
+    at 64 KB anyway).
+
+    ``flags`` gets FLAG_BODY_UNCLEAR when text was kept although its styling
+    cannot be judged, and FLAG_BODY_LEFT_OUT when much text was left out.
+    ``seen`` gets the 'links' and picture texts ('alts') of the mail."""
+    value = value or ''
+    unclear, left_out = len(value) > MAX_HTML_CHARS, 0
+    pieces = list(_html_pieces(value[:MAX_HTML_CHARS]))
+    styles = []
+    for piece in pieces:
+        if piece[0] == 'style':
+            given = attributes_of('style', piece[2])
+            if given.get('media', 'all').strip().lower() in ('', 'all') and 'css' in given.get('type', 'css').lower():
+                styles.append(piece[1])
             else:
-                break
-        name = name.lower()
-        if skipping is not None:
-            if closing and name == skipping:
-                skipping = None
-        elif name in _SKIP_TAGS and not closing and not tag.endswith('/'):
-            skipping = name
-        elif name:
+                unclear = True
+    hidden, in_head, out = Hidden(styles), False, []
+    for at, piece in enumerate(pieces):
+        kind = piece[0]
+        if kind == 'text':
+            text = html.unescape(piece[1])
+            if in_head or hidden.now:
+                left_out += _letters(text)
+            else:
+                out.append(text)
+                unclear = unclear or hidden.unsure and not text.isspace()
+        elif kind == 'odd':
+            unclear = True
+        elif kind in ('open', 'close'):
+            name, tag = piece[1:]
+            if name == 'head':
+                in_head = kind == 'open' and not tag.endswith('/')
+                continue
+            # Any tag that has no place in a head ends one that was never closed, as in browsers.
+            in_head = in_head and (kind == 'close' or name in _HEAD_TAGS)
+            if in_head:
+                continue
             out.append('\n' if name in _BREAK_TAGS else ' ')
-        pos = end + 1
-    text = html.unescape(''.join(out))
-    lines = [_WS_RE.sub(' ', line).strip() for line in text.splitlines()]
+            if kind == 'close':
+                hidden.end(name)
+                continue
+            attributes = attributes_of(name, tag)
+            if seen is not None and name in ('a', 'img'):
+                seen.setdefault('links' if name == 'a' else 'alts', set()).add(
+                    attributes.get('href' if name == 'a' else 'alt', '').strip())
+            hidden.start(name, attributes, cut=len(tag) > MAX_TAG)
+            if hidden.too_deep:     # nobody writes this; the text so far is kept
+                left_out += sum(_letters(one[1]) for one in pieces[at:] if one[0] == 'text')
+                break
+    if flags is not None:
+        flags.update({FLAG_BODY_UNCLEAR} if unclear else (), {FLAG_BODY_LEFT_OUT} if left_out >= MUCH_LEFT_OUT else ())
+    lines = [_WS_RE.sub(' ', line).strip() for line in ''.join(out).splitlines()]
     return '\n'.join(line for line in lines if line)
 
 
-def strip_quoted(text):
-    """Drop quoted history: lines starting with '>' and everything after a
-    reply introduction such as 'On ... wrote:'."""
-    kept = []
-    for line in (text or '').splitlines():
+def _starts_older_mail(lines, at):
+    first = lines[at].strip()[:600]
+    if _HEADER_FROM_RE.match(first):
+        following = [line for line in (row.strip() for row in lines[at + 1:at + 9]) if line][:4]
+        return sum(bool(_HEADER_NEXT_RE.match(line[:600])) for line in following) >= 2
+    joined = ''
+    for line in lines[at:at + 3]:
+        joined = f'{joined} {line.strip()[:600]}'.strip()
+        if len(joined) > 900 or not first:
+            return False
+        if joined.endswith((':', '：')) and _WROTE_RE.match(joined):
+            return True
+    return False
+
+
+def _own_text_below(lines) -> bool:
+    """Whether somebody wrote below or between the '>' lines of an older mail. What stands under a signature
+    line does not count, and neither does the introduction of a still older mail."""
+    quoted = False
+    for at, line in enumerate(lines):
         stripped = line.strip()
-        if len(stripped) <= 600 and _QUOTE_INTRO_RE.match(stripped):
+        if stripped.startswith('>'):
+            quoted = True
+        elif quoted and stripped == '--':
+            return False
+        elif quoted and _letters(stripped[:600]) and not _QUOTE_INTRO_RE.match(stripped[:600]) and not _starts_older_mail(lines, at):
+            return True
+    return False
+
+
+def strip_quoted(text, flags=None):
+    """Drop quoted history: lines starting with '>' and everything after a
+    reply introduction such as 'On ... wrote:' or an older mail's header, in
+    English, German, Thai and a few more languages.
+
+    With nothing above it the older mail is all there is (a forwarded mail, or
+    an answer written below), so it stays, and ``flags`` gets
+    FLAG_BODY_QUOTED_FIRST: its words need not be the sender's. An answer written
+    below or between the lines of an older mail is dropped with it, and ``flags``
+    gets FLAG_BODY_LEFT_OUT."""
+    kept = []
+    lines = (text or '').splitlines()
+    written = False     # a line above that is neither blank nor part of an older mail's header
+    for at, line in enumerate(lines):
+        stripped = line.strip()
+        older = len(stripped) <= 600 and bool(_QUOTE_INTRO_RE.match(stripped)) or _starts_older_mail(lines, at)
+        if older and written:
+            if flags is not None and _own_text_below(lines[at:]):
+                flags.add(FLAG_BODY_LEFT_OUT)
             break
         if stripped.startswith('>'):
             continue
+        if older and flags is not None:
+            flags.add(FLAG_BODY_QUOTED_FIRST)
+        first = stripped[:600]
+        written = written or bool(stripped) and not older and not _HEADER_NEXT_RE.match(first) and not _HEADER_FROM_RE.match(first)
         kept.append(line.rstrip())
     while kept and not kept[-1].strip():
         kept.pop()
     return '\n'.join(kept).strip()
 
 
+_LINK_IN_PLAIN_RE = re.compile(r'<((?:https?://|mailto:|tel:)[^<>\s]{1,2000})>', re.IGNORECASE)
+_PICTURE_IN_PLAIN_RE = re.compile(r'\[(?:cid:[\w.@$-]{1,200}|(?:image: )?([^\[\]]{0,300}))\]')
+_NUMBERED_RE = re.compile(r'^\s{0,20}\d{1,3}[.)]\s', re.MULTILINE)
+
+
+def _words_only(text):
+    """Letters, their marks and digits, without anything that wrapping and formatting change."""
+    text = unicodedata.normalize('NFKC', _NUMBERED_RE.sub('', text))
+    return ''.join(ch for ch in text if ch.isalnum() or not ch.isascii() and unicodedata.category(ch)[0] == 'M').casefold()
+
+
+def _compare_versions(plain, rich, flags):
+    """A mail with a text and an HTML version: its reader sees the HTML, we store the text. When the two do
+    not say the same, no word of the text is proof of what the reader saw, and ``flags`` says so."""
+    seen, about_rich = {}, set()
+    try:
+        shown = strip_quoted(html_to_text(rich, about_rich, seen))
+        links = seen.get('links', set())
+        alts = {_words_only(alt) for alt in seen.get('alts', ())}
+        text = _LINK_IN_PLAIN_RE.sub(lambda m: ' ' if m[1] in links else m[0], plain)
+        text = _PICTURE_IN_PLAIN_RE.sub(lambda m: ' ' if m[1] is None or _words_only(m[1]) in alts else m[0], text)
+        text, shown = _words_only(text), _words_only(shown)
+    except Exception:
+        flags.add(FLAG_BODY_UNCLEAR)
+        return
+    flags.update(about_rich & BODY_FLAGS)
+    if text == shown:
+        return
+    if text in shown and len(shown) - len(text) >= MUCH_LEFT_OUT:
+        flags.add(FLAG_BODY_LEFT_OUT)   # often "this mail needs a browser"
+    else:
+        flags.add(FLAG_BODY_UNCLEAR)
+
+
 def extract_body_text(payload, limit=MAX_BODY_CHARS, flags=None):
     """Plain text of a ``format=full`` payload: text/plain preferred, else
     text/html converted; quoted history stripped; capped at ``limit``.
-    Bounded and iterative; never raises."""
+    Bounded and iterative; never raises. ``flags`` gets, besides the bounds that
+    were hit, the ``BODY_FLAGS``: what a reader of this text has to know."""
     plain, rich = [], []
     size = 0
+    found = set()
     try:
-        for part in walk_parts(payload or {}, flags):
+        for part in walk_parts(payload or {}, found):
             mime = str(part.get('mimeType', '')).lower()[:100]
             if part.get('filename'):
                 continue
@@ -760,20 +921,25 @@ def extract_body_text(payload, limit=MAX_BODY_CHARS, flags=None):
             size += len(text)
             (plain if mime == 'text/plain' else rich).append(text)
             if size > 4 * MAX_PART_BYTES:
-                if flags is not None:
-                    flags.add(FLAG_BOUNDED)
+                found.add(FLAG_BOUNDED)
                 break
         if plain:
-            text = '\n'.join(plain)
+            text = strip_quoted('\n'.join(plain), found)
+            if rich:
+                _compare_versions(text, '\n'.join(rich), found)
         elif rich:
-            text = html_to_text('\n'.join(rich))
+            text = strip_quoted(html_to_text('\n'.join(rich), found), found)
         else:
             text = ''
-        return clean(strip_quoted(text), limit, flags)
+        text = clean(text, limit, found)
+        if found & {FLAG_BOUNDED, FLAG_TRUNCATED}:
+            found.add(FLAG_BODY_LEFT_OUT)
     except Exception:
-        if flags is not None:
-            flags.add('body_unreadable')
-        return ''
+        found.add('body_unreadable')
+        text = ''
+    if flags is not None:
+        flags.update(found)
+    return text
 
 
 def attachment_metadata(payload, gmail_id='', flags=None):
@@ -908,22 +1074,64 @@ def gmail_dkim_pass_domains(values):
     only when Gmail itself wrote it (authserv-id mx.google.com). Gmail adds its
     own header on top; one a sender wrote further down is never read.
 
-    Only the signing domain counts (``_dkim_signing_domain``)."""
+    Only the signing domain counts (``_dkim_signing_domain``). Quoted strings
+    and comments are taken out before the header is split: a sender chooses
+    what stands in them. Whether a quote inside a comment counts as one is read
+    both ways, and only a domain that both readings give is taken."""
     if not values:
         return []
     first = clean(unfold(values[0], 4096))
-    head = first.split(';', 1)[0].strip().lower()
-    if head != 'mx.google.com':
+    one, other = (_pass_domains(_without_quoted(first, quotes_in_comments)) for quotes_in_comments in (True, False))
+    return [domain for domain in one if domain in other][:5]
+
+
+def _without_quoted(value, quotes_in_comments):
+    """A header without its quoted strings and (nested) comments. After one that never closes nothing is left."""
+    kept, depth, quoted, at = [], 0, False, 0
+    while at < len(value):
+        ch = value[at]
+        if ch == '\\' and (quoted or depth):
+            at += 2
+            continue
+        if quoted:
+            quoted = ch != '"'
+        elif ch == '"' and (not depth or quotes_in_comments):
+            quoted = True
+        elif ch == '(':
+            depth += 1
+            kept.append(' ')
+        elif ch == ')' and depth:
+            depth -= 1
+        elif not depth:
+            kept.append(ch)
+        at += 1
+    return ''.join(kept)
+
+
+def _pass_domains(header):
+    head, *results = header.split(';')
+    if head.strip().lower() != 'mx.google.com':
         return []
     out = []
-    for part in first.split(';')[1:]:
+    for part in results:
         part = part.strip().lower()
         if not part.startswith('dkim=pass'):
             continue
         domain = _dkim_signing_domain(part)
         if domain and domain not in out:
             out.append(domain)
-    return out[:5]
+    return out
+
+
+def sender_is_proven(from_address, pass_domains):
+    """Whether a valid signature belongs to the domain of the From address, or
+    to its parent or a part of it (DMARC's relaxed alignment). Anybody can
+    write any From address; only the owner of the domain can sign for it."""
+    from .rules import is_public_suffix
+    sender = address_domain((from_address or '').lower())
+    return bool(sender) and any(
+        not is_public_suffix(domain) and (domain_in(sender, (domain,)) or domain_in(domain, (sender,)))
+        for domain in pass_domains or () if isinstance(domain, str) and domain)
 
 
 def _first(headers, name):

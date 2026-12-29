@@ -1314,3 +1314,35 @@ def test_the_api_reads_automatic_rows_and_agents_see_only_their_own(agent, other
     rows = session_client(person).get(PROPOSALS, {'status': 'auto_applied'}).json()['results']
     assert [row['id'] for row in rows] == [str(proposal.pk)] and rows[0]['status'] == 'auto_applied'
     assert token_client(other_agent).get(PROPOSALS, {'status': 'auto_applied'}).json()['results'] == []
+
+
+# ------------------------------------------------------------------ the caller asks for a person
+
+
+def noted(user, company, text, given=None, **more):
+    return create_proposal(user, {'kind': 'note', 'target_collection': 'company', 'target_id': str(company.pk),
+                                  'patch': {'notes': text}, **(given or evidence(company)), **more}, via='job')
+
+
+def test_a_change_waits_when_its_caller_asks_for_a_click(agent, person, quiet):
+    """It works in one direction only: nothing a caller sends lets a change through that would wait."""
+    company, _ = quiet
+    given, because = evidence(company), {'click_because': 'nobody checked the wording.'}
+    asked, _ = noted(agent, company, 'They like jazz.', given, **because)
+    assert (asked.status, asked.wait_code) == ('proposed', 'click_requested')
+    assert asked.wait_detail == 'Always decided by a person: nobody checked the wording.'
+    again, replayed = noted(agent, company, 'They like jazz.', given, **because)
+    assert replayed and (again.pk, again.status) == (asked.pk, 'proposed')
+    company.refresh_from_db()
+    assert company.notes == 'Existing company note'
+    assert decide(session_client(person), asked.pk, 'accept').status_code == 200
+    company.refresh_from_db()
+    assert 'They like jazz.' in company.notes
+
+
+def test_without_a_reason_the_rules_decide_as_before(agent, quiet):
+    company, _ = quiet
+    assert noted(agent, company, 'They like jazz.')[0].status == 'auto_applied'
+    assert noted(agent, company, 'They like soul.', click_because=' ')[0].status == 'auto_applied'
+    with pytest.raises(ServiceError):
+        noted(agent, company, 'They like funk.', click_because='x' * 201)

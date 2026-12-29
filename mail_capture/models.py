@@ -219,6 +219,12 @@ class MailMessage(models.Model):
     flags = models.JSONField(
         default=list, blank=True, help_text='truncated, bounded, date_mismatch, synthetic_id',
     )
+    dkim_pass_domains = models.JSONField(
+        null=True, blank=True,
+        help_text='The domains whose signature on this copy Gmail found valid, from its own Authentication-Results '
+                  'header; empty: none, null: stored before this was kept. Proof of the sender only when it is the '
+                  "domain of the From address (parse.sender_is_proven)",
+    )
     in_reply_to = models.CharField(max_length=512, blank=True, default='')
     references = models.JSONField(default=list, blank=True)
     has_attachments = models.BooleanField(

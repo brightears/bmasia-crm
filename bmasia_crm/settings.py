@@ -91,6 +91,7 @@ INSTALLED_APPS = [
     'mail_capture',  # Google Workspace mail capture; off unless GOOGLE_CAPTURE_ENABLED
     'agent_inbox',  # activity log and change-proposal review queue
     'case_routing',  # findings become support cases for the person or agent responsible
+    'mail_to_crm',  # reads captured mail into changes and cases; off unless MAIL_TO_CRM_ENABLED
 ]
 
 MIDDLEWARE = [
@@ -439,6 +440,31 @@ CASE_NOTIFICATION_MIN_GAP_MINUTES = config('CASE_NOTIFICATION_MIN_GAP_MINUTES', 
 CASE_NOTIFICATION_MAIL_TIMEOUT_SECONDS = config('CASE_NOTIFICATION_MAIL_TIMEOUT_SECONDS', default='20')
 CASE_LINK_BASE_URL = config('CASE_LINK_BASE_URL', default='https://bmasia-crm-frontend.onrender.com')
 
+# Reading captured mail with a language model (mail_to_crm). Off and empty by default. Nothing runs
+# until every value is set, and nothing starts it by itself. Numbers are read as text and parsed in
+# mail_to_crm/conf.py: a missing or malformed limit stops the reader.
+MAIL_TO_CRM_ENABLED = config('MAIL_TO_CRM_ENABLED', default=False, cast=bool)
+# While this is on, every change read in a mail waits for a click, contact details included.
+MAIL_TO_CRM_ALL_CHANGES_WAIT = config('MAIL_TO_CRM_ALL_CHANGES_WAIT', default=True, cast=bool)
+# One service account of its own, without token or password, that is named in both
+# AGENT_INBOX_AGENT_USERNAMES and AGENT_INBOX_TRUSTED_RECORDER_USERNAMES (why: conf.account_problems).
+MAIL_TO_CRM_USERNAME = config('MAIL_TO_CRM_USERNAME', default='')
+MAIL_TO_CRM_MAILBOXES = config('MAIL_TO_CRM_MAILBOXES', default='', cast=Csv())  # empty = none
+MAIL_TO_CRM_MODEL = config('MAIL_TO_CRM_MODEL', default='')
+MAIL_TO_CRM_API_KEY_ENV = config('MAIL_TO_CRM_API_KEY_ENV', default='')  # the variable's name, never the key
+MAIL_TO_CRM_INFERENCE_GEO = config('MAIL_TO_CRM_INFERENCE_GEO', default='')  # 'global' or 'us'
+MAIL_TO_CRM_DAILY_MESSAGES = config('MAIL_TO_CRM_DAILY_MESSAGES', default='')
+MAIL_TO_CRM_DAILY_USD = config('MAIL_TO_CRM_DAILY_USD', default='')
+MAIL_TO_CRM_PER_RUN = config('MAIL_TO_CRM_PER_RUN', default='')
+MAIL_TO_CRM_TIMEOUT_SECONDS = config('MAIL_TO_CRM_TIMEOUT_SECONDS', default='')
+MAIL_TO_CRM_MAX_ATTEMPTS = config('MAIL_TO_CRM_MAX_ATTEMPTS', default='3')
+MAIL_TO_CRM_MAX_AGE_DAYS = config('MAIL_TO_CRM_MAX_AGE_DAYS', default='14')
+# The ID of our own company record. It carries the daily summary of mail nobody could place.
+MAIL_TO_CRM_SUMMARY_COMPANY_ID = config('MAIL_TO_CRM_SUMMARY_COMPANY_ID', default='')
+# How many mails of senders the CRM does not know may cause a case in 24 hours. The rest goes into the summary.
+MAIL_TO_CRM_UNKNOWN_PER_SENDER = config('MAIL_TO_CRM_UNKNOWN_PER_SENDER', default='3')
+MAIL_TO_CRM_UNKNOWN_PER_COMPANY = config('MAIL_TO_CRM_UNKNOWN_PER_COMPANY', default='10')
+
 # Phase 1 agent gate (docs/agent-gate-phase1-design.md). 'observe' records what
 # crm_app/agent_policy.py would refuse without changing any write; 'off' disables
 # recording entirely (kill switch). Enforcement arrives per principal in Stage C.
@@ -548,6 +574,10 @@ LOGGING = {
             'level': 'INFO',
             'propagate': True,
         },
+        # The Claude API client (mail_to_crm) and the HTTP libraries below it: at DEBUG they log
+        # whole requests, which hold the text of a customer's email.
+        **{name: {'level': 'WARNING', 'propagate': True}
+           for name in ('anthropic', 'httpx', 'httpx2', 'httpcore', 'httpcore2')},
     },
 }
 
