@@ -110,7 +110,7 @@ from .models import (
     MailMatch, MailMessage, MailParticipant, UnmatchedSender,
 )
 from .parse import (
-    METADATA_HEADERS, attachment_metadata, clean, extract_body_text, internal_date,
+    BODY_FLAGS, METADATA_HEADERS, attachment_metadata, clean, extract_body_text, internal_date,
     is_internal, parse_gmail_message,
 )
 from .purge import copy_purge_action as capture_rules_copy_action
@@ -430,6 +430,7 @@ class _Plan:
     headers_only: bool = False
     count_as: str = ''                # counted only once the plan is written
     attachments: list = None          # from format=full when the body was read
+    body_flags: frozenset = frozenset()  # parse.BODY_FLAGS: what a reader of the body has to know
 
 
 class _BudgetSpent(Exception):
@@ -1348,7 +1349,9 @@ class _Runner:
                     if isinstance(full, dict):
                         self.bodies_read += 1
                         payload = full.get('payload') or {}
-                        plan.body = extract_body_text(payload) or None
+                        about_body = set()
+                        plan.body = extract_body_text(payload, flags=about_body) or None
+                        plan.body_flags = frozenset(about_body & BODY_FLAGS)
                         plan.attachments = attachment_metadata(payload, plan.parsed.gmail_id)
                 kept.append(plan)
             self._write_plans(kept, cursor, deleted, label_changes, retry)
@@ -1573,7 +1576,7 @@ class _Runner:
                     from_name=sender.display_name if sender else '',
                     subject=parsed.subject,
                     direction=result.direction,
-                    flags=self._message_flags(parsed, result),
+                    flags=self._message_flags(parsed, result, plan.body_flags),
                     dkim_pass_domains=list(parsed.dkim_pass_domains),
                     in_reply_to=parsed.in_reply_to,
                     references=list(parsed.references),
@@ -1636,13 +1639,13 @@ class _Runner:
             queue_ops.append((parsed, address, 'domain_match', (company_id,)))
         self._bump('stored')
 
-    def _message_flags(self, parsed, result):
-        """Parser flags, plus ``dkim_pass_internal`` when a From that claims an
+    def _message_flags(self, parsed, result, body_flags=frozenset()):
+        """Parser flags, those of the body, plus ``dkim_pass_internal`` when a From that claims an
         internal sender is backed by Gmail's own DKIM verdict for one of our
         domains (a hint for a later unanswered-clock rule; it changes nothing
         here: direction still needs the SENT label). The signing domain
         (``header.d``) must be exactly one of our domains."""
-        flags = set(parsed.flags)
+        flags = set(parsed.flags) | body_flags
         if result.direction == 'claimed_internal':
             internal = set(conf.internal_domains())
             sender_domain = parsed.from_address.domain if parsed.from_address else ''
