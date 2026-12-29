@@ -287,8 +287,9 @@ def test_claude_goes_to_one_address_whatever_the_environment_says(monkeypatch):
     ({'stop': 'pause_turn'}, 'unexpected_stop', False, True, True),
     ({'text': 'Sure, here'}, 'not_json', False, True, True), ({'content': []}, 'not_json', False, True, True),
     ({'status': 401}, 'key_or_model_refused', True, False, True), ({'status': 404}, 'key_or_model_refused', True, False, True),
-    ({'status': 429}, 'rate_limited', True, False, True), ({'status': 400}, 'request_refused', True, True, True),
-    ({'status': 500}, 'service_unavailable', True, False, False), ({'status': 529}, 'service_unavailable', True, False, False),
+    ({'status': 429}, 'rate_limited', True, False, True), ({'status': 400}, 'request_refused', False, False, True),
+    ({'status': 402}, 'billing', True, False, True), ({'status': 413}, 'request_not_accepted', False, True, True),
+    ({'status': 500}, 'service_unavailable', False, False, False), ({'status': 529}, 'service_unavailable', False, False, False),
 ])
 def test_claude_problems_are_codes_without_text(given, code, stop, attempt, known_cost):
     calls = []
@@ -296,6 +297,7 @@ def test_claude_problems_are_codes_without_text(given, code, stop, attempt, know
         claude(lambda request: calls.append(1) or reply(**given)).read('s', 't', SCHEMA)
     problem = caught.value
     assert (problem.code, problem.stop, problem.attempt, problem.cost is not None) == (code, stop, attempt, known_cost)
+    assert problem.unsure is (code in runner.UNSURE)
     assert str(problem) == code and problem.__cause__ is None and len(calls) == 1
     if 'stop' in given:
         assert problem.cost > 0 and problem.output_tokens == 500

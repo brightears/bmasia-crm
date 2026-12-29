@@ -64,7 +64,9 @@ def test_only_allowed_mailboxes_are_read(ready, mail, mailbox, why):
         return
     with override_settings(MAIL_TO_CRM_MAILBOXES=[f'other@{OURS}'] if why == 'not_listed' else [MAILBOX]):
         runner.run(NoModel())
-    assert MailReadState.objects.count() == 0
+    # A label can be taken off again, so that one is looked at again; the others are not even looked up.
+    stored = list(MailReadState.objects.values_list('status', 'reason'))
+    assert stored == ([('skipped', 'mailbox_not_allowed')] if why == 'promotions' else [])
 
 
 @pytest.mark.parametrize('fields, reason', [

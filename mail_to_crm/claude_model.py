@@ -45,11 +45,14 @@ class ModelProblem(Exception):
     ``cost``     what it cost; None when that is not known (then the reserved amount counts).
     ``stop``     the next message would fail as well, so the run ends.
     ``attempt``  whether it counts as an attempt for this message.
+    ``unsure``   the service, our account or only this message can be the reason. No attempt is counted yet;
+                 the next messages show which it was (runner._Run._unsure).
     """
 
-    def __init__(self, code, *, input_tokens=0, output_tokens=0, cost=Decimal(0), stop=False, attempt=True):
+    def __init__(self, code, *, input_tokens=0, output_tokens=0, cost=Decimal(0), stop=False, attempt=True,
+                 unsure=False):
         super().__init__(code)
-        self.code, self.stop, self.attempt = code, stop, attempt
+        self.code, self.stop, self.attempt, self.unsure = code, stop, attempt and not unsure, unsure
         self.input_tokens, self.output_tokens, self.cost = input_tokens, output_tokens, cost
 
 
@@ -105,9 +108,15 @@ class ClaudeModel:
         except anthropic.RateLimitError:
             raise ModelProblem('rate_limited', stop=True, attempt=False) from None
         except anthropic.APIStatusError as error:
-            if error.status_code >= 500:
-                raise ModelProblem('service_unavailable', cost=None, stop=True, attempt=False) from None
-            raise ModelProblem('request_refused', stop=True) from None
+            if error.status_code >= 500 or error.status_code in (408, 409):
+                raise ModelProblem('service_unavailable', cost=None, unsure=True) from None
+            if error.status_code == 402:
+                raise ModelProblem('billing', stop=True, attempt=False) from None
+            if error.status_code == 400:
+                # A spend limit we set ourselves, or an account that lacks a setting, answers 400 with the same
+                # error type as a request that is wrong. Only the wording differs, and that can change.
+                raise ModelProblem('request_refused', unsure=True) from None
+            raise ModelProblem('request_not_accepted') from None  # 413, 422: this message
         except anthropic.APIConnectionError:
             raise ModelProblem('no_connection', cost=None, stop=True, attempt=False) from None
         except anthropic.APIError:

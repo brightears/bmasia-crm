@@ -12,7 +12,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from mail_capture.models import MailMessage
@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 SCAN_CAP = 500  # messages looked at in one run, most of them without the model
 PROBLEMS_IN_A_ROW = 3
+UNSURE = ('service_unavailable', 'request_refused')  # the service, our account or the message: _Run._unsure
+UNSURE_WAIT = timedelta(hours=1)  # before such a message is tried again
 _LOCK = 'reader'
 _LIMITS = frozenset({'per_run', 'daily_messages', 'daily_usd'})
 _COUNTERS = {'skipped': 'messages_skipped', 'for_person': 'messages_for_person', 'done': 'messages_done',
@@ -60,17 +62,23 @@ def _loaded():
 
 
 def candidates() -> list:
-    """IDs of the messages to look at: new and failed ones first, then those that wait for a person."""
+    """IDs of the messages to look at: new ones, then failed ones, then those whose answer may have changed.
+
+    The last two groups start with the one looked at longest ago, so that no message holds up the others.
+    """
+    now = timezone.now()
     recent = MailMessage.objects.filter(
-        sent_at__gte=timezone.now() - timedelta(days=conf.max_age_days()),
+        sent_at__gte=now - timedelta(days=conf.max_age_days()),
         copies__mailbox__email__in=conf.mailboxes(), copies__mailbox__enabled=True, copies__mailbox__body_mode='body',
     ).exclude(body_text__isnull=True).exclude(body_text='')
-    again = Q(mail_read_state__status='retry', mail_read_state__attempts__lt=conf.max_attempts())
-    fresh = recent.filter(Q(mail_read_state__isnull=True) | again).order_by('sent_at', 'pk')
-    waiting = recent.filter(mail_read_state__status='for_person').order_by('mail_read_state__checked_at', 'pk')
-    found = []
-    for rows, columns in ((fresh, ('pk', 'sent_at')), (waiting, ('pk', 'mail_read_state__checked_at'))):
-        found += [row[0] for row in rows.values_list(*columns).distinct()[:SCAN_CAP - len(found)]]
+    fresh = recent.filter(mail_read_state__isnull=True)
+    failed = recent.filter(mail_read_state__status='retry', mail_read_state__attempts__lt=conf.max_attempts()).exclude(
+        mail_read_state__reason__in=UNSURE, mail_read_state__checked_at__gt=now - UNSURE_WAIT)
+    waiting = recent.filter(Q(mail_read_state__status='for_person') | Q(
+        mail_read_state__status='skipped', mail_read_state__reason='mailbox_not_allowed'))
+    looked_at, found = 'mail_read_state__checked_at', []
+    for rows, order in ((fresh, 'sent_at'), (failed, looked_at), (waiting, looked_at)):
+        found += [row[0] for row in rows.order_by(order, 'pk').values_list('pk', order).distinct()[:SCAN_CAP - len(found)]]
     return found
 
 
@@ -110,6 +118,10 @@ class _Run:
         self.run, self.user, self.model, self.limits = run, user, model, limits
         self.rules = screening.current_rules()
         self.codes, self.in_a_row = Counter(), 0
+        self.suspects, self.answered = [], False
+        before = MailReadRun.objects.exclude(pk=run.pk).order_by('-started_at').first()
+        # After a run that ended like this, one more message is enough to see that nothing has changed.
+        self.patience = 1 if before is not None and before.reason in UNSURE else PROBLEMS_IN_A_ROW
 
     # -------------------------------------------------------------- booking
 
@@ -144,15 +156,15 @@ class _Run:
         self._save(calls=1, cost_usd=cost)
         return cost
 
-    def _settle(self, message, status, reason='', attempt=False):
-        """Remember where this message stands. The same answer as last time is not counted again."""
+    def _settle(self, message, status, reason='', attempt=False, count=False):
+        """Remember where this message stands. The same answer as last time is not counted again, unless ``count``."""
         before = MailReadState.objects.filter(pk=message.pk).first()
         attempts = (before.attempts if before else 0) + (1 if attempt else 0)
         if status == 'retry' and attempts >= conf.max_attempts():
             status = 'gave_up'
         MailReadState.objects.update_or_create(message_id=message.pk, defaults={
             'status': status, 'reason': reason[:40], 'attempts': attempts, 'checked_at': timezone.now(), 'run': self.run})
-        if before is None or attempt or (before.status, before.reason) != (status, reason[:40]):
+        if before is None or attempt or count or (before.status, before.reason) != (status, reason[:40]):
             if reason:
                 self.codes[reason[:40]] += 1
             self._save(**{_COUNTERS[status]: 1})
@@ -171,6 +183,8 @@ class _Run:
                        cost_usd=Decimal(0) if problem.cost is None else problem.cost - booked)
             raise
         self._save(input_tokens=answer.input_tokens, output_tokens=answer.output_tokens, cost_usd=answer.cost - booked)
+        self.answered, self.patience = True, PROBLEMS_IN_A_ROW
+        self._blame_suspects()
         return check(answer.data, message, screened.company, context, screened)
 
     def _store(self, message, screened, findings):
@@ -200,14 +214,37 @@ class _Run:
             self._settle(fresh, 'done', passed.reason)
 
     def _screened_out(self, message, screened):
-        if screened.reason != 'mailbox_not_allowed':  # that can change, so it is not remembered
-            self._settle(message, screened.status, screened.reason)
+        self._settle(message, screened.status, screened.reason)
 
     def _failed(self, message, code):
         self._settle(message, 'retry', code, attempt=True)
         self.in_a_row += 1
         if self.in_a_row >= PROBLEMS_IN_A_ROW:
             raise _Stop('failed_in_a_row', 'error')
+
+    def _unsure(self, message, code):
+        """No answer, and the service, our account or this message can be the reason.
+
+        The message goes to the back of the queue without an attempt and the next one is tried. Once one is
+        answered, the messages before it were the reason and get their attempt. When several fail in a
+        row it is the service or the account: the run ends and no message is blamed.
+        """
+        self._settle(message, 'retry', code, count=True)
+        self.suspects.append((message.pk, code))
+        if len(self.suspects) >= self.patience:
+            raise _Stop(code)
+
+    def _blame_suspects(self):
+        rows = MailReadState.objects.filter(pk__in=[pk for pk, _ in self.suspects], status='retry')
+        rows.update(attempts=F('attempts') + 1)
+        rows.filter(attempts__gte=conf.max_attempts()).update(status='gave_up')
+        self.suspects = []
+
+    def finish(self):
+        """No message is left. The service worked in this run, or nothing shows that it does."""
+        if self.suspects and not self.answered:
+            raise _Stop(self.suspects[-1][1])
+        self._blame_suspects()
 
     def one(self, pk):
         message = _loaded().filter(pk=pk).first()
@@ -224,6 +261,8 @@ class _Run:
         except ModelProblem as problem:
             if problem.attempt:
                 self._failed(message, problem.code)
+            if problem.unsure:
+                self._unsure(message, problem.code)
             if problem.stop:
                 raise _Stop(problem.code) from None
         except NotTheShape:
@@ -264,9 +303,12 @@ def run(model=None) -> MailReadRun:
         going = _Run(row, user, model, limits)
         for pk in candidates():
             going.one(pk)
+        going.finish()
         outcome, reason = 'ok', ''
     except _Stop as stop:
         outcome, reason = stop.outcome, stop.code
+        if is_limit(reason) and going.answered:
+            going.finish()
     except Exception as error:
         logger.error('mail_to_crm: the run failed with %s', type(error).__name__)
         outcome, reason = 'error', f'error_{type(error).__name__}'[:40]
@@ -280,4 +322,4 @@ def run(model=None) -> MailReadRun:
 
 def try_again() -> int:
     """Give the messages that failed too often another chance. Returns how many."""
-    return MailReadState.objects.filter(status='gave_up').update(status='retry', attempts=0)
+    return MailReadState.objects.filter(status='gave_up').update(status='retry', reason='', attempts=0)
