@@ -12,13 +12,11 @@ from mail_to_crm.tests.fake import FakeModel, about, answer, case, note, task
 
 # None of these is caught by a word list, and none has to be.
 SENTENCES = [
-    'Wir kündigen zum 31. März.',
-    'Wir haben uns auf 12.000 pro Zone geeinigt.',
-    'We agreed on twelve thousand per zone.',
-    'It is 12,000 per zone per year.',
+    'Wir sind ab dem 31. März nicht mehr dabei.',
+    'Wir haben uns auf zwölftausend geeinigt.',
     'We commit for three years until 2029.',
     'Please switch the music off for good from May.',
-    'ขอไม่ใช้บริการต่อค่ะ',
+    'สิ้นเดือนนี้พอแล้วค่ะ',
     'Please remove Ben from your list.',
     'We open a second pool in spring.',
 ]
@@ -51,7 +49,7 @@ def test_the_question_is_asked_about_every_mail():
 @pytest.mark.parametrize('said, topic', [('cancel_or_end', 'renewal'), ('fewer_zones', 'renewal'),
                                          ('contract_terms', 'renewal'), ('price', 'sales'), ('unsure', 'unclear')])
 def test_everything_but_a_plain_no_opens_a_case(ready, mail, said, topic):
-    sentence = 'Wir kündigen zum 31. März.'
+    sentence = 'Wir sind ab dem 31. März nicht mehr dabei.'
     mail(sentence)
     run = read(money_or_contract=about(said, 'They leave at the end of March.', sentence), notes=[note('A date.', sentence)])
     assert (run.cases_opened, run.changes_applied, run.changes_waiting) == (1, 0, 1)

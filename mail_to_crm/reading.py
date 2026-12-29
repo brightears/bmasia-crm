@@ -5,8 +5,10 @@ So nothing here depends on the model behaving. It has no tools, it sees labels (
 never an ID, and its answer is data that is checked piece by piece. A finding is kept only when
 its words stand in the mail exactly as quoted. What may change is decided by agent_inbox. On top of
 that, every note and task waits for a person: nothing can check that its words say what the quote
-says. And the model has to say of each mail whether it is about cancelling, prices or terms; unless
-that is a plain "no", somebody gets a case. The word lists below only add cases, they allow nothing.
+says, and so does every job title and department. And the model has to say of each mail whether it is
+about cancelling, prices or terms; unless that is a plain "no" and the words of the mail agree, somebody
+gets a case and nothing of a customer's mail changes by itself. The word lists below only add cases and
+clicks, they allow nothing.
 """
 from __future__ import annotations
 
@@ -20,10 +22,11 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.utils import timezone
 
-from agent_inbox.policy import OPEN_DEAL_STAGES
+from agent_inbox.policy import CLICK_BECAUSE_MAX, OPEN_DEAL_STAGES
 from agent_inbox.validation import has_control, quote_occurs_in
 from case_routing.policy import TOPICS
 from crm_app.models import Opportunity, Task
+from mail_capture.parse import BODY_FLAGS, FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST
 from mail_to_crm.blanking import REMOVED, blank, visible
 from mail_to_crm.screening import is_domain_of
 
@@ -31,6 +34,7 @@ PROMPT_VERSION = 'mail-2'
 MAX_CONTACTS, MAX_DEALS, MAX_ITEMS = 15, 10, 8
 QUOTE_MIN, QUOTE_MAX = 6, 500
 CONTACT_FIELDS = ('name', 'email', 'phone', 'mobile', 'title', 'department')
+FREE_WORDS = frozenset({'title', 'department'})  # any sentence fits in here, also one about money
 SAME_STAGE = 'unchanged'
 URGENCIES = ('low', 'medium', 'high')  # never 'urgent': that would email somebody at once
 TASK_TYPES = tuple(value for value, _ in Task.TASK_TYPE_CHOICES)
@@ -196,20 +200,26 @@ _CANCEL = re.compile(
     r"\bcancel\w*|\bterminat\w*|\bdiscontinu\w*|\bnon-?renewal|\bunsubscrib\w*"
     r"|\b(?:not|n[o']t|don.t|won.t|no longer)\b[^.\n]{0,30}\b(?:renew\w*|continue|extend|need (?:the|your) (?:service|music))"
     r"|\b(?:stop|end|close|quit|leave|suspend)\w*\b[^.\n]{0,20}\b(?:service|subscription|contract|account|agreement|licen[cs]e)s?\b"
-    r'|ยกเลิก|ไม่ต่อสัญญา|เลิกใช้|หยุดใช้บริการ', re.IGNORECASE)
+    r'|\b(?:ge)?kündig\w*|\babbestell\w*|\babzubestellen|\bstornier\w*|\bbeend(?:en|et|igen|igt)\b|\bvertragsende\b'
+    r'|\bnicht (?:mehr |weiter )?(?:verlänger\w*|weiterführen|fortsetzen|fortführen)|\brésili\w*|\brescind\w*'
+    r'|ยกเลิก|ไม่ต่อ(?:สัญญา|อายุ)|เลิกใช้|เลิกสัญญา|หยุดใช้บริการ|ไม่ใช้บริการ', re.IGNORECASE)
 _APPOINTMENT = re.compile(r'\b(?:meeting|call|appointment|visit|training)\b', re.IGNORECASE)
 _SERVICE = re.compile(r'\b(?:service|contract|subscription|music|account|agreement|renew\w*|zones?|licen[cs]e)\b', re.IGNORECASE)
 _INVOICE = re.compile(r'\b(?:invoic\w*|payments?|paid|unpaid|refund\w*|credit notes?|receipts?|overdue|purchase orders?|withholding tax|vat)\b'
+                      r'|\brechnung(?:en|s\w*)?\b|\bzahlung\w*|\bbezahl\w*|\bgutschrift\w*|\büberweis\w*'
                       r'|ใบแจ้งหนี้|ชำระ|ใบเสร็จ|ใบกำกับภาษี|หัก ณ ที่จ่าย|โอนเงิน', re.IGNORECASE)
 _CURRENCY = r'(?:THB|USD|SGD|EUR|HKD|GBP|AUD|MYR|IDR|VND|PHP|baht|dollars?|euros?|บาท|US\$|S\$|HK\$|[$€£฿¥])'
-_AMOUNT = re.compile(rf'{_CURRENCY}\s?\d|\d[\d,.]*\s?(?:k|m)?\s?{_CURRENCY}|\b(?:pric\w*|discount\w*|fees?|costs?|budget|rates?)\b|ราคา|ส่วนลด',
-                     re.IGNORECASE)
-_CONTRACT = re.compile(r'\b(?:contract\w*|agreements?|renew\w*|notice period|terms (?:of|and))\b|สัญญา|ต่ออายุ', re.IGNORECASE)
+_AMOUNT = re.compile(rf'{_CURRENCY}\s?\d|\d[\d,.]{{0,15}}\s?(?:k|m)?\s?{_CURRENCY}|\b(?:pric\w*|discount\w*|fees?|costs?|budget|rates?)\b|ราคา|ส่วนลด'
+                     r'|\b(?:\d[\d,.]{2,12}|thousand|hundred|tausend|hundert) (?:per|a|an|each|every|pro|je|for each) \w'
+                     r'|\b(?:preis(?:e|en|es)?|rabatt\w*|kosten|gebühr\w*)\b', re.IGNORECASE)
+_CONTRACT = re.compile(r'\b(?:contract\w*|agreements?|renew\w*|notice period|terms (?:of|and))\b|\bvertr(?:ag|äge)\w*|\bverlänger\w*|\blaufzeit\w*|สัญญา|ต่ออายุ', re.IGNORECASE)
 _RECORDS = re.compile(r'\b(?:merg\w*|delet\w*|eras\w*|duplicate (?:record|contact|company|account)s?)\b|ลบข้อมูล', re.IGNORECASE)
 
 
 def says_cancel(text) -> bool:
-    return bool(_CANCEL.search(text)) and not (_APPOINTMENT.search(text) and not _SERVICE.search(text))
+    """Sentence by sentence, so that a cancelled meeting is no cancellation and does not cover up one either."""
+    return any(_CANCEL.search(one) and not (_APPOINTMENT.search(one) and not _SERVICE.search(one))
+               for one in re.split(r'[.!?\n]+', text))
 
 
 def case_topic_for(text) -> str:
@@ -288,6 +298,20 @@ WORDS_UNCHECKED = 'an AI wrote this from an email, and nothing can check that th
 
 NOT_PROVEN = 'it is not proven that the email comes from the address it names as its sender'
 OTHER_DOMAIN = 'the new address is not at a domain we know from this customer'
+FREE_WORDS_UNCHECKED = 'a job title or department can say anything'
+MONEY_IN_MAIL = 'the email speaks of cancelling, prices or the contract'
+NOT_SEEN = 'its reader may not have seen these words'
+SAID_NO = 'The AI saw nothing about cancelling, prices, invoices or the contract in this email, but its words speak of that.'
+NOT_ALL_READ = 'Part of this email is hidden, is missing in the stored text or was written by somebody else before. Please read the email itself.'
+
+
+def _reasons(*given):
+    """Why a person decides, in one text. The first reason counts most; those after it stand there while there is room."""
+    text = ''
+    for reason in dict.fromkeys(filter(None, given)):
+        longer = f'{text}; {reason}' if text else reason
+        text = longer if len(longer) <= CLICK_BECAUSE_MAX else text
+    return text
 
 
 class _Checker:
@@ -312,7 +336,8 @@ class _Checker:
         value = _value(row['field'], row['value'])
         if str(getattr(contact, row['field']) or '').strip().casefold() == value.casefold():
             raise _Drop('no_change')
-        return Change('field_update', 'contact', str(contact.pk), ((row['field'], value),), quote)
+        return Change('field_update', 'contact', str(contact.pk), ((row['field'], value),), quote,
+                      FREE_WORDS_UNCHECKED if row['field'] in FREE_WORDS else '')
 
     def new_contacts(self, row, quote):
         self._may_change(about_people=True)
@@ -322,7 +347,8 @@ class _Checker:
         if self.company.contacts.filter(email__iexact=dict(patch)['email']).exists():
             raise _Drop('no_change')
         doubt = '' if is_domain_of(dict(patch)['email'], self.company) else OTHER_DOMAIN
-        return Change('new_contact', 'contact', '', patch, quote, doubt)
+        free = FREE_WORDS_UNCHECKED if FREE_WORDS & dict(patch).keys() else ''
+        return Change('new_contact', 'contact', '', patch, quote, _reasons(doubt, free))
 
     def website(self, row, quote):
         self._may_change(about_people=True)
@@ -393,8 +419,10 @@ class _Checker:
         return CaseFinding(topic, summary, row['urgency'], quote)
 
 
-def _money_or_contract(given, cases, screened):
+def _money_or_contract(given, cases, screened, inbound):
     """The case for a mail about cancelling, prices or terms, or None after a plain "no".
+
+    A "no" is not believed when the customer's own subject or text has words of that kind.
 
     It opens whatever else is wrong with the answer: without a usable quote it stands without one.
     """
@@ -403,7 +431,8 @@ def _money_or_contract(given, cases, screened):
     except _Drop:
         given = {'answer': 'unsure', 'summary': '', 'quote': ''}
     if given['answer'] == 'no':
-        return None
+        topic = case_topic_for('\n'.join(screened.parts[1:])) if inbound else ''
+        return CaseFinding(topic, SAID_NO, 'medium', '') if topic else None
     topic, words = MONEY_OR_CONTRACT[given['answer']]
     try:
         quote = _checked_quote(given['quote'], screened)
@@ -428,14 +457,17 @@ def check(data, message, company, context, screened) -> Findings:
             except _Drop as reason:
                 found.dropped[str(reason)] += 1
                 continue
-            if isinstance(item, Change) and not screened.proven:
-                item = replace(item, click_because=NOT_PROVEN)
             kept = found.changes if isinstance(item, Change) else found.cases
             if item in kept:
                 found.dropped['twice'] += 1
             else:
                 kept.append(item)
-    about = _money_or_contract(data['money_or_contract'], found.cases, screened)
-    if about:
+    inbound, flags = message.direction == 'inbound', BODY_FLAGS & set(message.flags or ())
+    about = _money_or_contract(data['money_or_contract'], found.cases, screened, inbound)
+    if about and not (about.summary == SAID_NO and any(case.topic == about.topic for case in found.cases)):
         found.cases.insert(0, about)
+    if inbound and flags & {FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST}:
+        found.cases.append(CaseFinding('unclear', NOT_ALL_READ, 'medium', ''))
+    proven, others = '' if screened.proven else NOT_PROVEN, (MONEY_IN_MAIL if about and inbound else '', NOT_SEEN if flags else '')
+    found.changes = [replace(item, click_because=_reasons(proven, item.click_because, *others)) for item in found.changes]
     return found

@@ -250,12 +250,12 @@ class _Run:
         message = _loaded().filter(pk=pk).first()
         if message is None:
             return
-        screened = screening.screen(message, self.rules)
-        if screened.status != screening.READ:
-            self._screened_out(message, screened)
-            return
         codes = Counter(self.codes)
         try:
+            screened = screening.screen(message, self.rules)
+            if screened.status != screening.READ:
+                self._screened_out(message, screened)
+                return
             self._store(message, screened, self._ask(message, screened))
             self.in_a_row = 0
         except ModelProblem as problem:

@@ -22,7 +22,7 @@ from mail_capture.models import CompanyDomain
 from mail_capture.parse import Address, domain_in, is_internal, match_key, sender_is_proven
 from mail_capture.rules import SKIP_SYSTEM_LABELS, is_freemail, message_rule_action
 from mail_capture.snapshot import load_rules
-from mail_to_crm.blanking import blank, visible
+from mail_to_crm.blanking import blank, blank_under, visible
 
 READ, SKIPPED, FOR_PERSON = 'read', 'skipped', 'for_person'
 
@@ -32,14 +32,20 @@ _AUTOMATED_SENDER = re.compile(
 _AUTOMATED_SUBJECT = re.compile(
     r'^\s*(?:auto(?:matic)?[ -]?(?:reply|response|antwort)|out of (?:the )?office|undeliver(?:able|ed)|delivery status|mail delivery'
     r'|returned mail|failure notice|(?:accepted|declined|tentative|invitation|updated invitation|cancell?ed event)\s*:'
-    r'|read:|automatische (?:antwort|nachricht)|abwesenheit|nicht im (?:büro|haus)|unzustellbar|(?:zustellung|übermittlung) fehlgeschlagen'
+    r'|read:|automatische (?:antwort|nachricht)|abwesenheits(?:notiz|meldung|nachricht|benachrichtigung|assistent)'
+    r'|(?:abwesenheit|abwesend|nicht im (?:büro|haus))\s*(?:$|[:,(–-]|\d|(?:vom|von|bis|ab|am|wegen)\b)|unzustellbar|(?:zustellung|übermittlung) fehlgeschlagen'
     r'|(?:angenommen|abgelehnt|zugesagt|abgesagt|einladung|gelesen)\s*:|ตอบกลับอัตโนมัติ|ข้อความอัตโนมัติ|ไม่อยู่ที่ทำงาน)', re.IGNORECASE)
 _NEWSLETTER = re.compile(  # the footer of a mailing; not a client who wants to "unsubscribe from the service"
-    r'\bunsubscribe\b[^\n]{0,30}(?:\bhere\b|\blink\b|https?:|from (?:this|these|future) )|(?:click|tap|link)[^\n]{0,60}\bunsubscribe\b'
-    r'|^\W*unsubscribe\W*$|\bto unsubscribe\b[ ,:]*(?:please )?(?:click|reply|visit|follow)'
-    r'|\bopt[ -]out (?:of|from) (?:this|these|future|receiving)|view (?:this (?:email|message) )?in (?:your |a )?browser'
-    r'|manage (?:your )?(?:email )?preferences|\bhier\b[^\n]{0,20}\b(?:abmelden|abbestellen|austragen)\b'
-    r'|\bnewsletter\b[^\n]{0,40}\b(?:abmelden|abbestellen|austragen)\b|\b(?:abmelden|abbestellen|austragen)\b[^\n]{0,20}(?:\bhier\b|\bklick|https?:)'
+    r'\bunsubscribe(?: here\b|\b[^\n]{0,30}(?:\blink\b|https?:|from (?:this|these|future|our) '
+    r'(?:e-?mails?|mailings?|newsletters?|(?:mailing )?lists?|messages?|updates)\b))|(?:click|tap|link)[^\n]{0,60}\bunsubscribe\b'
+    r'|^[^\w\n]{0,10}unsubscribe[^\w\n]{0,10}$|\bto unsubscribe\b[ ,:]*(?:please )?(?:click|reply|visit|follow)'
+    r'|\bopt[ -]out (?:of|from) (?:receiving|(?:this|these|future|our) (?:e-?mails?|mailings?|newsletters?|(?:mailing )?lists?|messages?))\b|view (?:this (?:email|message) )?in (?:your |a )?browser'
+    r'|manage (?:your )?(?:email )?preferences'
+    # German: a line with nothing else, or the newsletter, the wish to leave it and a link in one line
+    r'|^[^\w\n]{0,10}(?:(?:hier|jetzt|newsletter|vom newsletter) (?:abmelden|abbestellen|austragen)|abmelden|abbestellen)[^\w\n]{0,10}$'
+    r'|\b(?:newsletter|verteiler|mailingliste|e-?mails?)\b[^\n]{0,60}\b(?:abmelden|abzumelden|abbestellen|abzubestellen|austragen|auszutragen|erhalten)\b'
+    r'[^\n]{0,30}(?:\bhier\b|\bklick\w*|https?:)'
+    r'|\bklick\w* [^\n]{0,60}\b(?:newsletter|verteiler|mailingliste|e-?mails?)\b[^\n]{0,30}\b(?:abmelden|abzumelden|abbestellen|abzubestellen|austragen)\b'
     r'|(?:im|in ihrem) browser (?:ansehen|anzeigen|öffnen)|ยกเลิกการรับ(?:ข่าวสาร|อีเมล|จดหมาย)|เลิกรับข่าวสาร', re.IGNORECASE | re.MULTILINE)
 _CONFIDENTIAL_SUBJECT = re.compile(
     r'\b(?:salar(?:y|ies)|payroll|pay ?slips?|wages?|bonus(?:es)?|(?-i:HR)|human resources|employment (?:contract|agreement|offer)'
@@ -47,22 +53,23 @@ _CONFIDENTIAL_SUBJECT = re.compile(
     r'|leave request|medical certificate|job application|curriculum vitae|recruitment|work permit'
     r'|shareholders?|dividends?|company valuation|exit (?:share|package)|sale of the company|share transfer'
     r'|bank statements?|online banking|e-?banking|bank loan|credit facility'
-    r'|password|passcode|(?:verification|security|login|access|one[- ]time) codes?|otp'
-    r'|passwor(?:t|te)|kennwort|zugangsdaten|(?:bestätigungs|sicherheits|zugangs)codes?|kontoauszug|kontoauszüge|darlehen'
+    r'|password|passcode|(?:verification|one[- ]time) codes?|otp'
+    r'|passwor(?:t|te)|kennwort|bestätigungscodes?|kontoauszug|kontoauszüge|darlehen'
     r'|geh(?:a|ä)lt(?:er|s\w*)?|lohn(?:abrechnung\w*|erhöhung|zahlung)?|arbeits(?:vertrag\w*|verhältnis\w*|zeugnis|unfähigkeit\w*)'
-    r'|kündigung meine[rs] stelle|abmahnung|abfindung|krank(?:meldung|schreibung)|urlaubsantrag|elternzeit|bewerbung|lebenslauf'
+    r'|kündigung meine[rs] stelle|abmahnung|abfindung|krank(?:meldung|schreibung)|urlaubsantrag|elternzeit|bewerbung(?! um musik)|lebenslauf'
     r'|gesellschafter\w*|dividenden?|firmenverkauf|unternehmenswert)\b'
     r'|เงินเดือน|สลิปเงินเดือน|ลาออก|สัญญาจ้าง|ใบลา|ผู้ถือหุ้น|เงินปันผล|รหัสผ่าน|ใบอนุญาตทำงาน', re.IGNORECASE)
 _CONFIDENTIAL_BODY = re.compile(
-    r'\b(?:salar(?:y|ies)|payroll|pay ?slips?|I (?:hereby |am |have |will |want to |would like to )?resign(?:ed|ing)?|(?:quit|leave) my job'
+    r'\b(?:salar(?:y|ies)(?! surveys?)|my (?:pay|wages?)|payroll|pay ?slips?|I (?:hereby |am |have |will |want to |would like to )?resign(?:ed|ing)?|(?:quit|leave) my job'
     r'|employment (?:contract|agreement)|letter of resignation|severance pay|disciplinary (?:action|hearing)'
     r'|shareholders? (?:agreement|meeting|loan)|exit (?:share|package)|sale of the company'
     r'|(?:passport|id card) (?:scan|copy|photo)|(?:scan|copy|photo) of (?:my|your|his|her|their|the) (?:passport|id card)'
-    r'|medical (?:certificate|reports?|records?)|sick note|(?:my|his|her|their) diagnosis|diagnosed with'
+    r'|medical (?:certificate|reports?|records?(?! (?:archive|room|office|department|area)))|sick note|(?:my|his|her|their) diagnosis|diagnosed with'
     r'|(?:mein|dein|ihr|sein|unser)e?s? (?:gehalt|gehälter|lohn)|gehalts\w+|gehaltserhöhung|lohn(?:abrechnung\w*|erhöhung)|arbeits(?:vertrag\w*|verhältnis\w*|unfähigkeit\w*)'
-    r'|kündige (?:hiermit )?(?:meine stelle|meinen job|meine anstellung)|abmahnung|abfindung|krank(?:meldung|schreibung|geschrieben)|gesellschafter(?:versammlung|vertrag|darlehen)'
+    r'|ich verdiene|kündige (?:hiermit )?(?:meine stelle|meinen job|meine anstellung)|(?:meine stelle|meinen job|meine anstellung) (?:\w+ ){0,2}(?:ge)?kündig\w*'
+    r'|kündig\w*[^.\n]{0,60}\bletzte[rn]? arbeitstag|letzte[rn]? arbeitstag[^.\n]{0,60}kündig\w*|abmahnung|abfindung|krank(?:meldung|schreibung|geschrieben)|gesellschafter(?:versammlung|vertrag|darlehen)'
     r'|(?:reisepass|ausweis)kopie|(?:kopie|scan) (?:meines|seines|ihres|des) (?:reisepass|ausweis|personalausweis)\w*|ärztliches? \w+)\b'
-    r'|เงินเดือน|สลิปเงินเดือน|หนังสือลาออก|(?:ขอ|จะ|ดิฉัน|ผม)ลาออก|ลาออกจากงาน|ใบลา(?:ป่วย|ออก|พัก)|ลาป่วย|ใบรับรองแพทย์|สัญญาจ้างงาน|ผู้ถือหุ้น|เงินปันผล', re.IGNORECASE)
+    r'|เงินเดือน|สลิปเงินเดือน|หนังสือลาออก|(?:ขอ|จะ|ดิฉัน|ผม)ลาออก|ลาออกจากงาน|ใบลา(?:ป่วย|ออก|พัก)|ลาป่วย|ขอหยุดงาน|ขอลา(?:งาน|กิจ|พักร้อน)|ค่าจ้างเดือน|ใบรับรองแพทย์|สัญญาจ้างงาน|ผู้ถือหุ้น|เงินปันผล', re.IGNORECASE)
 _FORWARD_SUBJECT = re.compile(r'^\s*(?:fwd?|wg|tr|rv|i|ส่งต่อ)\s*[:：]', re.IGNORECASE)
 _FORWARD_BODY = re.compile(
     r'^[ \t>*]*(?:-{2,}\s*(?:Forwarded message|Weitergeleitete Nachricht|ข้อความที่ส่งต่อ|Message transféré|Mensaje reenviado)\s*-{2,}'
@@ -316,7 +323,9 @@ def screen(message, rules: Rules) -> Screened:
     if message.direction == 'inbound':
         name = ' '.join(visible(message.from_name).split())
         sender = f'{name} <{message.from_address}>' if name else message.from_address
-    text = blank('\n'.join([*([f'From: {sender}'] if sender else []), f'Subject: {subject}', '', body]))
+    if len(body) > BODY_MAX:
+        return Screened(FOR_PERSON, 'too_long')
+    text = blank('\n'.join([*([f'From: {sender}'] if sender else []), f'Subject: {subject}', '', blank_under(subject, body)]))
     if len(text) > BODY_MAX:
         return Screened(FOR_PERSON, 'too_long')
     known = message.direction == 'outbound' or is_known_sender(message, company)

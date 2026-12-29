@@ -29,7 +29,7 @@ QUOTE_MUSIC = 'The music in the lobby has stopped since this morning.'
 def full_answer():
     return answer(
         contact_changes=[contact_change('mobile', '+66 2 111 2222', QUOTE_PHONE)],
-        new_contacts=[new_contact('Ben Placeholder', 'ben.placeholder@riverside.example.com', QUOTE_BEN, title='chief engineer')],
+        new_contacts=[new_contact('Ben Placeholder', 'ben.placeholder@riverside.example.com', QUOTE_BEN)],
         cases=[case('technical', 'The music in the lobby has stopped.', QUOTE_MUSIC, 'high')])
 
 
@@ -51,7 +51,7 @@ def test_from_a_stored_message_to_a_change_a_waiting_change_and_a_case(ready, pe
     assert (run.changes_applied, run.changes_waiting, run.cases_opened) == (2, 1, 1), run.codes
     ann.refresh_from_db()
     assert ann.mobile == '+6621112222'
-    assert Contact.objects.get(name='Ben Placeholder').title == 'chief engineer'
+    assert Contact.objects.get(name='Ben Placeholder').company == company
     waiting = ChangeProposal.objects.get(status='proposed')
     assert waiting.wait_code == 'needs_click' and waiting.patch == {'mobile': '+6623334444'}
     assert Contact.objects.get(name='Carl Specimen').mobile == ''
