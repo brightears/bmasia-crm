@@ -10,7 +10,7 @@ Never log in with a password written down in this repository, and don't ask for 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" "https://bmasia-crm.onrender.com/healthz/"
 ```
-Expected: 200. This only says that the backend is up, not which version runs.
+Expected: 200. This only says that the backend is up. Open the same address to see which commit it runs (`commit`).
 
 ### 2. Login Is Required
 ```bash

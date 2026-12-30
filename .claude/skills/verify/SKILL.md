@@ -65,7 +65,7 @@ different details.
 ## 4. On the live CRM, after Norbert merges
 
 1. Wait until the deploys of both services are live in Render (ids in `.claude/rules/deployment.md`).
-   `https://bmasia-crm.onrender.com/healthz/` only says that the backend is up, not which version runs.
+   `https://bmasia-crm.onrender.com/healthz/` says that the backend is up and, in `commit`, which commit it runs.
 2. Open the changed page on https://bmasia-crm-frontend.onrender.com. If it needs a sign-in, ask Norbert
    to sign in. Never use a login written down in this repository.
 3. Only look. Don't create, change, send or delete a real record as a test unless Norbert said so.
