@@ -22,7 +22,7 @@ from mail_to_crm.claude_model import PRICES, REGIONS, ClaudeModel, ModelProblem,
 from mail_to_crm.handover import HandoverStopped, hand_over
 from mail_to_crm.models import MailReadRun, MailReadState
 from mail_to_crm.reading import PROMPT_VERSION, SCHEMA, SYSTEM, NotTheShape, check, context_for, model_input
-from mail_to_crm.summary import ATTACHMENT, LIMIT, limit_code, weight_of, write_summary
+from mail_to_crm.summary import ATTACHMENT, LIMIT, limit_code, remember_named, weight_of, write_summary
 
 logger = logging.getLogger(__name__)
 
@@ -237,18 +237,23 @@ class _Run:
             if conf.account_problems(conf.reader_account()):
                 raise _Stop('account_not_allowed')
             limited = not (now.known_sender and now.proven)  # anybody can write a known address as the sender
+            letter = screening.attachment_code(fresh, now.parts[2])
             if findings.cases and limited and self._over_the_limit(fresh, now.company):
                 if findings.changes:
                     self.codes['limit_held_changes'] += len(findings.changes)
-                self._settle(fresh, 'for_person', limit_code(findings.cases))
+                code = limit_code(findings.cases)
+                if letter == 'attachment_contract' and 'contract' not in code:
+                    code = 'limit_attachment_contract'
+                self._settle(fresh, 'for_person', code)
                 return
             passed = hand_over(self.user, fresh, now.company, now, findings, self.run.model)
             self.codes += passed.codes
             self.codes.update({f'dropped_{code}': count for code, count in findings.dropped.items()})
             self._save(**passed.counts, findings_dropped=sum(findings.dropped.values()))
             caused_a_case = passed.counts['cases_opened'] or passed.counts['cases_updated']
-            # A case brings somebody to this mail. Without one, a letter in an attachment would go unseen.
-            letter = '' if caused_a_case else screening.attachment_code(fresh, now.parts[2])
+            # A case brings somebody to this mail, but perhaps about something else than a cancellation in an attachment.
+            if caused_a_case and letter != 'attachment_contract':
+                letter = ''
             self._settle(fresh, 'for_person' if letter else 'done', letter or passed.reason,
                          unknown_sender_at=now.company.pk if caused_a_case and limited else None)
 
@@ -341,13 +346,18 @@ class _Run:
                 if not conf.enabled() or conf.account_problems(conf.reader_account()):
                     return
                 self._too_old()
-                self.codes.update(write_summary(self.user, self.run, self.forgotten))
+                told, named = write_summary(self.user, self.run, self.forgotten)
+                self.codes.update(told)
         except _Stop:
             self._undone(codes)
         except Exception as error:
             logger.error('mail_to_crm: the daily summary failed with %s', type(error).__name__)
             self._undone(codes)
             self.codes['daily_summary_failed'] += 1
+        else:
+            failed = remember_named(named)
+            if failed:
+                self.codes['entry_not_marked'] += failed
 
     def one(self, pk):
         message = _loaded().filter(pk=pk).first()

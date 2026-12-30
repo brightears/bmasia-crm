@@ -19,6 +19,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from agent_inbox.message_ids import canonical_message_id
@@ -42,6 +43,7 @@ LIMIT = 'limit_'  # how the reason codes of mail over a limit begin
 ATTACHMENT = 'attachment'  # how the reason codes of mail with a letter in an attachment begin (screening.attachment_code)
 COUNTED = 'no_text_no_company'  # mail with this reason is counted, not listed
 SENDERS_LISTED = 20
+SENDERS_OLDEST = 5  # one place in so many goes to the oldest entries of each kind, or steady spam would hide them for good
 SENDERS_CODE = 'unknown_senders_counted'  # on the run that counted them last
 FORGOTTEN_CODE = 'too_old_failed_named'  # on the run that named the messages in runner._too_old it cannot remember
 FORGOTTEN_LISTED = 20
@@ -62,6 +64,8 @@ IMPORTANT = {
                                 'AN INVOICE OR A PAYMENT',
     'attachment_contract': f'{_IN_ATTACHMENT}; its name is about CANCELLING, RENEWING OR CHANGING A CONTRACT OR SERVICE',
     'attachment_money': f'{_IN_ATTACHMENT}; its name is about PRICES, NEW BUSINESS, AN INVOICE OR A PAYMENT',
+    'limit_attachment_contract': f'{_OVER}, and the name of an attachment, which nobody has read, is about CANCELLING, '
+                                 'RENEWING OR CHANGING A CONTRACT OR SERVICE',
     'limit_not_sure': f'{_OVER}, and it is NOT CLEAR WHETHER IT IS ABOUT CANCELLING, PRICES OR CONTRACT TERMS',
     'limit_money': f'{_OVER}, about PRICES, NEW BUSINESS, AN INVOICE OR A PAYMENT',
 }
@@ -209,7 +213,11 @@ def _unknown_senders(run) -> _Senders:
                                  f'Entry {row.pk} in the list of unmatched senders.', (row.pk, keys)))
     lines.sort(key=lambda one: one[0])
     found.left_out = max(0, len(lines) - SENDERS_LISTED)
-    lines = lines[:SENDERS_LISTED]
+    if found.left_out:
+        kinds = [[line for line in lines if line[0] == place] for place in range(3)]
+        oldest = [line for kind in kinds for line in kind[::-1][:SENDERS_LISTED // SENDERS_OLDEST]]
+        newest = [line for line in lines if line not in oldest][:SENDERS_LISTED - len(oldest)]
+        lines = [line for line in lines if line in oldest or line in newest]
     found.urgent = any(place == 0 for place, *_ in lines)
     found.first = [line for place, line, _ in lines if place < 2]
     found.last = [line for place, line, _ in lines if place == 2]
@@ -217,11 +225,25 @@ def _unknown_senders(run) -> _Senders:
     return found
 
 
-def _remember_named(named):
-    """Mark in the entries which mail a summary has named. ``update`` leaves updated_at alone: this is no new mail."""
-    keys_of = dict(named)
-    for row in UnmatchedSender.objects.select_for_update().filter(pk__in=keys_of).order_by('pk'):
-        keys = keys_of[row.pk]
+def remember_named(named) -> int:
+    """Mark in the entries which mail a summary has named. Returns how many could not be marked.
+
+    Call it when the summary is stored, outside its transaction. Capture and purge lock messages and entries in either
+    order, so nothing here may hold a lock on both, nor on two entries. An entry without its mark is named once more."""
+    failed = 0
+    for pk, keys in named:
+        try:
+            with transaction.atomic():
+                _mark(pk, keys)
+        except Exception as error:
+            logger.error('mail_to_crm: entry %s could not be marked as named: %s', pk, type(error).__name__)
+            failed += 1
+    return failed
+
+
+def _mark(pk, keys):
+    """``update`` leaves updated_at alone: this is no new mail. Mail that came meanwhile is not in ``keys``."""
+    for row in UnmatchedSender.objects.select_for_update().filter(pk=pk):
         samples = [{**one, 'told': True} if one.get('k') in keys else one for one in row.samples or () if isinstance(one, dict)]
         # Mail whose subject is not kept gets a mark without a subject; an older one of these is not needed any more.
         there = {one.get('k') for one in samples}
@@ -245,14 +267,14 @@ def _forgotten_lines(run, forgotten) -> list:
         [f'- {more} more like these.'] if more > 0 else [])
 
 
-def write_summary(user, run, forgotten=()) -> Counter:
+def write_summary(user, run, forgotten=()) -> tuple:
     """Open or add to today's case when there is something to tell. Call it inside a transaction.
 
     ``forgotten``: IDs of messages that grew too old and could not be remembered (runner._too_old).
-    Returns the codes for the run, or an empty Counter when nothing was written."""
+    Returns the codes for the run and what remember_named has to mark; both are empty when nothing was written."""
     company = conf.summary_company()
     if company is None:
-        return Counter()
+        return Counter(), []
     # The filter on the message leaves out rows whose message is gone.
     unreported = MailReadState.objects.filter(
         status__in=OPEN_STATUSES, reported_at__isnull=True, message__sent_at__isnull=False,
@@ -264,10 +286,10 @@ def write_summary(user, run, forgotten=()) -> Counter:
     matter = f'{MAIL_SUMMARY}{today.isoformat()}'
     cases = RoutedCase.objects.filter(company_ref=company.pk, matter_key=matter)
     if not important and cases.exists() and not cases.filter(open_key__isnull=False).exists():
-        return Counter()  # today's case is closed already; the rest can wait until tomorrow
+        return Counter(), []  # today's case is closed already; the rest can wait until tomorrow
     chosen = _chosen(waiting, LENGTH - sum(len(line) + 1 for line in [*senders.first, *senders.last, *forgotten]), codes)
     if not (chosen or counted or senders.addresses or senders.named or forgotten):
-        return Counter()
+        return Counter(), []
     more = waiting.count() - len(chosen)
     lines = [*(line for state, line in chosen if state.reason in IMPORTANT), *senders.first,
              *(line for state, line in chosen if state.reason not in IMPORTANT), *senders.last, *forgotten]
@@ -295,16 +317,15 @@ def write_summary(user, run, forgotten=()) -> Counter:
         summary='\n\n'.join(part for part in parts if part), source=CaseSource('agent', f'{matter}:{run.pk}'),
         matter_key=matter, priority='high' if important else 'medium', different_topic='same_matter')
     if result.outcome not in ('opened', 'updated'):
-        return Counter()
+        return Counter(), []
     told = {}
     for state in [*(state for state, _ in chosen), *counted]:
         told.setdefault(weight_of(state.reason), []).append(state.pk)
     for weight, pks in told.items():
         MailReadState.objects.filter(pk__in=pks).update(reported_at=timezone.now(), reported_weight=weight)
-    _remember_named(senders.named)
     codes['daily_summary'] = 1
     if senders.counting and (senders.addresses or senders.named):
         codes[SENDERS_CODE] = senders.addresses
     if forgotten:
         codes[FORGOTTEN_CODE] = 1
-    return codes
+    return codes, senders.named

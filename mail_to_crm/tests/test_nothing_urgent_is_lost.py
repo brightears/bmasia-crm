@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
+from django.db import DatabaseError, connection
 from django.test import override_settings
 from django.utils import timezone
 
@@ -332,3 +333,89 @@ def test_the_counts_stay_once_a_day(ready, mailbox):
     queued('two@elsewhere.example.com', 'Hello')
     runner.run(NoModel())
     assert CaseEvidence.objects.count() == 1 and MailReadRun.objects.filter(codes__has_key=summary.SENDERS_CODE).get() == first
+
+
+# ------------------------------------------------------------------ second review
+
+STOPPED = 'The music in the lobby has stopped.'
+CONTRACT_PDF = {**PDF, 'filename': 'Cancellation.pdf'}
+
+
+@pytest.mark.parametrize('attachment, listed', [(CONTRACT_PDF, True), (PDF, False), ({**PDF, 'filename': 'Invoice-12.pdf'}, False)])
+def test_a_case_about_something_else_does_not_hide_a_cancellation(ready, mail, attachment, listed):
+    message = mail(STOPPED, sender=STRANGER, sender_name='Stranger', attachments=[attachment])
+    run = runner.run(FakeModel(answer(cases=[case('technical', 'No music in the lobby.', STOPPED)])))
+    state = MailReadState.objects.get()
+    assert run.cases_opened == 1 and state.unknown_sender_at is not None  # it still counts for the limits
+    assert (state.status, state.reason) == (('for_person', 'attachment_contract') if listed else ('done', state.reason))
+    assert summaries().count() == int(listed)
+    if listed:
+        assert 'CANCELLING' in lines()[0] and f'Message {message.pk}.' in lines()[0]
+        assert summaries().get().ticket.priority == 'high'
+    assert runner.run(NoModel()).calls == 0
+
+
+@pytest.mark.parametrize('attachment, listed', [(CONTRACT_PDF, True), (PDF, False)])
+def test_a_limit_does_not_hide_a_cancellation(ready, mail, attachment, listed):
+    technical = answer(cases=[case('technical', 'No music in the lobby.', STOPPED)])
+    with override_settings(MAIL_TO_CRM_UNKNOWN_PER_COMPANY='1'):
+        mail(STOPPED, sender=STRANGER, sender_name='Stranger')
+        mail(STOPPED, sender=STRANGER, sender_name='Stranger', attachments=[attachment])
+        run = runner.run(FakeModel(technical, technical))
+        assert run.cases_opened == 1 and run.messages_for_person == 1 and len(lines()) == 1
+        assert ('CANCELLING' in lines()[0]) is listed and 'over the daily limit' in lines()[0]
+        assert summaries().get().ticket.priority == ('high' if listed else 'medium')
+        assert runner.run(NoModel()).calls == 0
+
+
+@pytest.mark.parametrize('old, spam', [
+    ('Invoice 12', 'Invoice 99'), ('Please cancel our contract', 'We cancel'), ('Invoice 12', 'We cancel')])
+def test_steady_spam_does_not_keep_an_old_entry_from_being_named(ready, mailbox, old, spam):
+    waits = queued('one@elsewhere.example.com', old)
+    UnmatchedSender.objects.filter(pk=waits.pk).update(last_seen=timezone.now() - timedelta(days=20))
+    rows = [queued(f'spam-{number}@elsewhere.example.com', spam) for number in range(summary.SENDERS_LISTED + 5)]
+    runner.run(NoModel())
+    assert f'Entry {waits.pk}' in text() and f'Entry {rows[-1].pk}' in text()
+    assert len(lines()) == summary.SENDERS_LISTED and '6 more entries' in text()
+
+
+def test_mail_that_arrives_while_the_summary_is_written_is_not_marked(ready, mailbox, monkeypatch):
+    row = queued('one@elsewhere.example.com', 'Please cancel our contract')
+    group = shared('two@group.example.com', 'Hello')
+    real = summary.open_or_update_case
+
+    def meanwhile(**kwargs):
+        writes_again(row, 'We cancel, second letter')
+        writes_again(group, 'Hello again')
+        return real(**kwargs)
+
+    monkeypatch.setattr(summary, 'open_or_update_case', meanwhile)
+    runner.run(NoModel())
+    monkeypatch.setattr(summary, 'open_or_update_case', real)
+    row.refresh_from_db()
+    assert [bool(one.get('told')) for one in row.samples] == [True, False]
+    tomorrow(monkeypatch)
+    runner.run(NoModel())
+    for one in (row, group):
+        assert CaseEvidence.objects.filter(summary__contains=f'Entry {one.pk}').count() == 2
+
+
+def test_entries_are_marked_one_by_one_after_the_summary_is_stored(ready, mailbox, monkeypatch):
+    """Capture locks messages and entries in either order, so the summary must never hold a lock on both."""
+    rows = [queued(f'sender-{number}@elsewhere.example.com', 'Please cancel our contract') for number in range(2)]
+    outside, depths, real = len(connection.savepoint_ids), [], summary._mark
+
+    def broken_once(pk, keys):
+        depths.append(len(connection.savepoint_ids))
+        assert CaseEvidence.objects.count() == 1
+        if pk == rows[0].pk:
+            raise DatabaseError('lobby')
+        real(pk, keys)
+
+    monkeypatch.setattr(summary, '_mark', broken_once)
+    run = runner.run(NoModel())
+    assert depths == [outside + 1] * 2 and run.outcome == 'ok'
+    assert run.codes['daily_summary'] == 1 and run.codes['entry_not_marked'] == 1
+    monkeypatch.setattr(summary, '_mark', real)
+    runner.run(NoModel())  # at worst one is named twice; none is lost
+    assert [CaseEvidence.objects.filter(summary__contains=f'Entry {row.pk}').count() for row in rows] == [2, 1]
