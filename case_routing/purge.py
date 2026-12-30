@@ -29,10 +29,20 @@ DELETED_LINE = '- An email that has been deleted since.'
 
 
 def _message_of(ref):
-    """The message a reference points to: without brackets, without ``#topic``, the domain in small letters."""
+    """The message a reference points to: without brackets, without ``#topic``, the domain in small letters.
+
+    Never longer than the reference, so that it fits the column of UnfinishedPurge: the capital I with a dot is
+    the one letter whose small form has two characters, so both ways to write it become the capital."""
     from case_routing.services import source_identity
     local, at, rest = source_identity('gmail', ref).partition('@')
-    return f"{local}{at}{rest.partition('#')[0]}".strip('<>')
+    domain = rest.partition('#')[0].replace('i\u0307', '\u0130')
+    return f'{local}{at}{domain}'.strip('<>')
+
+
+def _start_of(ref):
+    """What every way to write this reference begins with: the part before the domain."""
+    local, at, _ = ref.partition('@')
+    return local + at
 
 
 def _without(summary, ref) -> str:
@@ -47,7 +57,7 @@ def _without(summary, ref) -> str:
 def _drop_from_summaries(ref) -> int:
     from case_routing.models import CaseEvidence
     rows = CaseEvidence.objects.filter(source_system='agent', source_ref__startswith=MAIL_SUMMARY,
-                                       summary__icontains=MAIL_LINK + quote(ref, safe=''))
+                                       summary__icontains=MAIL_LINK + quote(_start_of(ref), safe=''))
     done = 0
     for pk, summary in rows.values_list('pk', 'summary'):
         shorter = _without(summary, ref)
@@ -64,8 +74,9 @@ def blank_evidence_of(refs) -> int:
     with transaction.atomic():
         found, listed = [], 0
         for ref in sorted({_message_of(ref) for ref in refs if ref}):
+            start = _start_of(ref)  # the database and Python do not agree on every capital letter in a domain
             rows = CaseEvidence.objects.filter(source_system='gmail').filter(
-                Q(source_ref__istartswith=ref) | Q(source_ref__istartswith=f'<{ref}'))
+                Q(source_ref__istartswith=start) | Q(source_ref__istartswith=f'<{start}'))
             found += [pk for pk, stored in rows.values_list('pk', 'source_ref') if _message_of(stored) == ref]
             listed += _drop_from_summaries(ref)
         done = CaseEvidence.objects.filter(pk__in=found).exclude(quote='', summary='', source_url='').update(

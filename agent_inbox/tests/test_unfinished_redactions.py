@@ -221,3 +221,12 @@ def test_removed_text_leaves_the_rest_and_other_mails(mails):
     assert left() == set(REFS[1:])
     row = Activity.objects.get(source_ref=REFS[0])
     assert row.summary == SECRET and not row.is_redacted and not RedactedSource.objects.exists()
+
+
+@pytest.mark.parametrize('ref', ['a@' + '\u0130' * 498, '<a@' + '\u0130' * 498 + '>', '\ud800' * 500, 'a@' + '\u0130' * 600],
+                         ids=['longest', 'in brackets', 'lone surrogates', 'too long'])
+def test_a_stored_reference_fits_its_column(ref):
+    redaction.on_mail_purging(source_refs=[ref])
+    stored = UnfinishedRedaction.objects.get().source_ref
+    assert len(stored) <= UnfinishedRedaction._meta.get_field('source_ref').max_length
+    assert redaction._canonical_ref('gmail', stored) == stored and redaction.is_redacted_source(stored)

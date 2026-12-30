@@ -253,7 +253,7 @@ the order 2, 3, 8, 1, 6, 4, 7, 5, 0. The same list is in `python manage.py gmail
 | 2 | bad arguments | none, nothing ran: a `--mailbox` that is unknown, not enabled or on `GOOGLE_CAPTURE_NEVER_MAILBOXES`, neither `--mailbox` nor `--all-mailboxes`, or a refused `--skip-once` | correct the command |
 | 3 | auth error | `auth_error`: authentication or permission refused | follow the hint (delegation entry, scope, service account id, Token Creator, API enabled); the next good token clears it |
 | 4 | temporary problem | `rate_limited`; `unavailable` (Gmail failing on everything, or the token endpoint unreachable); `deferred` (backing off after one of these; no Gmail call) | wait; a later run continues; `--check` shows the backoff time |
-| 5 | ok with failures | `ok_with_failures`: some messages failed or were parked | read Capture failures; see section 4 |
+| 5 | ok with failures | `ok_with_failures`: some messages failed or were parked, or old text could not be removed | read `error_summary` on the run. Messages: Capture failures and section 4. "old text not removed": section 7 |
 | 6 | needs attention | `needs_attention`: the mailbox stopped (section 4) | see section 4 |
 | 7 | busy | `busy`: another run holds the mailbox's lease | wait for it to finish |
 | 8 | not configured | none: capture is on but cannot run (`CAPTURE_INTERNAL_DOMAINS` unsound, no mailbox enabled, credentials mode off or invalid) | fix the setting named |
@@ -397,15 +397,21 @@ other value **nothing is deleted**; `manage.py check` and most other commands th
 - **The clock** is the date of the email as Gmail knows it, not the day it was captured. So a backfill does not keep
   old text for longer. For an email with a date in the future, the day of capture counts.
 - **What goes:** the stored text, and the full copy of it in the CRM's activities, in the same transaction.
-- **What stays:** sender, recipients, subject, dates, names of attachments, links, and short quotes that a suggested
-  change or a case rests on. To remove those as well, delete the message (section 2).
+- **What stays with the message and the activity:** sender, recipients, subject, dates, names of attachments, and links.
+- **What stays in suggested changes,** also in those that still wait or were refused: the short quote and the proposed
+  values, for example a phone number from the email.
+- **What stays in cases:** the short quote and the summary that the AI wrote.
+- To remove quotes and case summaries as well, delete the message (section 2).
+- **Not covered:** an activity that somebody records after the text has gone, with the words of the email in it, keeps
+  its body. Only activities that exist when the text goes are emptied.
 - **It does not come back:** the text is not fetched again, and text that is too old already is not fetched at all.
   The mail reader does not read such a message. One it had not read before is named in the daily summary.
 - Set it higher than `MAIL_TO_CRM_MAX_AGE_DAYS`, or text goes before the reader has read it.
 - A confirmed headers-only rule removes the copies in the activities too, at once.
 
-Every capture run removes the text of up to 500 messages. The command removes all of it, **also while capture is
-switched off**, and makes no Gmail call:
+A capture run removes the text of up to 500 messages when it starts. A dry run does not, and neither does a run that
+does not read the mailbox: `disabled`, `busy`, `deferred` or `needs_attention`. So a mailbox that is stopped for long
+needs the command. It removes all of the text, **also while capture is switched off**, and makes no Gmail call:
 
 ```
 python manage.py expire_mail_text --dry-run
@@ -414,6 +420,12 @@ python manage.py expire_mail_text
 
 It prints counts only, and leaves a row under "Capture purges" with the reason "Queue expiry" and the number of
 texts. `open=` is what is left; after a run that is 0, unless a message was in use at that moment.
+
+If a capture run cannot remove old text, it still reads new mail. `error_summary` then says "old text not removed" with
+the class of the error, `errors` is at least 1, and a run that would be `ok` ends as `ok_with_failures` (exit 5). A run
+that ends as `partial` or `resync_needed` still exits with 0, so read `error_summary` there. Each run tries the same
+messages again; run the command to see the error.
+
 Nothing starts this command by itself. Set the variable on every service that runs a capture command or the reader.
 
 The database backups of the host still hold the text until they expire.

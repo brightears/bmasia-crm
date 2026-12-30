@@ -29,7 +29,9 @@ Guarantees (research/11 B.7 "Idempotency and ordering", plus the PR-A review):
   (a private label added during the gap is enforced) and drops copies Gmail
   no longer lists there.
 * Text older than ``CAPTURE_BODY_RETENTION_DAYS`` is removed at the start of a
-  run (``purge.expire_bodies``) and never fetched again.
+  run (``purge.expire_bodies``) and never fetched again. When that fails the
+  run goes on: it counts an error, names it in ``error_summary`` and ends
+  ``ok_with_failures`` instead of ``ok``.
 * Gmail's clock: retention, the queue expiry and the conversation clocks use
   Gmail's internal date. Direction comes from Gmail's SENT label.
 * ``dry_run`` reads the mailbox and writes only its ``CaptureRun`` and
@@ -479,6 +481,7 @@ class _Runner:
         self.current_gid = ''         # the message being worked on (for a run error)
         self.error_gid = ''
         self.error_class = ''
+        self.expiry_error = ''        # the class of the error that kept old text from being removed
         self.stop_reason = ''         # 'rate_limited' when Gmail kept refusing mid-page
         self.stop_retry_after = None
         self.skips = {}               # gmail id -> CaptureSkip pk, unused skips
@@ -574,6 +577,9 @@ class _Runner:
 
     def _finish(self, outcome, error_summary=''):
         now = timezone.now()
+        if self.expiry_error:
+            outcome = 'ok_with_failures' if outcome == 'ok' else outcome
+            error_summary = '; '.join(filter(None, [f'old text not removed ({self.expiry_error})', error_summary]))
         if self.run_row is not None:
             for name, value in self.counts.items():
                 setattr(self.run_row, name, value)
@@ -584,7 +590,7 @@ class _Runner:
             self.run_row.failed_gmail_ids = self.failed_ids[:MAX_FAILED_IDS]
             self.run_row.error_summary = error_summary[:200]
             self.run_row.error_gmail_id = (self.error_gid or '')[:64]
-            self.run_row.error_class = (self.error_class or '')[:80]
+            self.run_row.error_class = (self.error_class or self.expiry_error)[:80]
             self.run_row.history_id_end = (
                 CaptureMailbox.objects.filter(pk=self.mailbox.pk).values_list('history_id', flat=True).first()
                 or ''
@@ -668,7 +674,7 @@ class _Runner:
                 purged = enforce_rules(actor=self.actor)
                 self._bump('purged', purged['messages'])
                 purge_expired_unmatched(timezone.now())
-                expire_bodies(max_chunks=1, actor=self.actor)
+                self._expire_text()
             self.rules = load_rules() if self.rules_override is None else tuple(self.rules_override)
             self.skips = dict(CaptureSkip.objects.filter(mailbox=self.mailbox, used_at__isnull=True)
                               .values_list('gmail_id', 'pk'))
@@ -753,6 +759,16 @@ class _Runner:
             except Exception:
                 logger.warning('mail capture run=%s could not release its lease',
                                getattr(self.run_row, 'pk', None))
+
+    def _expire_text(self):
+        """New mail does not wait for old text: a failure here is shown on the run and does not end it."""
+        try:
+            expire_bodies(max_chunks=1, actor=self.actor)
+        except Exception as exc:
+            self.expiry_error = type(exc).__name__
+            self._bump('errors')
+            logger.error('mail capture run=%s could not remove old text: %s',
+                         getattr(self.run_row, 'pk', None), self.expiry_error)
 
     def _load_labels(self):
         labels = self._call('list_labels') or []

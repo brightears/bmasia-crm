@@ -5,10 +5,12 @@ from io import StringIO
 import pytest
 from django.core.checks import run_checks
 from django.core.management import CommandError, call_command
+from django.db import DatabaseError
 from django.utils import timezone
 
 from mail_capture import conf, purge
-from mail_capture.models import CapturePurge, CaptureRule, MailboxCopy, MailConversation, MailMessage
+from mail_capture.management.commands.gmail_sync import OUTCOME_EXIT
+from mail_capture.models import CapturePurge, CaptureRule, CaptureRun, MailboxCopy, MailConversation, MailMessage
 from mail_capture.signals import mail_text_removed
 from mail_capture.sync import sync_mailbox
 
@@ -191,3 +193,48 @@ def test_a_headers_only_rule_removes_the_copies_elsewhere_too(captured, told):
     message = MailMessage.objects.get()
     assert (message.body_text, message.capture_state, message.text_expired) == (None, 'headers', False)
     assert told == [message.rfc_message_id]
+
+
+def test_text_that_cannot_be_removed_does_not_stop_capture(captured, settings, caplog):
+    mailbox, client = captured
+    settings.CAPTURE_BODY_RETENTION_DAYS = '30'
+    age(31)
+
+    def broken(sender, **kwargs):
+        raise DatabaseError('words of the mail')
+
+    mail_text_removed.connect(broken, dispatch_uid='test-broken')
+    try:
+        for number in range(2, 6):  # more than the failed runs after which a mailbox is stopped
+            client.add_message(gmail_message(f'g{number}', 'pat@lagoon.test', [SALES], date=recent(), body=TEXT))
+            result = run(mailbox, client)
+            assert (result.outcome, result.counts['stored'], result.counts['errors']) == ('ok_with_failures', 1, 1)
+            assert result.reason == 'old text not removed (DatabaseError)'
+        client.add_message(gmail_message('g6', 'pat@lagoon.test', [SALES], date=recent(), body=TEXT))
+        client.add_message(gmail_message('g7', 'pat@lagoon.test', [SALES], date=recent(), body=TEXT))
+        result = run(mailbox, client, max_messages=1)
+        assert result.outcome == 'partial' and result.reason.startswith('old text not removed (DatabaseError); ')
+        with pytest.raises(DatabaseError):
+            command()
+    finally:
+        mail_text_removed.disconnect(dispatch_uid='test-broken')
+    assert OUTCOME_EXIT['ok_with_failures'] == 5
+    mailbox.refresh_from_db()
+    assert not mailbox.needs_attention and mailbox.consecutive_errors == 0
+    row = CaptureRun.objects.filter(outcome='ok_with_failures').first()
+    assert row.error_class == 'DatabaseError' and row.error_summary == 'old text not removed (DatabaseError)'
+    assert 'could not remove old text: DatabaseError' in caplog.text and 'words of the mail' not in caplog.text
+    assert 'g1@mail.example.org' in with_text()
+    assert run(mailbox, client).outcome == 'ok' and 'g1@mail.example.org' not in with_text()
+
+
+def test_rules_that_cannot_be_enforced_still_end_the_run(captured, monkeypatch):
+    mailbox, client = captured
+
+    def broken(**kwargs):
+        raise DatabaseError
+
+    monkeypatch.setattr('mail_capture.sync.enforce_rules', broken)
+    with pytest.raises(DatabaseError):
+        run(mailbox, client)
+    assert CaptureRun.objects.first().outcome == 'error'

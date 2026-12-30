@@ -38,7 +38,8 @@ Exit codes (the most severe wins when several mailboxes run):
     4  temporary problem: rate limited, Gmail or the token endpoint
        unavailable, or backing off after one of these (deferred); a later run
        continues
-    5  ok with failures: some messages failed or were parked
+    5  ok with failures: some messages failed or were parked, or the text of
+       old mail could not be removed
     6  needs attention: a mailbox stopped after repeated failed runs
     7  busy: another run holds the mailbox
     8  not configured: capture is on but cannot run (CAPTURE_INTERNAL_DOMAINS

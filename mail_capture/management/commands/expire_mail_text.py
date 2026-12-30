@@ -4,7 +4,7 @@
     python manage.py expire_mail_text
 
 It works while capture is switched off, and makes no Gmail call. Full copies of the text in other apps go too.
-Every capture run removes up to 500 messages' text by itself; nothing else starts this. Prints counts only.
+A capture run removes up to 500 messages' text by itself when it starts; nothing else starts this. Prints counts only.
 Ends with an error, and deletes nothing, when the setting cannot be read.
 """
 from django.core.management.base import BaseCommand, CommandError

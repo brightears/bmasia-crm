@@ -182,3 +182,35 @@ def test_storing_the_references_does_not_blank_anything_yet(evidence):
     assert told(row) == (True, True, True)
     mail_purged.purging.send(sender='test', source_system='phone', source_refs=['1'])
     assert UnfinishedPurge.objects.count() == 2
+
+
+DOTTED = '\u0130'  # the one letter that is longer in small letters: two characters
+LIMIT = UnfinishedPurge._meta.get_field('source_ref').max_length
+
+
+@pytest.mark.parametrize('stored', [
+    'a@' + DOTTED * 490 + '.example', 'a@' + 'i\u0307' * 245 + '.example', 'a@' + 'B' * 490 + '.example',
+    'a' * 299 + '@' + DOTTED * 200, DOTTED * 500, '<a@' + DOTTED * 400 + '.example>#invoice',
+], ids=['dotted', 'two characters', 'capitals', 'long start', 'no domain', 'second matter'])
+def test_a_reference_never_grows_and_still_finds_its_evidence(evidence, stored):
+    row, message = evidence(stored), stored.partition('#')[0]
+    mail_purged.purging.send(sender='test', source_system='gmail', source_refs=[message])
+    entry = UnfinishedPurge.objects.get()
+    assert len(entry.source_ref) <= min(LIMIT, len(message))
+    assert purge._message_of(entry.source_ref) == entry.source_ref
+    purged(message)
+    assert told(row) == (False, False, False) and not UnfinishedPurge.objects.exists()
+
+
+@pytest.mark.parametrize('noted', [f'a@{DOTTED}.example', 'a@i\u0307.example'])
+@pytest.mark.parametrize('stored', [f'a@{DOTTED}.example', 'a@i\u0307.example'])
+def test_an_entry_from_before_still_finds_its_evidence(evidence, noted, stored):
+    row, other = evidence(stored), evidence('a@i.example')
+    summary = evidence('mail-summary:2026-12-29:1', 'agent')
+    line = f'- Forwarded mail. https://mail.example.com/#search/rfc822msgid%3A{quote(stored, safe="")}'
+    CaseEvidence.objects.filter(pk=summary.pk).update(summary=line)
+    UnfinishedPurge.objects.create(source_ref=noted)
+    assert purge.retry_unfinished()['cleared'] == 1
+    assert told(row) == (False, False, False) and told(other) == (True, True, True)
+    summary.refresh_from_db()
+    assert summary.summary == purge.DELETED_LINE and not UnfinishedPurge.objects.exists()
