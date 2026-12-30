@@ -16,12 +16,13 @@ from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from mail_capture.models import MailMessage
+from mail_capture.parse import match_key
 from mail_to_crm import conf, screening
 from mail_to_crm.claude_model import PRICES, REGIONS, ClaudeModel, ModelProblem, highest_cost
 from mail_to_crm.handover import HandoverStopped, hand_over
 from mail_to_crm.models import MailReadRun, MailReadState
 from mail_to_crm.reading import PROMPT_VERSION, SCHEMA, SYSTEM, NotTheShape, check, context_for, model_input
-from mail_to_crm.summary import LIMIT, limit_code, write_summary
+from mail_to_crm.summary import ATTACHMENT, LIMIT, limit_code, remember_named, weight_of, write_summary
 
 logger = logging.getLogger(__name__)
 
@@ -70,13 +71,15 @@ def candidates(retries_first=0) -> list:
     ``retries_first``: so many of the failed ones come before the new ones, see _places_for_retries.
     """
     now = timezone.now()
-    recent = conf.readable_mail().filter(sent_at__gte=now - timedelta(days=conf.max_age_days()))
+    recent = conf.allowed_mail().filter(sent_at__gte=now - timedelta(days=conf.max_age_days()))
     fresh = recent.filter(mail_read_state__isnull=True)
     failed = recent.filter(mail_read_state__status='retry', mail_read_state__attempts__lt=conf.max_attempts()).exclude(
         mail_read_state__reason__in=UNSURE, mail_read_state__checked_at__gt=now - UNSURE_WAIT)
     waiting = recent.filter(Q(mail_read_state__status='for_person') | Q(
-        mail_read_state__status='skipped', mail_read_state__reason='mailbox_not_allowed')).exclude(
-        mail_read_state__reason__startswith=LIMIT)  # these were read and are in the daily summary
+        mail_read_state__status='skipped', mail_read_state__reason='mailbox_not_allowed') | Q(
+        mail_read_state__status='skipped', mail_read_state__reason='no_text', body_text__gt='')).exclude(
+        Q(mail_read_state__reason__startswith=LIMIT)
+        | Q(mail_read_state__reason__startswith=ATTACHMENT))  # these were read and are in the daily summary
     looked_at, found = 'mail_read_state__checked_at', []
     for rows, order, most in ((failed, looked_at, retries_first), (fresh, 'sent_at', SCAN_CAP), (failed, looked_at, SCAN_CAP),
                               (waiting, looked_at, SCAN_CAP)):
@@ -132,6 +135,7 @@ class _Run:
         self.rules = screening.current_rules()
         self.codes, self.in_a_row = Counter(), 0
         self.suspects, self.answered = [], False
+        self.forgotten = []  # messages that _too_old could not remember
         # The last runs that asked the model: one that did not says nothing about the service.
         last = list(MailReadRun.objects.exclude(pk=run.pk).filter(calls__gt=0).order_by('-started_at')[:PROBLEMS_IN_A_ROW])
         before = last[0] if last else None
@@ -185,9 +189,10 @@ class _Run:
         if status == 'retry' and attempts >= conf.max_attempts():
             status = 'gave_up'
         same = before is not None and (before.status, before.reason) == (status, reason[:40])
+        told = before is not None and weight_of(reason[:40]) <= before.reported_weight  # or it is listed again
         MailReadState.objects.update_or_create(message_id=message.pk, defaults={
             'status': status, 'reason': reason[:40], 'attempts': attempts, 'checked_at': timezone.now(), 'run': self.run,
-            'reported_at': before.reported_at if same else None, 'unknown_sender_at': unknown_sender_at})
+            'reported_at': before.reported_at if told else None, 'unknown_sender_at': unknown_sender_at})
         if attempt or count or not same:
             if reason:
                 self.codes[reason[:40]] += 1
@@ -231,22 +236,34 @@ class _Run:
                 raise _Stop('switched_off')
             if conf.account_problems(conf.reader_account()):
                 raise _Stop('account_not_allowed')
-            if findings.cases and not now.known_sender and self._over_the_limit(fresh, now.company):
-                self._settle(fresh, 'for_person', limit_code(findings.cases))
+            limited = not (now.known_sender and now.proven)  # anybody can write a known address as the sender
+            letter = screening.attachment_code(fresh, now.parts[2])
+            if findings.cases and limited and self._over_the_limit(fresh, now.company):
+                if findings.changes:
+                    self.codes['limit_held_changes'] += len(findings.changes)
+                code = limit_code(findings.cases)
+                if letter == 'attachment_contract' and 'contract' not in code:
+                    code = 'limit_attachment_contract'
+                self._settle(fresh, 'for_person', code)
                 return
             passed = hand_over(self.user, fresh, now.company, now, findings, self.run.model)
             self.codes += passed.codes
             self.codes.update({f'dropped_{code}': count for code, count in findings.dropped.items()})
             self._save(**passed.counts, findings_dropped=sum(findings.dropped.values()))
             caused_a_case = passed.counts['cases_opened'] or passed.counts['cases_updated']
-            self._settle(fresh, 'done', passed.reason,
-                         unknown_sender_at=now.company.pk if caused_a_case and not now.known_sender else None)
+            # A case brings somebody to this mail, but perhaps about something else than a cancellation in an attachment.
+            if caused_a_case and letter != 'attachment_contract':
+                letter = ''
+            self._settle(fresh, 'for_person' if letter else 'done', letter or passed.reason,
+                         unknown_sender_at=now.company.pk if caused_a_case and limited else None)
 
     def _over_the_limit(self, message, company) -> bool:
-        """Whether unknown senders have caused enough cases for one day: this one, or all at this company."""
+        """Whether senders who are not both known and proven have caused enough cases for one day: this one, or all
+        at this company. Another letter case or a +tag makes no other sender."""
         rows = MailReadState.objects.filter(unknown_sender_at__isnull=False,
                                             checked_at__gte=timezone.now() - timedelta(hours=24))
-        return (rows.filter(message__from_address__iexact=message.from_address).count() >= conf.unknown_per_sender()
+        senders = [match_key(address) for address in rows.values_list('message__from_address', flat=True)]
+        return (senders.count(match_key(message.from_address)) >= conf.unknown_per_sender()
                 or rows.filter(unknown_sender_at=company.pk).count() >= conf.unknown_per_company())
 
     def _screened_out(self, message, screened):
@@ -282,25 +299,43 @@ class _Run:
             raise _Stop(self.suspects[-1][1])
         self._blame_suspects()
 
+    def _settle_too_old(self, pk, checked):
+        message = _loaded().filter(pk=pk).first()
+        if message is None:
+            return
+        if not checked:
+            self._settle(message, 'too_old', 'too_old_not_checked')
+            return
+        screened = screening.screen(message, self.rules)
+        if screened.status == screening.SKIPPED:
+            self._screened_out(message, screened)
+        else:
+            self._settle(message, 'too_old', screened.reason or 'too_old')
+
     def _too_old(self):
         """Remember mail nobody read in time, so that the summary names it. No model is asked.
 
         Mail that was too old already when the reader ran for the first time does not count, and private or
-        automatic mail is put aside as always.
+        automatic mail is put aside as always. A message whose check fails is named without it, and one that
+        cannot even be remembered is left for the next run: neither costs the others their place.
         """
         age = timedelta(days=conf.max_age_days())
         first = MailReadRun.objects.order_by('started_at').values_list('started_at', flat=True).first()
-        rows = conf.readable_mail().filter(sent_at__gte=first - age, sent_at__lt=timezone.now() - age).filter(
+        rows = conf.allowed_mail().filter(sent_at__gte=first - age, sent_at__lt=timezone.now() - age).filter(
             Q(mail_read_state__isnull=True) | Q(mail_read_state__status='retry'))
         for pk, _ in rows.order_by('sent_at', 'pk').values_list('pk', 'sent_at').distinct()[:TOO_OLD_AT_ONCE]:
-            message = _loaded().filter(pk=pk).first()
-            if message is None:
-                continue
-            screened = screening.screen(message, self.rules)
-            if screened.status == screening.SKIPPED:
-                self._screened_out(message, screened)
+            for checked in (True, False):
+                codes = Counter(self.codes)
+                try:
+                    with transaction.atomic():
+                        self._settle_too_old(pk, checked)
+                    break
+                except Exception as error:
+                    logger.error('mail_to_crm: message %s, too old to be read, failed with %s', pk, type(error).__name__)
+                    self._undone(codes)
             else:
-                self._settle(message, 'too_old', screened.reason or 'too_old')
+                self.codes['too_old_failed'] += 1
+                self.forgotten.append(pk)
 
     def daily_summary(self):
         """Tell a person about the mail nobody dealt with. A failure here changes nothing else about the run."""
@@ -311,14 +346,18 @@ class _Run:
                 if not conf.enabled() or conf.account_problems(conf.reader_account()):
                     return
                 self._too_old()
-                if write_summary(self.user, self.run):
-                    self.codes['daily_summary'] += 1
+                told, named = write_summary(self.user, self.run, self.forgotten)
+                self.codes.update(told)
         except _Stop:
             self._undone(codes)
         except Exception as error:
             logger.error('mail_to_crm: the daily summary failed with %s', type(error).__name__)
             self._undone(codes)
             self.codes['daily_summary_failed'] += 1
+        else:
+            failed = remember_named(named)
+            if failed:
+                self.codes['entry_not_marked'] += failed
 
     def one(self, pk):
         message = _loaded().filter(pk=pk).first()

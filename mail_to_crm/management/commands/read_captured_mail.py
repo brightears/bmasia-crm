@@ -35,8 +35,16 @@ class Command(BaseCommand):
         except runner.NotReady as error:
             raise CommandError('Nothing was read. ' + ' '.join(error.problems)) from None
         self._report(run)
+        wrong = []
         if run.outcome not in ('ok', 'stopped') or (run.outcome == 'stopped' and not runner.is_limit(run.reason)):
-            raise CommandError(f'The run ended early: {run.reason}.')
+            wrong.append(f'The run ended early: {run.reason}.')
+        if run.codes.get('daily_summary_failed'):
+            wrong.append('The daily summary could not be written; the next run tries again.')
+        if run.codes.get('too_old_failed'):
+            wrong.append(f"{run.codes['too_old_failed']} messages were not read in time and could not be remembered; "
+                         'the next run tries again.')
+        if wrong:
+            raise CommandError(' '.join(wrong))
 
     def _preview(self):
         problems = conf.problems()

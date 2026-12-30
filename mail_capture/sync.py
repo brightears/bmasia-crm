@@ -119,6 +119,7 @@ from .purge import (
     purged_token, refresh_conversations, scrub_queue,
 )
 from .snapshot import build_snapshot, load_rules, resolve_crm_sent
+from mail_to_crm.words import case_topic_for  # plain word lists; that module imports nothing of ours
 
 
 logger = logging.getLogger(__name__)
@@ -1734,8 +1735,9 @@ class _Runner:
 
     def _queue_one(self, parsed, item, reason, candidates, now):
         """Upsert one unmatched-sender row. Headers only: address, name,
-        domain, counts and up to three subjects, each with its message key and
-        mailbox. Times come from Gmail's internal date, never the Date header."""
+        domain, counts and up to three subjects (``_kept_samples``), each with
+        its message key, mailbox and time. Times come from Gmail's internal
+        date, never the Date header."""
         if not item.address:
             return
         key = message_key(parsed.message_id)
@@ -1743,7 +1745,8 @@ class _Runner:
         seen_at = parsed.internal_date or now
         if seen_at > now + timedelta(days=1):
             seen_at = now
-        sample = {'k': key, 'm': mailbox, 's': parsed.subject} if parsed.subject else None
+        sample = {'k': key, 'm': mailbox, 's': parsed.subject,
+                  't': seen_at.astimezone(dt_timezone.utc).isoformat()} if parsed.subject else None
         row = UnmatchedSender.objects.select_for_update().filter(address=item.address).first()
         if row is None:
             try:
@@ -1772,8 +1775,8 @@ class _Runner:
             # out, its subject goes too, so a later purge can always find it.
             kept = {p[0] for p in pairs}
             samples = [s for s in (row.samples or []) if isinstance(s, dict) and s.get('k') in kept]
-            if sample and not any(s.get('k') == key for s in samples) and len(samples) < MAX_SAMPLES:
-                samples = samples + [sample]
+            if sample and not any(s.get('k') == key for s in samples):
+                samples = _kept_samples(samples + [sample])
             row.samples = samples
             changed = True
         for company_id in candidates:
@@ -1792,6 +1795,23 @@ class _Runner:
             changed = True
         if changed:
             row.save()
+
+
+def _kept_samples(samples):
+    """At most MAX_SAMPLES subjects of one address, in the order they came.
+
+    First those about a contract, then about money, that no daily summary has
+    named yet (``told``, set by mail_to_crm.summary), then the named ones of
+    both kinds, then the newest of the rest."""
+    if len(samples) <= MAX_SAMPLES:
+        return samples
+
+    def worth(place):
+        sample = samples[place]
+        about = {'renewal': 2, 'finance': 1, 'sales': 1}.get(case_topic_for(sample.get('s')), 0)
+        return about + (2 if about and not sample.get('told') else 0), str(sample.get('t') or ''), place
+
+    return [samples[place] for place in sorted(sorted(range(len(samples)), key=worth)[-MAX_SAMPLES:])]
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
