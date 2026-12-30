@@ -217,7 +217,8 @@ def test_storing_the_references_does_not_clean_up_and_keeps_what_is_known(mails)
 
 
 def test_removed_text_leaves_the_rest_and_other_mails(mails):
-    assert redaction.on_text_removed(source_refs=[REFS[0], 'unknown@mail.example.com']) == 1
+    with transaction.atomic():  # as its sender does; Postgres refuses the row locks without one
+        assert redaction.on_text_removed(source_refs=[REFS[0], 'unknown@mail.example.com']) == 1
     assert left() == set(REFS[1:])
     row = Activity.objects.get(source_ref=REFS[0])
     assert row.summary == SECRET and not row.is_redacted and not RedactedSource.objects.exists()
