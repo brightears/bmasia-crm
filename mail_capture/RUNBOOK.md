@@ -403,15 +403,17 @@ other value **nothing is deleted**; `manage.py check` and most other commands th
 - **What stays in cases:** the short quote and the summary that the AI wrote.
 - To remove quotes and case summaries as well, delete the message (section 2).
 - **Not covered:** an activity that somebody records after the text has gone, with the words of the email in it, keeps
-  its body. Only activities that exist when the text goes are emptied.
+  its body. Only activities that exist when the text goes are emptied. An activity stored under another source system
+  than Gmail keeps its body too, even when it holds the words of an email.
 - **It does not come back:** the text is not fetched again, and text that is too old already is not fetched at all.
   The mail reader does not read such a message. One it had not read before is named in the daily summary.
 - Set it higher than `MAIL_TO_CRM_MAX_AGE_DAYS`, or text goes before the reader has read it.
 - A confirmed headers-only rule removes the copies in the activities too, at once.
 
 A capture run removes the text of up to 500 messages when it starts. A dry run does not, and neither does a run that
-does not read the mailbox: `disabled`, `busy`, `deferred` or `needs_attention`. So a mailbox that is stopped for long
-needs the command. It removes all of the text, **also while capture is switched off**, and makes no Gmail call:
+stops before it begins: `disabled`, `busy`, `deferred`, `needs_attention`, or `auth_error` when the credential cannot be
+made. So a mailbox that is stopped for long needs the command. It removes all of the text, **also while capture is
+switched off**, and makes no Gmail call:
 
 ```
 python manage.py expire_mail_text --dry-run
