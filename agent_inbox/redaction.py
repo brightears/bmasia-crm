@@ -27,8 +27,13 @@ a person to review, and the audit entry says how many there are.
 
 It writes one AuditLog row with counts and ids only, and is idempotent. There is
 no REST endpoint or MCP tool for it. ``AgentInboxConfig.ready`` connects the
-receiver below to the signal named in ``AGENT_INBOX_MAIL_PURGED_SIGNAL`` when
-that signal exists.
+receivers below to the signal named in ``AGENT_INBOX_MAIL_PURGED_SIGNAL`` when
+that signal exists, and to the two signals that stand on it: ``purging`` and
+``text_removed``.
+
+When only the text of a message is removed there (its age, a headers-only rule),
+``on_text_removed`` empties the body of the activities copied from it. Their
+summary, participants and link stay, and so does what proposals quote.
 """
 import hashlib
 import logging
@@ -258,6 +263,32 @@ def _redact_proposal(proposal, now, counts):
     return changed
 
 
+def on_mail_purging(sender=None, source_system='gmail', source_refs=None, **kwargs):
+    """Receiver for the ``purging`` signal, sent inside the transaction that deletes the messages.
+
+    Only stores the references, so that they survive whatever happens after the commit. An error is not
+    caught: the deletion is then undone and tried again later. An entry that is there already is written
+    again: that waits for a clean-up that is just ending it, which would otherwise take it away unseen.
+    """
+    system = source_system or 'gmail'
+    refs = sorted({_canonical_ref(system, ref) for ref in source_refs or []} - {None})
+    UnfinishedRedaction.objects.bulk_create(
+        [UnfinishedRedaction(source_system=system, source_ref=ref) for ref in refs],
+        update_conflicts=True, unique_fields=['source_system', 'source_ref'], update_fields=['last_tried_at'])
+
+
+def on_text_removed(sender=None, source_system='gmail', source_refs=None, **kwargs):
+    """Receiver for the ``text_removed`` signal, sent inside the transaction that removes the text.
+
+    Returns how many activities lost their body. An error is not caught, as above."""
+    refs = {_canonical_ref(source_system, ref) for ref in source_refs or []} - {None}
+    forms = {form for ref in refs for form in _ref_forms(ref)}
+    # Locked in the model's ordering, as redact_for_source does.
+    pks = list(Activity.objects.select_for_update().filter(
+        source_system=source_system, source_ref__in=forms).exclude(body='').values_list('pk', flat=True))
+    return Activity.objects.filter(pk__in=pks).update(body='', updated_at=timezone.now())
+
+
 def on_mail_purged(sender=None, source_system='gmail', source_refs=None, reason=None, **kwargs):
     """Receiver for the mail-capture app's ``mail_purged`` signal.
 
@@ -291,7 +322,8 @@ def on_mail_purged(sender=None, source_system='gmail', source_refs=None, reason=
 # ------------------------------------------------------------------ clean-ups that fail
 #
 # The mail is already deleted when a clean-up starts, and nobody asks for it twice. So the
-# references are stored first, and each is deleted in the transaction that cleans up after it.
+# references are stored in the transaction that deletes it (on_mail_purging), and once more before the
+# clean-up for a sender without that signal. Each is deleted in the transaction that cleans up after it.
 # What is left failed or was interrupted (UnfinishedRedaction). Called inside a transaction,
 # the entry stands or falls with that transaction, as does the clean-up itself.
 
@@ -387,7 +419,7 @@ def retry_unfinished(limit=None, older_than=None):
 
 
 def connect_purge_signal(path):
-    """Connect ``on_mail_purged`` to the signal at dotted ``path`` if it exists. Returns whether it did."""
+    """Connect the receivers to the signal at dotted ``path``, and to those on it, if it exists. Returns whether it did."""
     if not path:
         return False
     from django.utils.module_loading import import_string
@@ -399,4 +431,7 @@ def connect_purge_signal(path):
     if not hasattr(signal, 'connect'):
         return False
     signal.connect(on_mail_purged, dispatch_uid='agent_inbox.redaction.on_mail_purged')
+    for name, receiver in (('purging', on_mail_purging), ('text_removed', on_text_removed)):
+        if hasattr(getattr(signal, name, None), 'connect'):
+            getattr(signal, name).connect(receiver, dispatch_uid=f'agent_inbox.redaction.{receiver.__name__}')
     return True

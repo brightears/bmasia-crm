@@ -3,9 +3,12 @@
 Every entry point asks ``capture_state()`` first. While capture is off it
 returns a reason and the caller must stop before creating any Gmail client.
 """
+import re
 from dataclasses import dataclass
+from datetime import timedelta
 
 from django.conf import settings
+from django.utils import timezone
 
 
 DISABLED_FLAG = 'GOOGLE_CAPTURE_ENABLED is off'
@@ -61,6 +64,38 @@ def run_retention_days():
 
 def access_log_retention_days():
     return _days('CAPTURE_ACCESS_LOG_RETENTION_DAYS', DEFAULT_ACCESS_LOG_RETENTION_DAYS)
+
+
+MAX_BODY_RETENTION_DAYS = 3650
+BODY_RETENTION_PROBLEM = (f'CAPTURE_BODY_RETENTION_DAYS is not a whole number from 0 to {MAX_BODY_RETENTION_DAYS}: '
+                          'no email text is deleted by age.')
+
+
+def _body_retention():
+    """(days, problem). 0 days: keep the text."""
+    value = getattr(settings, 'CAPTURE_BODY_RETENTION_DAYS', '')
+    value = '' if value is None else str(value).strip()
+    if not value:
+        return 0, ''
+    if not re.fullmatch(r'[0-9]{1,4}', value) or int(value) > MAX_BODY_RETENTION_DAYS:
+        return 0, BODY_RETENTION_PROBLEM
+    return int(value), ''
+
+
+def body_retention_days():
+    """How many days the text of a message is kept; 0 (also for a value that cannot be read): for good."""
+    return _body_retention()[0]
+
+
+def body_retention_problem():
+    """Why the setting cannot be used, or ''."""
+    return _body_retention()[1]
+
+
+def body_cutoff(now=None):
+    """The text of messages from before this time goes; None while text is kept."""
+    days = body_retention_days()
+    return (now or timezone.now()) - timedelta(days=days) if days else None
 
 
 DEFAULT_ATTENTION_AFTER_ERRORS = 3

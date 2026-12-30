@@ -169,11 +169,15 @@ def account_problems(user=None) -> list:
 
 def notices() -> list:
     """What somebody should know although the reader may run."""
+    found, kept = [], capture_conf.body_retention_days()
+    if kept and kept < max_age_days():
+        found.append(f'The text of an email is deleted after {kept} days, but mail is read until it is {max_age_days()} '
+                     'days old. What is not read in time is only named in the daily summary.')
     name = _text('MAIL_TO_CRM_USERNAME').casefold()
     listed = {str(value).strip().casefold() for value in getattr(settings, 'AGENT_AUTO_APPLY_USERNAMES', ()) or ()}
     if name and name not in listed:
-        return ['The service account is not in AGENT_AUTO_APPLY_USERNAMES, so every change it finds waits for a person.']
-    return []
+        found.append('The service account is not in AGENT_AUTO_APPLY_USERNAMES, so every change it finds waits for a person.')
+    return found
 
 
 def problems() -> list:
@@ -184,6 +188,8 @@ def problems() -> list:
     capture = capture_conf.capture_state()
     if not capture.enabled:  # with capture off, new never-rules and private labels do not reach stored mail
         found.append(f'Mail capture is off or not set up: {capture.reason}.')
+    if capture_conf.body_retention_problem():
+        found.append(capture_conf.body_retention_problem())
     if not mailboxes():
         found.append('MAIL_TO_CRM_MAILBOXES names no mailbox that may be read.')
     if model_name() not in PRICES:

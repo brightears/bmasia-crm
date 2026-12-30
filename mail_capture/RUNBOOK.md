@@ -1,7 +1,7 @@
 # Mail capture: operator runbook
 
 This runbook covers how to stop, the first supervised run, the outcomes and exit codes, how to remove test data,
-and the settings. Nothing in this app runs by itself: there is no cron. Every command below is started by a person,
+how long email text is kept, what happens when a clean-up is interrupted, and the settings. Nothing in this app runs by itself: there is no cron. Every command below is started by a person,
 and on production each one needs a go-ahead first.
 
 The examples use `test-mailbox@example.com`. Replace it with the address of the test mailbox made for this
@@ -17,6 +17,8 @@ Any of these stops capture. They are listed from the widest to the narrowest.
 - **One mailbox:** untick `enabled` on its row in the admin. The change is written to the access log. Or add the
   address to `GOOGLE_CAPTURE_NEVER_MAILBOXES`, which wins over the table.
 - **No credential at all:** set `GOOGLE_CAPTURE_CREDENTIALS_MODE` to `off`.
+- **Text that is stored already stays when capture stops**, and no capture run removes it by age any more. Keep
+  running `expire_mail_text` (section 7) until nothing is left.
 - **Ctrl-C:** safe at any point. The cursor only moves together with a finished page, the lease is released, and
   the run row stays `running`.
 
@@ -202,6 +204,25 @@ Choose one route.
 Once the test mail is gone (route A or B), delete the test contact and the company made for the test in the CRM.
 Remove the mail first, so no stored message is left pointing at a contact that no longer exists.
 
+### When a clean-up in the rest of the CRM is interrupted
+
+Suggested changes, activities, cases and the daily summary can quote a deleted message. Its reference is stored for
+them **in the same transaction that deletes the message**; the quotes are removed right after that. If the process
+dies in between, or a clean-up fails, the reference is still there. If the reference cannot be stored, the message is
+not deleted either, and the next run tries again.
+
+A later deletion picks up some of the open clean-ups. To finish all of them, after a crash or a deploy during a run:
+
+```
+python manage.py retry_failed_redactions --dry-run
+python manage.py retry_case_purges --dry-run
+```
+
+Both print counts only. `open=0` means that nothing is left; otherwise run them without `--dry-run`.
+
+This works only for messages removed as described in this section. Never delete rows of Mail messages in a shell or
+with SQL: the rest of the CRM is not told, and the quotes stay.
+
 ### What stays
 
 Run rows and access-log rows hold no mail content. They are the record that the mailbox was read, and they expire
@@ -232,7 +253,7 @@ the order 2, 3, 8, 1, 6, 4, 7, 5, 0. The same list is in `python manage.py gmail
 | 2 | bad arguments | none, nothing ran: a `--mailbox` that is unknown, not enabled or on `GOOGLE_CAPTURE_NEVER_MAILBOXES`, neither `--mailbox` nor `--all-mailboxes`, or a refused `--skip-once` | correct the command |
 | 3 | auth error | `auth_error`: authentication or permission refused | follow the hint (delegation entry, scope, service account id, Token Creator, API enabled); the next good token clears it |
 | 4 | temporary problem | `rate_limited`; `unavailable` (Gmail failing on everything, or the token endpoint unreachable); `deferred` (backing off after one of these; no Gmail call) | wait; a later run continues; `--check` shows the backoff time |
-| 5 | ok with failures | `ok_with_failures`: some messages failed or were parked | read Capture failures; see section 4 |
+| 5 | ok with failures | `ok_with_failures`: some messages failed or were parked, or old text could not be removed | read `error_summary` on the run. Messages: Capture failures and section 4. "old text not removed": section 7 |
 | 6 | needs attention | `needs_attention`: the mailbox stopped (section 4) | see section 4 |
 | 7 | busy | `busy`: another run holds the mailbox's lease | wait for it to finish |
 | 8 | not configured | none: capture is on but cannot run (`CAPTURE_INTERNAL_DOMAINS` unsound, no mailbox enabled, credentials mode off or invalid) | fix the setting named |
@@ -360,13 +381,58 @@ Only names appear here. The values live in the capture service's environment on 
 | `CAPTURE_GMAIL_PROJECT_UNITS_PER_MINUTE` | environment | pacing per project (default 1200000; lower only) |
 | `CAPTURE_RUN_RETENTION_DAYS` | environment | how long run rows are kept (default 90) |
 | `CAPTURE_ACCESS_LOG_RETENTION_DAYS` | environment | how long access-log rows are kept (default 365) |
+| `CAPTURE_BODY_RETENTION_DAYS` | environment | how many days the text of an email is kept (default empty: for good); see section 7 |
 | `RENDER_GIT_COMMIT` | set by Render | the code version for parked messages and "needs attention" |
 | `LOGGING` (`google` and `googleapiclient` pinned to INFO) | `bmasia_crm/settings.py` | keeps the Google libraries' DEBUG logging (request and response bodies) off, whatever the root level |
 | Capture mailboxes, rules and company domains | the database, through the admin (superusers only) | which mailboxes run, never-log rules, company domains |
 
 Never put a key, a token or a key path in a log, a ticket or a chat.
 
-## 7. Before any real person's mailbox
+## 7. How long the text of an email is kept
+
+`CAPTURE_BODY_RETENTION_DAYS` is a whole number of days, at most 3650. Empty or 0 keeps the text for good. With any
+other value **nothing is deleted**; `manage.py check` and most other commands then show the warning `mail_capture.W001`,
+`expire_mail_text` ends with an error, and the mail reader does not run.
+
+- **The clock** is the date of the email as Gmail knows it, not the day it was captured. So a backfill does not keep
+  old text for longer. For an email with a date in the future, the day of capture counts.
+- **What goes:** the stored text, and the full copy of it in the CRM's activities, in the same transaction.
+- **What stays with the message and the activity:** sender, recipients, subject, dates, names of attachments, and links.
+- **What stays in suggested changes,** also in those that still wait or were refused: the short quote and the proposed
+  values, for example a phone number from the email.
+- **What stays in cases:** the short quote and the summary that the AI wrote.
+- To remove quotes and case summaries as well, delete the message (section 2).
+- **Not covered:** an activity that somebody records after the text has gone, with the words of the email in it, keeps
+  its body. Only activities that exist when the text goes are emptied. An activity stored under another source system
+  than Gmail keeps its body too, even when it holds the words of an email.
+- **It does not come back:** the text is not fetched again, and text that is too old already is not fetched at all.
+  The mail reader does not read such a message. One it had not read before is named in the daily summary.
+- Set it higher than `MAIL_TO_CRM_MAX_AGE_DAYS`, or text goes before the reader has read it.
+- A confirmed headers-only rule removes the copies in the activities too, at once.
+
+A capture run removes the text of up to 500 messages when it starts. A dry run does not, and neither does a run that
+stops before it begins: `disabled`, `busy`, `deferred`, `needs_attention`, or `auth_error` when the credential cannot be
+made. So a mailbox that is stopped for long needs the command. It removes all of the text, **also while capture is
+switched off**, and makes no Gmail call:
+
+```
+python manage.py expire_mail_text --dry-run
+python manage.py expire_mail_text
+```
+
+It prints counts only, and leaves a row under "Capture purges" with the reason "Queue expiry" and the number of
+texts. `open=` is what is left; after a run that is 0, unless a message was in use at that moment.
+
+If a capture run cannot remove old text, it still reads new mail. `error_summary` then says "old text not removed" with
+the class of the error, `errors` is at least 1, and a run that would be `ok` ends as `ok_with_failures` (exit 5). A run
+that ends as `partial` or `resync_needed` still exits with 0, so read `error_summary` there. Each run tries the same
+messages again; run the command to see the error.
+
+Nothing starts this command by itself. Set the variable on every service that runs a capture command or the reader.
+
+The database backups of the host still hold the text until they expire.
+
+## 8. Before any real person's mailbox
 
 The test mailbox is the only mailbox until all of these are done:
 
@@ -377,7 +443,7 @@ The test mailbox is the only mailbox until all of these are done:
    - why;
    - who can see it;
    - how to keep a thread out (the `CRM private` label);
-   - how long it is kept.
+   - how long it is kept (`CAPTURE_BODY_RETENTION_DAYS`, section 7).
 3. **Domain seeding, dry run first:**
 
    ```

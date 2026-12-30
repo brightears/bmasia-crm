@@ -398,6 +398,8 @@ def screen(message, rules: Rules) -> Screened:
     reason = _never(message, copies, addresses, rules) or _confidential_or_automated(message, addresses, subject, body)
     if reason:
         return Screened(SKIPPED, reason)
+    if not body and message.text_expired:  # it had text, so nothing here may say that it had none
+        return Screened(FOR_PERSON, 'text_expired')
     if not body:
         return _without_text(message, subject)
     if message.direction == 'claimed_internal':

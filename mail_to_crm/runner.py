@@ -79,7 +79,9 @@ def candidates(retries_first=0) -> list:
         mail_read_state__status='skipped', mail_read_state__reason='mailbox_not_allowed') | Q(
         mail_read_state__status='skipped', mail_read_state__reason='no_text', body_text__gt='')).exclude(
         Q(mail_read_state__reason__startswith=LIMIT)
-        | Q(mail_read_state__reason__startswith=ATTACHMENT))  # these were read and are in the daily summary
+        | Q(mail_read_state__reason__startswith=ATTACHMENT)  # these were read and are in the daily summary
+        # Without its text the answer cannot change any more (MailMessage.text_expired).
+        | Q(mail_read_state__status='for_person', capture_state='body', body_text__isnull=True))
     looked_at, found = 'mail_read_state__checked_at', []
     for rows, order, most in ((failed, looked_at, retries_first), (fresh, 'sent_at', SCAN_CAP), (failed, looked_at, SCAN_CAP),
                               (waiting, looked_at, SCAN_CAP)):

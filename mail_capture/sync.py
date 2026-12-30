@@ -28,6 +28,10 @@ Guarantees (research/11 B.7 "Idempotency and ordering", plus the PR-A review):
   which also re-reads the labels of copies it already holds inside the window
   (a private label added during the gap is enforced) and drops copies Gmail
   no longer lists there.
+* Text older than ``CAPTURE_BODY_RETENTION_DAYS`` is removed at the start of a
+  run (``purge.expire_bodies``) and never fetched again. When that fails the
+  run goes on: it counts an error, names it in ``error_summary`` and ends
+  ``ok_with_failures`` instead of ``ok``.
 * Gmail's clock: retention, the queue expiry and the conversation clocks use
   Gmail's internal date. Direction comes from Gmail's SENT label.
 * ``dry_run`` reads the mailbox and writes only its ``CaptureRun`` and
@@ -115,7 +119,7 @@ from .parse import (
 )
 from .purge import copy_purge_action as capture_rules_copy_action
 from .purge import (
-    drop_copies, enforce_label_rules, enforce_rules, message_key, purge_expired_unmatched,
+    drop_copies, enforce_label_rules, enforce_rules, expire_bodies, message_key, purge_expired_unmatched,
     purged_token, refresh_conversations, scrub_queue,
 )
 from .snapshot import build_snapshot, load_rules, resolve_crm_sent
@@ -428,6 +432,7 @@ class _Plan:
     message_pk: object = None         # existing MailMessage for copy
     copy_pk: object = None            # existing copy for labels
     body: str = None
+    text_expired: bool = False        # its text is past CAPTURE_BODY_RETENTION_DAYS and was not fetched
     headers_only: bool = False
     count_as: str = ''                # counted only once the plan is written
     attachments: list = None          # from format=full when the body was read
@@ -476,6 +481,7 @@ class _Runner:
         self.current_gid = ''         # the message being worked on (for a run error)
         self.error_gid = ''
         self.error_class = ''
+        self.expiry_error = ''        # the class of the error that kept old text from being removed
         self.stop_reason = ''         # 'rate_limited' when Gmail kept refusing mid-page
         self.stop_retry_after = None
         self.skips = {}               # gmail id -> CaptureSkip pk, unused skips
@@ -571,6 +577,9 @@ class _Runner:
 
     def _finish(self, outcome, error_summary=''):
         now = timezone.now()
+        if self.expiry_error:
+            outcome = 'ok_with_failures' if outcome == 'ok' else outcome
+            error_summary = '; '.join(filter(None, [f'old text not removed ({self.expiry_error})', error_summary]))
         if self.run_row is not None:
             for name, value in self.counts.items():
                 setattr(self.run_row, name, value)
@@ -581,7 +590,7 @@ class _Runner:
             self.run_row.failed_gmail_ids = self.failed_ids[:MAX_FAILED_IDS]
             self.run_row.error_summary = error_summary[:200]
             self.run_row.error_gmail_id = (self.error_gid or '')[:64]
-            self.run_row.error_class = (self.error_class or '')[:80]
+            self.run_row.error_class = (self.error_class or self.expiry_error)[:80]
             self.run_row.history_id_end = (
                 CaptureMailbox.objects.filter(pk=self.mailbox.pk).values_list('history_id', flat=True).first()
                 or ''
@@ -665,6 +674,7 @@ class _Runner:
                 purged = enforce_rules(actor=self.actor)
                 self._bump('purged', purged['messages'])
                 purge_expired_unmatched(timezone.now())
+                self._expire_text()
             self.rules = load_rules() if self.rules_override is None else tuple(self.rules_override)
             self.skips = dict(CaptureSkip.objects.filter(mailbox=self.mailbox, used_at__isnull=True)
                               .values_list('gmail_id', 'pk'))
@@ -749,6 +759,16 @@ class _Runner:
             except Exception:
                 logger.warning('mail capture run=%s could not release its lease',
                                getattr(self.run_row, 'pk', None))
+
+    def _expire_text(self):
+        """New mail does not wait for old text: a failure here is shown on the run and does not end it."""
+        try:
+            expire_bodies(max_chunks=1, actor=self.actor)
+        except Exception as exc:
+            self.expiry_error = type(exc).__name__
+            self._bump('errors')
+            logger.error('mail capture run=%s could not remove old text: %s',
+                         getattr(self.run_row, 'pk', None), self.expiry_error)
 
     def _load_labels(self):
         labels = self._call('list_labels') or []
@@ -1336,7 +1356,9 @@ class _Runner:
                 return
             kept = []
             for plan in plans:
-                if plan.action == 'store' and self._wants_body(plan):
+                if plan.action == 'store' and self._wants_body(plan) and self._text_too_old(plan):
+                    plan.text_expired = True
+                elif plan.action == 'store' and self._wants_body(plan):
                     self.current_gid = plan.parsed.gmail_id
                     try:
                         full = self._call('get_message', plan.parsed.gmail_id, format='full')
@@ -1493,6 +1515,12 @@ class _Runner:
             and not plan.headers_only
         )
 
+    @staticmethod
+    def _text_too_old(plan):
+        """Text that would be removed at once is not fetched at all."""
+        cutoff, sent = conf.body_cutoff(), plan.parsed.sent_at
+        return cutoff is not None and sent is not None and sent < cutoff
+
     def _copy_action(self, copy_pk, labels):
         """A stored copy whose labels changed: dropped for the built-in private
         label, or for a confirmed label rule that covered this copy; a copy
@@ -1587,7 +1615,7 @@ class _Runner:
                                      else parsed.attachments),
                     body_text=body,
                     body_sha256=hashlib.sha256(body.encode('utf-8')).hexdigest() if body else '',
-                    capture_state='body' if body else 'headers',
+                    capture_state='body' if body or plan.text_expired else 'headers',
                     headers_only_rule=plan.headers_only,
                     email_log_id=result.email_log_id,
                 )

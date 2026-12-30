@@ -13,7 +13,11 @@ Purge mechanics:
   recomputed from what remains, and an empty conversation is deleted.
   ``CaptureRun``, ``CapturePurge`` and the access log hold counts only.
 * Other apps are told through ``signals.mail_purged`` with the canonical
-  Message-IDs only, after commit.
+  Message-IDs only, after commit. They store these ids in the transaction
+  that deletes the messages (``signals.mail_purging``), so none is lost.
+* The text of messages goes before the messages do when a headers-only rule or
+  ``CAPTURE_BODY_RETENTION_DAYS`` says so; full copies in other apps go in the
+  same transaction (``signals.mail_text_removed``).
 * Rules reach stored mail only after a person confirmed them
   (``CaptureRule.purge_state``), in chunks of at most ``PURGE_CAP`` messages
   per rule per call; the rest follows on later runs. Each chunk writes one
@@ -30,6 +34,7 @@ Purge mechanics:
 """
 import hashlib
 import hmac
+import logging
 import secrets
 from datetime import timedelta
 
@@ -45,8 +50,10 @@ from .models import (
 )
 from .parse import normalise_subject
 from .rules import ACTION_HEADERS_ONLY, DROP_ACTIONS, rule_problem
-from .signals import send_purged
+from .signals import send_purged, send_text_removed
 
+
+logger = logging.getLogger(__name__)
 
 PURGE_CAP = 500
 QUEUE_KEY_BATCH = 50
@@ -226,6 +233,7 @@ def _rewrite_references(purged_ids, conversation_ids):
 
 # --- messages and copies ------------------------------------------------------
 
+@transaction.atomic
 def purge_messages(message_ids, reason='rule'):
     """Delete messages with everything attached and every trace elsewhere."""
     counts = _empty_counts()
@@ -506,6 +514,15 @@ def demote_changed_rules():
     return len(changed)
 
 
+def _strip_bodies(message_ids):
+    """Remove the text of messages under a headers-only rule, here and in full copies elsewhere. Returns how many."""
+    messages = MailMessage.objects.filter(pk__in=message_ids, body_text__isnull=False)
+    refs = list(messages.values_list('rfc_message_id', flat=True))
+    count = messages.update(body_text=None, body_sha256='', capture_state='headers', headers_only_rule=True)
+    send_text_removed(refs)
+    return count
+
+
 def _enforce_one(rule, cap, actor):
     counts = _empty_counts()
     if rule.kind == 'label':
@@ -516,9 +533,7 @@ def _enforce_one(rule, cap, actor):
             pk__in=_rule_message_ids(rule), body_text__isnull=False).values_list('pk', flat=True)[:cap + 1])
         remaining = len(ids) > cap
         ids = ids[:cap]
-        counts['bodies_cleared'] = MailMessage.objects.filter(pk__in=ids).update(
-            body_text=None, body_sha256='', capture_state='headers', headers_only_rule=True,
-        )
+        counts['bodies_cleared'] = _strip_bodies(ids)
         return counts, remaining
     if rule.action not in DROP_ACTIONS:
         return counts, False
@@ -599,9 +614,7 @@ def enforce_label_rules(mailbox, builtin, drop_map, strip_map, actor='job'):
     with transaction.atomic():
         _add(counts, drop_copies(drop, 'label'))
         if clear:
-            counts['bodies_cleared'] = MailMessage.objects.filter(
-                pk__in=clear, body_text__isnull=False).update(
-                body_text=None, body_sha256='', capture_state='headers', headers_only_rule=True)
+            counts['bodies_cleared'] = _strip_bodies(clear)
         _record('label', counts, mailbox=mailbox, actor=actor)
     return counts
 
@@ -617,6 +630,42 @@ def purge_expired_unmatched(now):
         qs.delete()
         _record('expiry', {'queue_rows': count})
     return count
+
+
+def messages_with_old_text(now=None):
+    """Messages whose text is older than ``CAPTURE_BODY_RETENTION_DAYS``; none while text is kept.
+
+    The clock is the date of the mail (Gmail's), not of its capture: a backfill then never keeps old text for
+    longer, and the reader of the mail goes by the same date. A date in the future, which an imported mail can
+    have, would keep its text for good, so the time of capture counts when it is earlier."""
+    cutoff = conf.body_cutoff(now)
+    if cutoff is None:
+        return MailMessage.objects.none()
+    return MailMessage.objects.filter(Q(sent_at__lt=cutoff) | Q(first_seen_at__lt=cutoff), body_text__isnull=False)
+
+
+def expire_bodies(now=None, cap=PURGE_CAP, max_chunks=None, actor='job'):
+    """Remove text that is too old, oldest first, ``cap`` messages per transaction. Works while capture is off.
+
+    Headers, attachment names and links stay. Messages somebody else is working on are left for the next call.
+    Returns the counts: messages, and full copies in other apps."""
+    counts = {'messages': 0, 'copies_elsewhere': 0}
+    if conf.body_retention_problem():
+        logger.error('mail capture: %s', conf.body_retention_problem())
+    chunks = 0
+    while max_chunks is None or chunks < max_chunks:
+        with transaction.atomic():
+            rows = list(messages_with_old_text(now).select_for_update(skip_locked=True).order_by('sent_at', 'pk')
+                        .values_list('pk', 'rfc_message_id')[:cap])
+            if not rows:
+                break
+            # capture_state stays: MailMessage.text_expired.
+            MailMessage.objects.filter(pk__in=[row[0] for row in rows]).update(body_text=None, body_sha256='')
+            counts['messages'] += len(rows)
+            counts['copies_elsewhere'] += send_text_removed(row[1] for row in rows)
+            _record('expiry', {'bodies_cleared': len(rows)}, actor=actor, remaining=len(rows) == cap)
+        chunks += 1
+    return counts
 
 
 def purge_old_records(now=None):

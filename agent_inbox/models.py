@@ -371,7 +371,8 @@ class RedactedSource(models.Model):
 class UnfinishedRedaction(models.Model):
     """A purged source whose content may still be here: its clean-up failed or was interrupted.
 
-    Written before the clean-up starts and deleted together with it (redaction.on_mail_purged).
+    Written in the transaction that deletes the message (redaction.on_mail_purging) and deleted together
+    with the clean-up.
     Holds no content and no error message: only what is needed to find the rows again.
     """
 
