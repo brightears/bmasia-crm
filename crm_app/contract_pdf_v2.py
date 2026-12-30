@@ -945,12 +945,12 @@ def _keep_commencement_with_duration(items, width):
 # fits this frame fits the page it moves to.
 _PAGE_FRAME_HEIGHT = PAGE_HEIGHT - CONTINUATION_PAGE_TOP - PAGE_BOTTOM
 # Points. The most text that travels with the signatures: the bound PR 53 and
-# the short service-package lists use. The standard Contacts clause with a
-# status line measures about 140 pt, so it always fits; longer wording only
+# the short service-package lists use. The standard Contacts clause with one
+# more line measures about 140 pt, so it always fits; longer wording only
 # keeps its last lines that fit.
 _EXECUTION_LEAD_MAX_HEIGHT = 200
 # Paragraphs or gaps searched before a signing table. The standard Contacts
-# block with a status line uses 8; the height cap is the real limit.
+# block with one more line uses 8; the height cap is the real limit.
 _EXECUTION_LOOKBACK = 12
 _CONTACTS_CLAUSE = re.compile(r'\d+\.\s*Contacts:')
 
@@ -986,9 +986,9 @@ def _execution_lead(items, position, width):
 
     The opening line is found first by structure: the paragraph a template
     placed right before its signature token (_mark_signing_lead), or a line
-    that keeps with the next one (a heading such as SIGNATURES, a status
-    line). Text extends it back to a numbered "Contacts:" clause or an
-    "IN WITNESS WHEREOF" line when one is near; for the standard builder and
+    that keeps with the next one (a heading such as SIGNATURES). Text extends
+    it back to a numbered "Contacts:" clause or an "IN WITNESS WHEREOF" line
+    when one is near; for the standard builder and
     the corporate combined format that is the only route. Of a long lead only
     the last lines that fit _EXECUTION_LEAD_MAX_HEIGHT travel. [] when none.
     """

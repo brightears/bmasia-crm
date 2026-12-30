@@ -3506,7 +3506,7 @@ class ContractViewSet(BaseModelViewSet):
                     elements.append(zone_table)
                     elements.append(Spacer(1, 0.2*inch))
 
-            # Template mode: Skip Additional Terms, Status Indicator, and Signatures
+            # Template mode: Skip Additional Terms and Signatures
             # (template already contains complete contract with signatures)
             # Footer is drawn via canvas callback — no flowable footer needed
 
@@ -3942,41 +3942,8 @@ and<br/><br/>
 
         # END OF ELSE BLOCK - Hardcoded clauses only run when no template
 
-        # Contract Status Indicator
-        if contract.status == 'Active':
-            status_style = ParagraphStyle(
-                'ActiveStatus',
-                parent=styles['Normal'],
-                fontSize=12,
-                textColor=colors.HexColor('#2e7d32'),
-                alignment=TA_CENTER,
-                spaceBefore=12,
-                spaceAfter=12
-            )
-            elements.append(Paragraph("<b>✓ ACTIVE CONTRACT</b>", status_style))
-        elif contract.status == 'Expired':
-            expired_style = ParagraphStyle(
-                'ExpiredStatus',
-                parent=styles['Normal'],
-                fontSize=12,
-                textColor=colors.HexColor('#c62828'),
-                alignment=TA_CENTER,
-                spaceBefore=12,
-                spaceAfter=12
-            )
-            elements.append(Paragraph("<b>⚠ EXPIRED</b>", expired_style))
-        elif contract.status == 'Signed':
-            signed_style = ParagraphStyle(
-                'SignedStatus',
-                parent=styles['Normal'],
-                fontSize=12,
-                textColor=colors.HexColor('#1976d2'),
-                alignment=TA_CENTER,
-                spaceBefore=12,
-                spaceAfter=12
-            )
-            elements.append(Paragraph("<b>✓ SIGNED</b>", signed_style))
-
+        # The contract's status is for our own records: never print it here
+        # (Norbert, 23 Dec 2026).
         elements.append(Spacer(1, 0.2*inch))
 
         # Signatures Section - Keep together with footer to prevent page break
@@ -4325,16 +4292,16 @@ and<br/><br/>
         if participation_agreements.exists():
             elements.append(Paragraph("PARTICIPATION AGREEMENTS UNDER THIS MASTER", heading_style))
 
-            pa_data = [['Agreement Number', 'Venue', 'Status', 'Period']]
+            # No status column: it is for our own records (Norbert, 23 Dec 2026).
+            pa_data = [['Agreement Number', 'Venue', 'Period']]
             for pa in participation_agreements:
                 pa_data.append([
                     pa.contract_number,
                     pa.company.name,
-                    pa.status,
                     f"{pa.start_date.strftime('%b %Y')} - {pa.end_date.strftime('%b %Y')}"
                 ])
 
-            pa_table = Table(pa_data, colWidths=[1.7*inch, 2.2*inch, 1.2*inch, 1.8*inch])
+            pa_table = Table(pa_data, colWidths=[1.7*inch, 3.4*inch, 1.8*inch])
             pa_table.setStyle(TableStyle([
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f5f5f5')),
                 ('FONT', (0, 0), (-1, 0), 'DejaVuSans-Bold', 10),
@@ -4595,8 +4562,7 @@ and<br/><br/>
             master_ref_text = f"""
             <b>Master Agreement Number:</b> {paragraph_text(master_contract.contract_number)}<br/>
             <b>Master Agreement Date:</b> {master_contract.start_date.strftime('%B %d, %Y')}<br/>
-            <b>Corporate Parent:</b> {paragraph_text(customer_legal_entity_name(master_contract.company))}<br/>
-            <b>Master Agreement Status:</b> {paragraph_text(master_contract.status)}
+            <b>Corporate Parent:</b> {paragraph_text(customer_legal_entity_name(master_contract.company))}
             """
             elements.append(Paragraph(master_ref_text, body_style))
             elements.append(Spacer(1, 0.2*inch))
