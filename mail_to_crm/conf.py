@@ -74,11 +74,10 @@ def mailboxes() -> frozenset:
     return frozenset(listed - {''} - never_mailboxes())
 
 
-def readable_mail():
-    """Stored messages with text in a mailbox that may be read, of any age. Can hold a message twice."""
+def allowed_mail():
+    """Stored messages in a mailbox that may be read, with or without text, of any age. Can hold a message twice."""
     return MailMessage.objects.filter(
-        copies__mailbox__email__in=mailboxes(), copies__mailbox__enabled=True, copies__mailbox__body_mode='body',
-    ).exclude(body_text__isnull=True).exclude(body_text='')
+        copies__mailbox__email__in=mailboxes(), copies__mailbox__enabled=True, copies__mailbox__body_mode='body')
 
 
 def summary_company():
@@ -90,12 +89,12 @@ def summary_company():
 
 
 def unknown_per_sender() -> int:
-    """How many mails of one sender the CRM does not know may cause a case in 24 hours."""
+    """How many mails of one sender who is not both known and proven may cause a case in 24 hours."""
     return _whole('MAIL_TO_CRM_UNKNOWN_PER_SENDER', DEFAULT_UNKNOWN_PER_SENDER)
 
 
 def unknown_per_company() -> int:
-    """The same for all unknown senders at one company together."""
+    """The same for all such senders at one company together."""
     return _whole('MAIL_TO_CRM_UNKNOWN_PER_COMPANY', DEFAULT_UNKNOWN_PER_COMPANY)
 
 

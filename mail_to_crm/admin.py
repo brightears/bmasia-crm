@@ -36,4 +36,4 @@ class MailReadRunAdmin(ReadOnlyAdmin):
 class MailReadStateAdmin(ReadOnlyAdmin):
     list_display = ('message_id', 'status', 'reason', 'attempts', 'checked_at', 'reported_at')
     list_filter = ('status', 'reason')
-    fields = ('message_id', 'status', 'reason', 'attempts', 'checked_at', 'reported_at', 'run')
+    fields = ('message_id', 'status', 'reason', 'attempts', 'checked_at', 'reported_at', 'reported_weight', 'run')

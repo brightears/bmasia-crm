@@ -23,6 +23,7 @@ from mail_capture.parse import Address, domain_in, is_internal, match_key, sende
 from mail_capture.rules import SKIP_SYSTEM_LABELS, is_freemail, message_rule_action
 from mail_capture.snapshot import load_rules
 from mail_to_crm.blanking import blank, blank_under, visible
+from mail_to_crm.words import case_topic_for
 
 READ, SKIPPED, FOR_PERSON = 'read', 'skipped', 'for_person'
 
@@ -326,6 +327,37 @@ def is_known_sender(message, company) -> bool:
     return key in known or is_domain_of(message.from_address, company)
 
 
+_SUBJECT_CODES = {'renewal': 'contract', 'finance': 'money', 'sales': 'money'}
+_NO_TEXT = {'several_companies': 'no_text_several', 'company_not_certain': 'no_text_not_certain'}
+
+
+def subject_code(subject, sender='') -> str:
+    """'contract' or 'money' when a subject alone says so. '' otherwise, and always for private or automatic mail."""
+    subject = ' '.join(visible(subject).split())
+    if (_CONFIDENTIAL_SUBJECT.search(subject) or _AUTOMATED_SUBJECT.search(subject)
+            or _AUTOMATED_SENDER.search(sender.partition('@')[0])):
+        return ''
+    return _SUBJECT_CODES.get(case_topic_for(subject), '')
+
+
+def _without_text(message, subject) -> Screened:
+    """An empty mail, one with only an attachment, or one whose text capture did not store: a person has to look."""
+    if message.direction == 'outbound':  # our own
+        return Screened(SKIPPED, 'no_text')
+    about = subject_code(subject)
+    if about:
+        return Screened(FOR_PERSON, f'no_text_{about}')
+    company, reason = matched_company(message)
+    if company is not None:
+        return Screened(FOR_PERSON, 'no_text')
+    if reason != 'no_company':
+        return Screened(FOR_PERSON, _NO_TEXT[reason])
+    if any(row.role == 'from' and row.contact is not None for row in message.participants.all()):
+        return Screened(FOR_PERSON, 'no_text')
+    # It can be private or spam, so the summary counts it and does not list it.
+    return Screened(FOR_PERSON, 'no_text_no_company')
+
+
 def screen(message, rules: Rules) -> Screened:
     """``message`` comes with copies, participants, matches and conversation; see runner.candidates."""
     copies = list(message.copies.all())
@@ -335,7 +367,7 @@ def screen(message, rules: Rules) -> Screened:
     if reason:
         return Screened(SKIPPED, reason)
     if not body:
-        return Screened(SKIPPED, 'no_text')
+        return _without_text(message, subject)
     if message.direction == 'claimed_internal':
         return Screened(FOR_PERSON, 'sender_not_certain')
     if message.message_id_synthetic or gmail_ref_problem(canonical_message_id(message.rfc_message_id)):

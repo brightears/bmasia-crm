@@ -120,7 +120,7 @@ def _by_topic(cases):
 
 
 def _as_one(cases):
-    """Everything in one case, under the topic that weighs most. For senders the CRM does not know."""
+    """Everything in one case, under the topic that weighs most. For senders who are not both known and proven."""
     cases = sorted(cases, key=lambda case: _WEIGHT.index(case.topic))
     return [(cases[0].topic, cases)]
 
@@ -136,7 +136,7 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
         intro += ' The sender is not known in the CRM at this company.'
     if not screened.proven:
         intro += ' It is not proven that the email comes from the address it names as its sender.'
-    groups = _by_topic(cases) if screened.known_sender or not cases else _as_one(cases)
+    groups = _by_topic(cases) if (screened.known_sender and screened.proven) or not cases else _as_one(cases)
     for place, (topic, found) in enumerate(groups):
         def open_with(source_ref):
             return open_or_update_case(

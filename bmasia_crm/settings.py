@@ -444,8 +444,9 @@ CASE_LINK_BASE_URL = config('CASE_LINK_BASE_URL', default='https://bmasia-crm-fr
 # until every value is set, and nothing starts it by itself. Numbers are read as text and parsed in
 # mail_to_crm/conf.py: a missing or malformed limit stops the reader.
 MAIL_TO_CRM_ENABLED = config('MAIL_TO_CRM_ENABLED', default=False, cast=bool)
-# While this is on, every change read in a mail waits for a click, contact details included.
-MAIL_TO_CRM_ALL_CHANGES_WAIT = config('MAIL_TO_CRM_ALL_CHANGES_WAIT', default=True, cast=bool)
+# While this is on, every change read in a mail waits for a click, contact details included. Only the word
+# False turns it off; nothing, a space, 0, no, off or a typing error leaves it on.
+MAIL_TO_CRM_ALL_CHANGES_WAIT = config('MAIL_TO_CRM_ALL_CHANGES_WAIT', default=True, cast=lambda value: str(value).strip().lower() != 'false')
 # One service account of its own, without token or password, that is named in both
 # AGENT_INBOX_AGENT_USERNAMES and AGENT_INBOX_TRUSTED_RECORDER_USERNAMES (why: conf.account_problems).
 MAIL_TO_CRM_USERNAME = config('MAIL_TO_CRM_USERNAME', default='')
@@ -461,7 +462,7 @@ MAIL_TO_CRM_MAX_ATTEMPTS = config('MAIL_TO_CRM_MAX_ATTEMPTS', default='3')
 MAIL_TO_CRM_MAX_AGE_DAYS = config('MAIL_TO_CRM_MAX_AGE_DAYS', default='14')
 # The ID of our own company record. It carries the daily summary of mail nobody could place.
 MAIL_TO_CRM_SUMMARY_COMPANY_ID = config('MAIL_TO_CRM_SUMMARY_COMPANY_ID', default='')
-# How many mails of senders the CRM does not know may cause a case in 24 hours. The rest goes into the summary.
+# How many mails of senders who are not both known and proven may cause a case in 24 hours. The rest goes into the summary.
 MAIL_TO_CRM_UNKNOWN_PER_SENDER = config('MAIL_TO_CRM_UNKNOWN_PER_SENDER', default='3')
 MAIL_TO_CRM_UNKNOWN_PER_COMPANY = config('MAIL_TO_CRM_UNKNOWN_PER_COMPANY', default='10')
 

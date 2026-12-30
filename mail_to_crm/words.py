@@ -30,7 +30,14 @@ _CANCEL = re.compile(
     # fewer zones
     r"|\b(?:reduc|downgrad|downsiz)\w*\b(?:(?!volume|noise|sound|bass|loud)[^.\n]){0,30}\b(?:zones?|locations?|outlets?|venues?|plan|package|subscription)\b"
     r"|\bremov(?:e|ing) (?:(?:the|our|one|two|three|four|five|some|\d{1,2}|pool|lobby|bar)\s){0,3}zones?\b"
-    r"|\btake\b[^.\n]{0,30}\boff (?:our|the) (?:plan|contract|subscription)\b"
+    r"|\btak(?:e|ing|en)\b[^.\n]{0,30}\boff (?:our|the|your|this) (?:plan|contract|subscription|services?(?! (?:area|counter|entrance|menu)))\b"
+    # somebody else, the last month, no more bills
+    r"|\b(?:go|going|went|gone) with (?:somebody|someone) else\b(?! (?:as|to|at|in|on)\b)"
+    r"|\b(?:go|going|went|gone) with (?:another|a different|an alternative) (?:provider|supplier|company|vendor|partner)\b"
+    r"|\b(?:is|be|was) (?:our|my) (?:very )?last month\b(?!')|\blast month with you\b"
+    r"|\bno (?:more|further) (?:billing|bills?|invoic(?:es?|ing)|charges?)\b(?! (?:is|are|was|were|open|due|pending|outstanding|left|missing)\b)"
+    r"|\bstop (?:billing|invoicing)\b|\bstop charging (?:us|our|my)\b"
+    r"|(?:\bnot|\bnever|n't) (?:bill|charge|invoice) us (?:any ?more|again|further|from)\b"
     # German
     r'|(?<!\ban)(?<!\bange)(?<!\bver)(?<!\bverge)(?<!\banzu)kündig\w*|\babbestell\w*|\babzubestellen|\bstornier\w*|\bbeend(?:en|et|igen|igt)\b|\bvertragsende\b'
     r'|\bnicht (?:mehr |weiter )?(?:verlänger\w*|weiterführen|fortsetzen|fortführen)|\bausst(?:eigen|ieg)\b|\bpausier\w*'
@@ -38,7 +45,12 @@ _CANCEL = re.compile(
     rf'|\b{_WHEN}[^.\n]{{0,20}}\b(?:abstellen|einstellen|abschalten|stoppen)\b|\bschließ\w*[^.\n]{{0,20}}\b(?:konto|account)\b'
     r'|\b(?:reduzier|verringer)\w*[^.\n]{0,30}\b(?:zonen?|standorte?n?)\b|\b(?:zonen?|standorte?n?)\b[^.\n]{0,30}\b(?:reduzier|verringer)\w*'
     r'|\brésili\w*|\brescind\w*'
+    r'|\banbieterwechsel\w*|\b(?:anbietern?|dienstleistern?)\b[^.\n]{0,20}\b(?:ge|zu)?wechsel\w*'
+    r'|\bwechsel\w*[^.\n]{0,30}\b(?:anbietern?|dienstleistern?)\b'
+    r'|\bnicht (?:mehr |länger )?weiter(?:zu)?machen\b|\b(?:wir machen|machen wir)\b[^.\n]{0,30}\bnicht (?:mehr |länger )?weiter\b'
+    r'|\bwiderruf(?!s(?:recht|belehrung|frist|formular))\w*|\bwiderrief\w*'
     # Thai
+    r'|ขอเลิก(?!งาน|เรียน|ประชุม)|(?<!เพลงนี้)(?<!เพลงนั้น)(?<!เพลง)ไม่เอาแล้ว|เปลี่ยนไปใช้(?:ของ)?(?:เจ้า|บริษัท|ผู้ให้บริการ)อื่น'
     r'|ยกเลิก|บอกเลิก|เลิกใช้|เลิกสัญญา|ไม่ต่อ(?:สัญญา|อายุ|แล้ว|บริการ)|หยุด(?:การ)?(?:ใช้|บริการ)|ไม่ใช้บริการ|ไม่(?:ต้องการ|ประสงค์)(?:จะ|ที่จะ)?(?:ใช้|ต่อ)'
     r'|ยุติ|(?:พัก|ระงับ)(?:การใช้)?บริการ|ปิดกิจการ|ลด(?:จำนวน)?โซน', re.IGNORECASE)
 _INVOICE = re.compile(r'\b(?:invoic\w*|payments?|paid|unpaid|refund\w*|credit notes?|receipts?|overdue(?! thanks)|purchase orders?|withholding tax|vat)\b'
@@ -83,6 +95,7 @@ _HARMLESS = re.compile(
     # a song or this mail is deleted, and nothing that we store is named after it
     rf"|\b(?:merg|delet|eras)\w*[^.\n]{{0,30}}\b(?:songs?|tracks?|playlists?|button|key)\b(?![^.\n]{{0,80}}\b{_RECORD}\b)"
     r"|\bdelet(?:e|ing) (?:this|the) (?:e-?mail|message)\b(?: and (?:any|all) \w+)?"
+    r"|\b(?:einwilligung|zustimmung)\b[^.\n]{0,60}\bwiderruf\w*|\bwiderruf\w*[^.\n]{0,30}\b(?:einwilligung|zustimmung)\b"
     r"|\b(?:vat|tax)(?: ?(?:id|no|number|reg\w*))?[ .:#]{0,4}\d[\d -]{6,20}", re.IGNORECASE)
 # The standard text below a mail, from its first words to the end of its sentence.
 _DISCLAIMER = re.compile(

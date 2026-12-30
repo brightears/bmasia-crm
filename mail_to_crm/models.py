@@ -80,7 +80,9 @@ class MailReadState(models.Model):
     checked_at = models.DateTimeField()
     run = models.ForeignKey(MailReadRun, on_delete=models.SET_NULL, null=True, blank=True, related_name='states')
     reported_at = models.DateTimeField(null=True, blank=True, help_text='When it was listed in a daily summary case')
-    # No foreign key: only counted and compared.
+    reported_weight = models.PositiveSmallIntegerField(
+        default=0, help_text='How important it was when it was last listed; it is listed again only when that grows')
+    # No foreign key: only counted and compared. Also set for a known sender whose address is not proven.
     unknown_sender_at = models.UUIDField(
         null=True, blank=True, help_text='The company at which a sender the CRM does not know caused a case with this message')
 

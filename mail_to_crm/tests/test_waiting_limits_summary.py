@@ -219,6 +219,20 @@ def test_a_summary_that_fails_leaves_the_run_as_it_is(ready, mail, monkeypatch):
 # ------------------------------------------------------------------ 14: senders the CRM does not know
 
 
+def test_an_address_at_a_shared_domain_has_a_line_of_its_own(ready, mailbox):
+    from mail_capture.models import UnmatchedSender
+    now = timezone.now()
+    rows = {reason: UnmatchedSender.objects.create(
+        address=f'{reason}@group.example.com', domain='group.example.com', first_seen=now, last_seen=now, message_count=1,
+        message_keys=[[reason, MAILBOX]], mailboxes=[MAILBOX], samples=[{'k': reason, 'm': MAILBOX, 's': 'Hello'}],
+        reason=reason, expires_at=now + timedelta(days=30)) for reason in ('shared_domain', 'domain_match', 'unknown')}
+    runner.run(NoModel())
+    text = summaries().get().evidence.get().summary
+    assert f'Entry {rows["shared_domain"].pk}' in text and 'group.example.com' not in text
+    assert f'{MAILBOX}: 1 address' in text and f'{MAILBOX}: 1 addresses' not in text
+    assert str(rows['domain_match'].pk) not in text and str(rows['unknown'].pk) not in text
+
+
 def test_three_cases_per_unknown_sender(ready, mail):
     messages = [mail(PLAIN, sender=STRANGER, sender_name='Stranger') for _ in range(4)]
     run = runner.run(FakeModel(silent()))
@@ -279,7 +293,7 @@ def test_one_mail_of_an_unknown_sender_is_one_case(ready, mail):
 @pytest.mark.parametrize('topics, code', [
     (['renewal'], 'limit_contract'), (['technical', 'renewal'], 'limit_contract'),
     (['renewal', 'sales'], 'limit_contract_and_money'), (['sales'], 'limit_money'), (['technical', 'finance'], 'limit_money'),
-    (['technical'], 'limit_other'), (['unclear'], 'limit_other'),
+    (['technical'], 'limit_other'), (['unclear'], 'limit_not_sure'),
 ])
 def test_the_code_keeps_what_the_mail_is_about(topics, code):
     assert limit_code([CaseFinding(topic, 'x', 'medium', '') for topic in topics]) == code
