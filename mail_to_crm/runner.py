@@ -22,7 +22,7 @@ from mail_to_crm.claude_model import PRICES, REGIONS, ClaudeModel, ModelProblem,
 from mail_to_crm.handover import HandoverStopped, hand_over
 from mail_to_crm.models import MailReadRun, MailReadState
 from mail_to_crm.reading import PROMPT_VERSION, SCHEMA, SYSTEM, NotTheShape, check, context_for, model_input
-from mail_to_crm.summary import LIMIT, limit_code, weight_of, write_summary
+from mail_to_crm.summary import ATTACHMENT, LIMIT, limit_code, weight_of, write_summary
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +78,8 @@ def candidates(retries_first=0) -> list:
     waiting = recent.filter(Q(mail_read_state__status='for_person') | Q(
         mail_read_state__status='skipped', mail_read_state__reason='mailbox_not_allowed') | Q(
         mail_read_state__status='skipped', mail_read_state__reason='no_text', body_text__gt='')).exclude(
-        mail_read_state__reason__startswith=LIMIT)  # these were read and are in the daily summary
+        Q(mail_read_state__reason__startswith=LIMIT)
+        | Q(mail_read_state__reason__startswith=ATTACHMENT))  # these were read and are in the daily summary
     looked_at, found = 'mail_read_state__checked_at', []
     for rows, order, most in ((failed, looked_at, retries_first), (fresh, 'sent_at', SCAN_CAP), (failed, looked_at, SCAN_CAP),
                               (waiting, looked_at, SCAN_CAP)):
@@ -134,6 +135,7 @@ class _Run:
         self.rules = screening.current_rules()
         self.codes, self.in_a_row = Counter(), 0
         self.suspects, self.answered = [], False
+        self.forgotten = []  # messages that _too_old could not remember
         # The last runs that asked the model: one that did not says nothing about the service.
         last = list(MailReadRun.objects.exclude(pk=run.pk).filter(calls__gt=0).order_by('-started_at')[:PROBLEMS_IN_A_ROW])
         before = last[0] if last else None
@@ -245,7 +247,9 @@ class _Run:
             self.codes.update({f'dropped_{code}': count for code, count in findings.dropped.items()})
             self._save(**passed.counts, findings_dropped=sum(findings.dropped.values()))
             caused_a_case = passed.counts['cases_opened'] or passed.counts['cases_updated']
-            self._settle(fresh, 'done', passed.reason,
+            # A case brings somebody to this mail. Without one, a letter in an attachment would go unseen.
+            letter = '' if caused_a_case else screening.attachment_code(fresh, now.parts[2])
+            self._settle(fresh, 'for_person' if letter else 'done', letter or passed.reason,
                          unknown_sender_at=now.company.pk if caused_a_case and limited else None)
 
     def _over_the_limit(self, message, company) -> bool:
@@ -326,6 +330,7 @@ class _Run:
                     self._undone(codes)
             else:
                 self.codes['too_old_failed'] += 1
+                self.forgotten.append(pk)
 
     def daily_summary(self):
         """Tell a person about the mail nobody dealt with. A failure here changes nothing else about the run."""
@@ -336,7 +341,7 @@ class _Run:
                 if not conf.enabled() or conf.account_problems(conf.reader_account()):
                     return
                 self._too_old()
-                self.codes.update(write_summary(self.user, self.run))
+                self.codes.update(write_summary(self.user, self.run, self.forgotten))
         except _Stop:
             self._undone(codes)
         except Exception as error:

@@ -40,6 +40,9 @@ class Command(BaseCommand):
             wrong.append(f'The run ended early: {run.reason}.')
         if run.codes.get('daily_summary_failed'):
             wrong.append('The daily summary could not be written; the next run tries again.')
+        if run.codes.get('too_old_failed'):
+            wrong.append(f"{run.codes['too_old_failed']} messages were not read in time and could not be remembered; "
+                         'the next run tries again.')
         if wrong:
             raise CommandError(' '.join(wrong))
 

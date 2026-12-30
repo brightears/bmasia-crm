@@ -296,7 +296,7 @@ def test_a_message_that_cannot_be_remembered_does_not_block_the_summary(ready, m
 
     monkeypatch.setattr(runner._Run, '_settle', broken)
     run = runner.run(NoModel())
-    assert run.codes == {'daily_summary': 1, 'too_old': 1, 'too_old_failed': 1} and run.messages_for_person == 1
+    assert run.codes == {'daily_summary': 1, 'too_old': 1, 'too_old_failed': 1, 'too_old_failed_named': 1} and run.messages_for_person == 1
     assert f'Message {good.pk}.' in text() and not MailReadState.objects.filter(pk=bad.pk).exists()
 
 

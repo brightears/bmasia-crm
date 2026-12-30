@@ -317,7 +317,8 @@ class MailMatchAdmin(ReadOnlyAdmin):
 
 @admin.register(UnmatchedSender)
 class UnmatchedSenderAdmin(ReadOnlyAdmin):
-    list_display = ('address', 'domain', 'reason', 'status', 'message_count', 'last_seen', 'expires_at')
+    # The daily summary of mail_to_crm names an entry by its ID only.
+    list_display = ('address', 'domain', 'reason', 'status', 'message_count', 'last_seen', 'expires_at', 'id')
     list_filter = ('status', 'reason')
 
 

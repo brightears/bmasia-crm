@@ -23,7 +23,7 @@ from mail_capture.parse import Address, domain_in, is_internal, match_key, sende
 from mail_capture.rules import SKIP_SYSTEM_LABELS, is_freemail, message_rule_action
 from mail_capture.snapshot import load_rules
 from mail_to_crm.blanking import blank, blank_under, visible
-from mail_to_crm.words import case_topic_for
+from mail_to_crm.words import above_greeting, case_topic_for
 
 READ, SKIPPED, FOR_PERSON = 'read', 'skipped', 'for_person'
 
@@ -338,6 +338,38 @@ def subject_code(subject, sender='') -> str:
             or _AUTOMATED_SENDER.search(sender.partition('@')[0])):
         return ''
     return _SUBJECT_CODES.get(case_topic_for(subject), '')
+
+
+# No letter: calendar entries, business cards, signatures of the mail itself, and pictures that belong to a signature.
+_NO_LETTER = re.compile(r'\.(?:ics|vcf|p7s|asc|sig)$|^winmail\.dat$', re.IGNORECASE)
+_NO_LETTER_TYPES = ('text/calendar', 'text/vcard', 'text/x-vcard', 'application/ics', 'application/ms-tnef')
+_LOGO = re.compile(r'^image\d{3}\b|logo|signature|banner|icon', re.IGNORECASE)
+_PHOTO = 100_000  # bytes; a smaller picture is taken for part of a signature
+_SPEAKS_OF_IT = re.compile(r'\b(?:attach\w*|enclos\w*|anbei|anhang|angehängt\w*|beigefügt\w*)\b|แนบ', re.IGNORECASE)
+_SHORT = 300  # characters above the greeting
+
+
+def _is_letter(attachment) -> bool:
+    """Whether it can hold what the sender wants to say, from its name, type and size. Capture leaves out inline images."""
+    name, kind = str(attachment.get('filename') or ''), str(attachment.get('mime_type') or '').lower()
+    if kind.startswith('image/'):
+        return (attachment.get('size') or 0) >= _PHOTO and not _LOGO.search(name)
+    return not (kind in _NO_LETTER_TYPES or kind.endswith('-signature') or _NO_LETTER.search(name))
+
+
+def attachment_code(message, body) -> str:
+    """The reason code for a customer's mail that may say in an attachment what its text does not, or ''."""
+    letters = [one for one in message.attachments or () if isinstance(one, dict) and _is_letter(one)]
+    if message.direction != 'inbound' or not letters:
+        return ''
+    names = [re.sub(r'[\W_]+', ' ', str(one.get('filename') or '').rpartition('.')[0] or str(one.get('filename') or ''))
+             for one in letters]
+    about = {_SUBJECT_CODES.get(case_topic_for(name)) for name in names}
+    if 'contract' in about:
+        return 'attachment_contract'
+    if len(above_greeting(body)) > _SHORT and not _SPEAKS_OF_IT.search(body):
+        return ''
+    return 'attachment_money' if 'money' in about else 'attachment'
 
 
 def _without_text(message, subject) -> Screened:

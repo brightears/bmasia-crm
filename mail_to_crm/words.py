@@ -19,6 +19,8 @@ _WHEN = rf'(?:from|as of|by|after|until|starting|beginning|effective|end of|ab|z
 _NOUN = r'(?:services?|subscriptions?|contracts?|accounts?|agreements?|licen[cs]es?|cooperation|collaboration|partnership|plans?)'
 _THEIRS = r'(?:using |with )?(?:(?:the|our|your|this|that|all|my|both|every|any)\s){0,2}(?:(?!of\b|at\b|in\b|for\b)[\w-]+\s){0,2}'
 
+_ANOTHER_ONE = r'zu eine[mr] (?:anderen|neuen) (?:anbieter|dienstleister|firma|unternehmen)'
+
 _CANCEL = re.compile(
     r"\bcancel\w*|\bterminat(?:e|es|ed|ing|ion)\b|\bdiscontinu\w*|\bnon-?renewal|\bunsubscrib\w*|\bdeactivat\w*"
     r"|\b(?:not|n[o']t|don.t|won.t|no longer)\b[^.\n]{0,30}\b(?:renew\w*|continue|extend|proceed|go ahead|need (?:the|your) (?:service|music))"
@@ -31,6 +33,8 @@ _CANCEL = re.compile(
     r"|\b(?:reduc|downgrad|downsiz)\w*\b(?:(?!volume|noise|sound|bass|loud)[^.\n]){0,30}\b(?:zones?|locations?|outlets?|venues?|plan|package|subscription)\b"
     r"|\bremov(?:e|ing) (?:(?:the|our|one|two|three|four|five|some|\d{1,2}|pool|lobby|bar)\s){0,3}zones?\b"
     r"|\btak(?:e|ing|en)\b[^.\n]{0,30}\boff (?:our|the|your|this) (?:plan|contract|subscription|services?(?! (?:area|counter|entrance|menu)))\b"
+    # "we would like to leave", but not "leave a review" or "leave the music on"
+    rf"|\bwe(?:'d like| would like| want| wish| decided| have decided|'ve decided) to leave(?=\s*(?:$|[,;:)]|{_WHEN}|at the {_WHEN}))"
     # somebody else, the last month, no more bills
     r"|\b(?:go|going|went|gone) with (?:somebody|someone) else\b(?! (?:as|to|at|in|on)\b)"
     r"|\b(?:go|going|went|gone) with (?:another|a different|an alternative) (?:provider|supplier|company|vendor|partner)\b"
@@ -47,6 +51,7 @@ _CANCEL = re.compile(
     r'|\brésili\w*|\brescind\w*'
     r'|\banbieterwechsel\w*|\b(?:anbietern?|dienstleistern?)\b[^.\n]{0,20}\b(?:ge|zu)?wechsel\w*'
     r'|\bwechsel\w*[^.\n]{0,30}\b(?:anbietern?|dienstleistern?)\b'
+    rf'|\bgehen\b[^.\n]{{0,30}}\b{_ANOTHER_ONE}\b|\b{_ANOTHER_ONE} (?:gehen|gegangen|(?:ge)?wechsel\w*)\b'
     r'|\bnicht (?:mehr |länger )?weiter(?:zu)?machen\b|\b(?:wir machen|machen wir)\b[^.\n]{0,30}\bnicht (?:mehr |länger )?weiter\b'
     r'|\bwiderruf(?!s(?:recht|belehrung|frist|formular))\w*|\bwiderrief\w*'
     # Thai
@@ -106,6 +111,16 @@ _DISCLAIMER = re.compile(
 _GREETING = re.compile(r'^\W*(?:(?:best|kind|warm|many)?\s?(?:regards|wishes)|sincerely|yours \w+|mit freundlichen grüßen|(?:viele|beste|liebe|freundliche) grüße'
                        r'|ขอแสดงความนับถือ|ด้วยความเคารพ)\b.{0,20}$', re.IGNORECASE)
 _WEB = re.compile(r'https?://|\bwww\.|\S@\S', re.IGNORECASE)
+
+
+def above_greeting(text) -> str:
+    """What stands before "Best regards", so without the signature."""
+    kept = []
+    for line in str(text or '').splitlines():
+        if _GREETING.match(line.strip()):
+            break
+        kept.append(line)
+    return '\n'.join(kept).strip()
 
 
 def _joined(text) -> str:
