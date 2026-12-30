@@ -180,7 +180,7 @@ def test_healthz_is_public_and_touches_no_database(client, django_assert_num_que
     with django_assert_num_queries(0):
         response = client.get('/healthz/')
     assert response.status_code == 200
-    assert response.json() == {'status': 'ok'}
+    assert response.json() == {'status': 'ok', 'commit': ''}
     assert 'no-cache' in response['Cache-Control'] or 'max-age=0' in response['Cache-Control']
 
 
@@ -192,7 +192,12 @@ def test_healthz_only_answers_reads(client):
 def test_healthz_answers_without_the_trailing_slash(client):
     response = client.get('/healthz')
     assert response.status_code == 200
-    assert response.json() == {'status': 'ok'}
+    assert response.json() == {'status': 'ok', 'commit': ''}
+
+
+def test_healthz_names_the_running_commit(client, monkeypatch):
+    monkeypatch.setenv('RENDER_GIT_COMMIT', 'abc123')
+    assert client.get('/healthz/').json() == {'status': 'ok', 'commit': 'abc123'}
 
 
 # --- the mail layer's failure text ---------------------------------------------------------
