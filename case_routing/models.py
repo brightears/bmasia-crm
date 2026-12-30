@@ -199,7 +199,8 @@ class CaseNotificationRun(models.Model):
 class UnfinishedPurge(models.Model):
     """A deleted message whose words may still stand in the evidence of a case (case_routing/purge.py).
 
-    Stored before the clean-up and deleted together with it, so what is here failed or was interrupted.
+    Stored in the transaction that deletes the message and deleted together with the clean-up, so what is here
+    failed or was interrupted.
     It holds the message's reference and the class of the error, never any text.
     """
     source_ref = models.CharField(max_length=500, unique=True)

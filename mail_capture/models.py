@@ -190,7 +190,9 @@ class MailMessage(models.Model):
 
     ``body_text`` stays empty unless the capturing mailbox has
     ``body_mode='body'`` and the message matched a company. Purging deletes the
-    row (with copies, participants and matches); no tombstone is kept.
+    row (with copies, participants and matches); no tombstone is kept. Text older
+    than ``CAPTURE_BODY_RETENTION_DAYS`` is removed while the rest of the row
+    stays; ``capture_state`` stays ``body`` then (``text_expired``).
     """
 
     DIRECTION_CHOICES = [
@@ -261,6 +263,11 @@ class MailMessage(models.Model):
 
     def __str__(self):
         return f'message {self.pk} ({self.direction}, {self.sent_at:%Y-%m-%d})'
+
+    @property
+    def text_expired(self):
+        """Its text was removed, or never fetched, because of its age. Mail that never had text is 'headers'."""
+        return self.capture_state == 'body' and self.body_text is None
 
 
 class MailboxCopy(models.Model):

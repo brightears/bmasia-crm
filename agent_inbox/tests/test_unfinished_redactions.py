@@ -186,3 +186,38 @@ def test_an_administrator_can_look_but_not_change(rf):
                 or shown.has_delete_permission(request))
     assert {field.name for field in UnfinishedRedaction._meta.fields} == {
         'id', 'source_system', 'source_ref', 'attempts', 'last_error', 'created_at', 'last_tried_at'}
+
+
+# ------------------------------------------------------------------ the signals inside the transaction
+
+
+def test_the_setting_names_one_signal_and_the_others_stand_on_it(mails):
+    from django.dispatch import Signal
+
+    from mail_capture import signals
+    for name, receiver in (('purging', redaction.on_mail_purging), ('text_removed', redaction.on_text_removed)):
+        assert receiver in getattr(signals.mail_purged, name)._live_receivers(None)[0]
+    plain = Signal()  # one without the others, from another sender
+    signals.plain_for_test = plain
+    try:
+        assert redaction.connect_purge_signal('mail_capture.signals.plain_for_test')
+    finally:
+        del signals.plain_for_test
+    plain.send(sender='test', source_refs=REFS[:1])
+    assert left() == set(REFS[1:]) and not UnfinishedRedaction.objects.exists()
+
+
+def test_storing_the_references_does_not_clean_up_and_keeps_what_is_known(mails):
+    UnfinishedRedaction.objects.create(source_system='gmail', source_ref=REFS[0], attempts=2, last_error='ValueError',
+                                       last_tried_at=timezone.now() - timedelta(days=1))
+    redaction.on_mail_purging(source_refs=REFS[:2])
+    assert left() == set(REFS)
+    assert dict(UnfinishedRedaction.objects.values_list('source_ref', 'attempts')) == {REFS[0]: 2, REFS[1]: 0}
+    assert not redaction.retry_unfinished(older_than=timedelta(hours=1))['cleared'], 'its clean-up starts now'
+
+
+def test_removed_text_leaves_the_rest_and_other_mails(mails):
+    assert redaction.on_text_removed(source_refs=[REFS[0], 'unknown@mail.example.com']) == 1
+    assert left() == set(REFS[1:])
+    row = Activity.objects.get(source_ref=REFS[0])
+    assert row.summary == SECRET and not row.is_redacted and not RedactedSource.objects.exists()

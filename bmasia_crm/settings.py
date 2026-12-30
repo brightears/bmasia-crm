@@ -378,6 +378,10 @@ CAPTURE_EXTRA_FREEMAIL_DOMAINS = config('CAPTURE_EXTRA_FREEMAIL_DOMAINS', defaul
 # How long capture keeps its run rows and its mailbox access log (days).
 CAPTURE_RUN_RETENTION_DAYS = config('CAPTURE_RUN_RETENTION_DAYS', default=90, cast=int)
 CAPTURE_ACCESS_LOG_RETENTION_DAYS = config('CAPTURE_ACCESS_LOG_RETENTION_DAYS', default=365, cast=int)
+# How long the text of a captured email is kept (days since the email's date); its headers stay.
+# Empty or 0 keeps it. Read as text and parsed in mail_capture/conf.py: a value that cannot be
+# read deletes nothing and is reported by the system check and by expire_mail_text.
+CAPTURE_BODY_RETENTION_DAYS = config('CAPTURE_BODY_RETENTION_DAYS', default='')
 # Gmail credentials for capture (mail_capture/credentials.py). Mode off (the
 # default) makes no credential. keyless: workload identity federation signs as
 # GOOGLE_CAPTURE_SERVICE_ACCOUNT (no key stored). key_file: a service-account

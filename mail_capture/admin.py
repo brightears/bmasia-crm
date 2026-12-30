@@ -283,11 +283,15 @@ class MailParticipantInline(admin.TabularInline):
 
 @admin.register(MailMessage)
 class MailMessageAdmin(ReadOnlyAdmin):
-    list_display = ('sent_at', 'direction', 'subject', 'capture_state', 'conversation')
+    list_display = ('sent_at', 'direction', 'subject', 'capture_state', 'text_expired', 'conversation')
     list_filter = ('direction', 'capture_state', 'message_id_synthetic')
     date_hierarchy = 'sent_at'
     exclude = ('body_text',)
     inlines = (MailParticipantInline, MailboxCopyInline)
+
+    @admin.display(boolean=True, description='Text removed by age')
+    def text_expired(self, obj):
+        return obj.text_expired
 
 
 @admin.register(MailConversation)

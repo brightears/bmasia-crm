@@ -136,7 +136,7 @@ def mail(mailbox, company, ann):
         message = MailMessage.objects.create(**{
             'rfc_message_id': message_id or f'message-{number}@mail.example.com', 'conversation': conversation,
             'sent_at': now, 'from_address': sender, 'from_name': sender_name, 'subject': subject,
-            'direction': direction, 'body_text': body, 'capture_state': 'body', **fields})
+            'direction': direction, 'body_text': body, 'capture_state': 'body' if body else 'headers', **fields})
         for place, box in enumerate(copies):
             MailboxCopy.objects.create(message=message, mailbox=box, gmail_id=f'copy{number}-{place}', label_ids=list(labels))
         for role, address, name in [('from', sender, sender_name), *(('to', address, '') for address in to)]:

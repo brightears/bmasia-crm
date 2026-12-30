@@ -5,6 +5,7 @@ piece of evidence from that message it blanks the quote, the summary and the lin
 matter in the same mail (``<message-id>#topic``). In a summary that lists several messages (MAIL_SUMMARY)
 only the line of that message goes. The case, its ticket, who holds it and what people wrote about it
 stay. A notification that was sent earlier may have carried the quote; that cannot be called back.
+The references are stored in the transaction that deletes the message (``purging``, on the same signal).
 A clean-up that fails is noted in UnfinishedPurge and tried again.
 """
 import logging
@@ -76,15 +77,34 @@ def blank_evidence_of(refs) -> int:
     return done
 
 
+def _messages_of(refs) -> list:
+    return sorted({_message_of(ref) for ref in refs or [] if ref} - {''})
+
+
+def on_mail_purging(sender=None, source_system='gmail', source_refs=None, **kwargs):
+    """Receiver of ``purging``, sent inside the transaction that deletes the messages. Only stores the references.
+
+    An error is not caught: the deletion is then undone and tried again later. An entry that is there already is
+    written again: that waits for a clean-up that is just ending it, which would otherwise take it away unseen.
+    """
+    from case_routing.models import UnfinishedPurge
+    if source_system != 'gmail':
+        return
+    UnfinishedPurge.objects.bulk_create(
+        [UnfinishedPurge(source_ref=ref) for ref in _messages_of(source_refs)],
+        update_conflicts=True, unique_fields=['source_ref'], update_fields=['last_tried_at'])
+
+
 def on_mail_purged(sender=None, source_system='gmail', source_refs=None, **kwargs):
     """Receiver of ``mail_purged``. Returns how many pieces of evidence were blanked.
 
-    The mail is gone already and nobody asks twice. So the references are stored first, and each goes together
-    with its clean-up; what is left is tried again at a later purge or by ``retry_case_purges``.
+    The mail is gone already and nobody asks twice. So the references are stored with the deletion
+    (``on_mail_purging``), and here again for a sender without that signal. Each goes together with its clean-up;
+    what is left is tried again at a later purge or by ``retry_case_purges``.
     """
     if source_system != 'gmail':
         return 0
-    refs = sorted({_message_of(ref) for ref in source_refs or [] if ref} - {''})
+    refs = _messages_of(source_refs)
     stored = _store_unfinished(refs)
     done = 0
     for ref in refs:
@@ -176,7 +196,7 @@ def retry_unfinished(limit=None, older_than=None) -> dict:
 
 
 def connect(path) -> bool:
-    """Listen to the signal at this dotted path. False when there is none."""
+    """Listen to the signal at this dotted path, and to ``purging`` on it. False when there is none."""
     from django.utils.module_loading import import_string
     try:
         signal = import_string(path) if path else None
@@ -185,4 +205,6 @@ def connect(path) -> bool:
     if not hasattr(signal, 'connect'):
         return False
     signal.connect(on_mail_purged, dispatch_uid='case_routing.purge.on_mail_purged')
+    if hasattr(getattr(signal, 'purging', None), 'connect'):
+        signal.purging.connect(on_mail_purging, dispatch_uid='case_routing.purge.on_mail_purging')
     return True

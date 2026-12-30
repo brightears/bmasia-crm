@@ -172,3 +172,13 @@ def test_inside_a_transaction_it_is_tried_once_and_kept(evidence, failing, caplo
 def test_only_mail_is_kept(evidence):
     purge.on_mail_purged(source_system='phone', source_refs=[REF])
     assert not UnfinishedPurge.objects.exists()
+
+
+def test_storing_the_references_does_not_blank_anything_yet(evidence):
+    row = evidence(REF)
+    UnfinishedPurge.objects.create(source_ref=OTHER, attempts=2)
+    mail_purged.purging.send(sender='test', source_system='gmail', source_refs=[f'<{REF}>', OTHER])
+    assert dict(UnfinishedPurge.objects.values_list('source_ref', 'attempts')) == {REF: 0, OTHER: 2}
+    assert told(row) == (True, True, True)
+    mail_purged.purging.send(sender='test', source_system='phone', source_refs=['1'])
+    assert UnfinishedPurge.objects.count() == 2

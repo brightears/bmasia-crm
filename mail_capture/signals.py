@@ -1,4 +1,4 @@
-"""The purge hook other apps subscribe to.
+"""The hooks other apps subscribe to: mail that is deleted, and mail whose text is deleted.
 
 When mail capture purges messages (a never-log rule, a private label, a Gmail
 deletion of the last copy), it sends ``mail_purged`` once the purge has
@@ -22,6 +22,20 @@ Arguments:
 Mail capture never imports a subscriber. A receiver that raises is logged
 (by class name only) and does not undo the purge. Unmatched mail is never
 stored, so only its hashed key is known and no ref can be sent for it.
+
+Two more signals carry ``source_system`` and ``source_refs`` and are sent
+inside the transaction of the change. A receiver that raises undoes the change,
+which is then tried again later:
+
+* ``mail_purging``: these messages are being deleted. Only store the refs, so
+  that a process that dies right after the commit cannot lose them. The
+  clean-up itself waits for ``mail_purged``.
+* ``mail_text_removed``: the text of these messages is being removed (its age,
+  or a headers-only rule) while their headers stay. Remove full copies of the
+  text; short quotes used as evidence stay. Return how many copies went.
+
+An app that finds ``mail_purged`` through a setting finds the other two on it:
+``mail_purged.purging`` and ``mail_purged.text_removed``.
 """
 import logging
 
@@ -32,6 +46,10 @@ from django.dispatch import Signal
 logger = logging.getLogger(__name__)
 
 mail_purged = Signal()
+mail_purging = Signal()
+mail_text_removed = Signal()
+mail_purged.purging = mail_purging
+mail_purged.text_removed = mail_text_removed
 
 # ``reason`` is a code; ``reason_text`` the same in words, for a receiver that
 # stores a human-readable reason.
@@ -42,10 +60,25 @@ REASON_TEXT = {
 }
 
 
+def _canonical(refs):
+    return sorted({r for r in refs if r and not r.startswith('synthetic:')})
+
+
+def send_text_removed(refs):
+    """Call it inside the transaction that removes the text. Returns how many copies went elsewhere."""
+    refs = _canonical(refs)
+    if not refs:
+        return 0
+    results = mail_text_removed.send(sender='mail_capture', source_system='gmail', source_refs=refs)
+    return sum(result or 0 for _, result in results)
+
+
 def send_purged(refs, reason):
-    refs = sorted({r for r in refs if r and not r.startswith('synthetic:')})
+    """Call it inside the transaction that deletes the messages."""
+    refs = _canonical(refs)
     if not refs:
         return
+    mail_purging.send(sender='mail_capture', source_system='gmail', source_refs=list(refs))
 
     reason_text = REASON_TEXT.get(reason, 'Purged by mail capture.')
 

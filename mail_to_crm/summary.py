@@ -77,6 +77,7 @@ WORDS = {
     'no_text': 'No text stored: an empty email, only an attachment, or its text was not kept',
     'no_text_several': 'No text stored. More than one company fits',
     'no_text_not_certain': 'No text stored. The company is not certain',
+    'text_expired': 'Its text was deleted because of its age before the mail reader read it',
     'no_company': 'No company in the CRM fits',
     'several_companies': 'More than one company fits',
     'company_not_certain': 'The company is not certain',
