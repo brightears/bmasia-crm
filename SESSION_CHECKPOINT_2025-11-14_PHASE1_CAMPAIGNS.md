@@ -835,7 +835,7 @@ curl -X POST "https://bmasia-crm.onrender.com/api/v1/campaigns/{id}/send/" \
 ```
 DATABASE_URL=postgresql://bmasia_crm_user:***@dpg-d3cbikd6ubrc73el0ke0-a/bmasia_crm
 EMAIL_HOST_USER=norbert@bmasiamusic.com
-EMAIL_HOST_PASSWORD=fblgduekghmvixse
+EMAIL_HOST_PASSWORD=[password removed]
 DEFAULT_FROM_EMAIL=BMAsia Music <norbert@bmasiamusic.com>
 ```
 
@@ -905,7 +905,7 @@ DEFAULT_FROM_EMAIL=BMAsia Music <norbert@bmasiamusic.com>
 
 ### SMTP Configuration
 - **Email**: norbert@bmasiamusic.com
-- **App Password**: fblgduekghmvixse
+- **App Password**: [password removed]
 - **From**: BMAsia Music <norbert@bmasiamusic.com>
 
 ---
