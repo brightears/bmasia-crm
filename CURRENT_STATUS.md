@@ -2,6 +2,8 @@
 
 ## Last Updated: September 29, 2025
 
+This page describes the system as it was in September 2025 and is kept for history.
+
 ## ✅ Project Status: PHASE 3 COMPLETE - Sales CRM Fully Operational
 
 ### 🎯 Current Checkpoint: v3.0-complete-sales-crm
