@@ -5,10 +5,12 @@ message, so a message is passed on completely or not at all.
 """
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
 from urllib.parse import quote as url_quote
 
+from django.db.models import Q
 from django.utils import timezone
 
 from agent_inbox.activities import record_activity
@@ -16,9 +18,10 @@ from agent_inbox.message_ids import canonical_message_id
 from agent_inbox.models import PARTICIPANTS_MAX
 from agent_inbox.submit import APPLIED, WAITING, submit_change
 from agent_inbox.validation import ServiceError
-from case_routing.models import CaseEvidence
-from case_routing.policy import UNCLEAR
-from case_routing.services import CaseError, CaseSource, open_or_update_case, source_hash
+from case_routing.models import CaseEvidence, RoutedCase
+from case_routing.policy import CLIENT_REQUEST, UNCLEAR
+from case_routing.services import CaseError, CaseSource, is_open, open_or_update_case, source_hash
+from mail_capture.models import MailboxCopy, MailMessage
 from mail_capture.parse import match_key
 from mail_to_crm.reading import PROMPT_VERSION, URGENCIES, clean
 
@@ -61,6 +64,40 @@ def mail_link(message_id) -> str:
     """Finds the message in the reader's own mailbox; it opens nothing for somebody who does not have it."""
     link = f'https://mail.google.com/mail/#search/rfc822msgid%3A{url_quote(message_id, safe="")}'
     return link if len(link) <= 500 else ''
+
+
+# ------------------------------------------------------------------ one matter for both who read client mail
+#
+# The client-care agent (crm_app/cara_cases.py) names a matter by mailbox and Gmail thread, because its email may not be
+# captured yet; the reader names it by conversation. Each also gives the names the other one would have used.
+
+
+def thread_matter(mailbox, thread_id) -> str:
+    """A Gmail thread ID counts only within its mailbox. Hashed, so that no address stands in the key."""
+    return 'gmail-thread:' + hashlib.sha256(f'{mailbox.lower()}\x1f{thread_id}'.encode()).hexdigest()
+
+
+def conversation_matter(conversation_id) -> str:
+    return f'mail:{conversation_id}'
+
+
+def matters_of_thread(mailbox, thread_id, ref) -> list:
+    """What the reader calls this thread, as far as its mail is captured."""
+    rows = MailMessage.objects.filter(
+        Q(copies__mailbox__email=mailbox.lower(), copies__gmail_thread_id=thread_id) | Q(rfc_message_id=ref))
+    return [conversation_matter(pk) for pk in
+            rows.order_by('conversation_id').values_list('conversation_id', flat=True).distinct()]
+
+
+def _matters_of_requests(company, conversation_id) -> list:
+    """What the client-care agent calls this conversation: its threads, and the cases its emails stand on as a request."""
+    copies = MailboxCopy.objects.filter(message__conversation=conversation_id).exclude(gmail_thread_id='')
+    threads = {thread_matter(*row) for row in copies.values_list('mailbox__email', 'gmail_thread_id')}
+    refs = [canonical_message_id(ref) for ref in
+            MailMessage.objects.filter(conversation=conversation_id).values_list('rfc_message_id', flat=True)]
+    keys = [source_hash(company.pk, 'gmail', name) for ref in refs if ref for name in (ref, f'{ref}#{CLIENT_REQUEST}')]
+    cases = RoutedCase.objects.filter(evidence__source_key__in=keys, evidence__topic=CLIENT_REQUEST)
+    return sorted(threads | set(cases.values_list('matter_key', flat=True)))
 
 
 def _sender_contact(message, company):
@@ -125,8 +162,10 @@ def _as_one(cases):
     return [(cases[0].topic, cases)]
 
 
-def _was_unclear(company, ref):
-    return CaseEvidence.objects.filter(source_key=source_hash(company.pk, 'gmail', ref), topic=UNCLEAR).exists()
+def _recorded(company, ref):
+    """The evidence under which this email itself stands on a case, or None."""
+    return (CaseEvidence.objects.select_related('case__ticket')
+            .filter(source_key=source_hash(company.pk, 'gmail', ref)).first())
 
 
 def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
@@ -137,6 +176,11 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
     if not screened.proven:
         intro += ' It is not proven that the email comes from the address it names as its sender.'
     groups = _by_topic(cases) if (screened.known_sender and screened.proven) or not cases else _as_one(cases)
+    before = _recorded(company, ref) if groups else None
+    if before and before.topic == CLIENT_REQUEST and not is_open(before.case):
+        passed.codes['case_already_resolved'] += len(groups)  # somebody has dealt with this very email as a request
+        return
+    others = _matters_of_requests(company, message.conversation_id) if groups else ()
     for place, (topic, found) in enumerate(groups):
         def open_with(source_ref):
             return open_or_update_case(
@@ -144,7 +188,7 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
                 summary='\n\n'.join([intro, *(case.summary for case in found)]),
                 source=CaseSource('gmail', source_ref, mail_link(ref), next((case.quote for case in found if case.quote), ''),
                                   message.sent_at),
-                matter_key=f'mail:{message.conversation_id}', contact=contact,
+                matter_key=conversation_matter(message.conversation_id), also_known_as=others, contact=contact,
                 priority=max((case.urgency for case in found), key=URGENCIES.index), different_topic='new_case')
 
         try:
@@ -155,9 +199,9 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
                     raise
                 result = open_with(f'{ref}#{topic}')
             else:
-                if (not place and topic != UNCLEAR and result.outcome in ('replayed', 'already_resolved')
-                        and _was_unclear(company, ref)):
-                    # The mail stood on a case when nobody knew yet what it is about. Now somebody does.
+                if (not place and before and before.topic != topic and before.topic in (UNCLEAR, CLIENT_REQUEST)
+                        and result.outcome in ('replayed', 'already_resolved')):
+                    # The mail stood on a case when nobody knew yet what it is about, or as a request. Now it is read.
                     result = open_with(f'{ref}#{topic}')
         except CaseError as error:
             raise HandoverStopped('retry', f'case_{error.code}') from None

@@ -179,7 +179,7 @@ def _audit(actor, action, case, what, **extra):
     )
 
 
-def _lock_company(company_id):
+def lock_company(company_id):
     """One writer at a time per company. PostgreSQL only; SQLite has a single writer anyway."""
     if not Company.objects.select_for_update(no_key=True, of=('self',)).filter(pk=company_id).exists():
         raise CaseError('not_found', 'There is no such company.')
@@ -200,7 +200,7 @@ def is_open(case) -> bool:
 # ------------------------------------------------------------------ open or update
 
 
-def open_or_update_case(*, actor, company, topic, subject, summary, source, matter_key='',
+def open_or_update_case(*, actor, company, topic, subject, summary, source, matter_key='', also_known_as=(),
                         idempotency_key='', priority='medium', contact=None, zone=None,
                         different_topic='') -> CaseResult:
     """Record a finding: a new open case, or one more piece of evidence on the open one.
@@ -213,12 +213,14 @@ def open_or_update_case(*, actor, company, topic, subject, summary, source, matt
     source           CaseSource.
     matter_key       names the matter, for example the email thread; two findings with the same
                      key belong to one case while it is open. Default: the source itself.
+    also_known_as    other keys the same matter may have; an open case under one of them counts as well.
     idempotency_key  the same key always answers with the same case. Default: company and source.
     priority         low, medium, high or urgent. An update can raise it, never lower it.
     contact, zone    optional, of the same company.
     different_topic  what to do when the matter has an open case about another topic:
                      '' asks (outcome 'topic_differs'), 'same_matter' adds to that case,
-                     'new_case' opens a second one. Ignored when there is no such case.
+                     'new_case' opens a second one. Ignored when there is no such case, and
+                     when it holds a client request: that case takes every topic.
                      'same_matter' also confirms that a source recorded before is this matter.
 
     Outcomes: 'opened', 'updated', 'replayed' (this source is already on the case),
@@ -263,11 +265,11 @@ def open_or_update_case(*, actor, company, topic, subject, summary, source, matt
     for _ in range(_ATTEMPTS):
         try:
             with transaction.atomic():
-                _lock_company(company_id)
+                lock_company(company_id)
                 known = _by_source(finding, different_topic)
                 if known:
                     return known
-                case, same_topic = _open_case(company_id, matter_key, topic)
+                case, same_topic = _open_case(company_id, [matter_key, *also_known_as], topic)
                 if case is not None:
                     case = _locked(case)
                     if not is_open(case):  # closed while we waited, or without a signal
@@ -279,7 +281,7 @@ def open_or_update_case(*, actor, company, topic, subject, summary, source, matt
                     if different_topic == 'new_case':
                         case, matter_key = None, f'{_matter_of(matter_key)}{_KIN}{topic}'
                 if case is None:
-                    return _create(company_id, contact_id, zone_id, subject, matter_key, finding)
+                    return _create(company_id, contact_id, zone_id, subject, matter_key, also_known_as, finding)
                 return _update(case, finding)
         except IntegrityError:  # another writer took the ticket number or the matter first
             logger.info('case_routing: a finding for company %s is tried again', company_id)
@@ -336,13 +338,14 @@ def _by_source(finding, different_topic):
     return CaseResult('replayed' if is_open(case) else 'already_resolved', case)
 
 
-def _open_case(company_id, matter_key, topic):
+def _open_case(company_id, matter_keys, topic):
     """(open case of the matter, whether it is about this topic). A thread can hold one case per topic.
 
     A case also counts as being about every topic its evidence was recorded under: after a handover
     by topic the next email of the thread still finds it under the old topic and under the new one.
+    A case that holds a client request counts as being about every topic.
     """
-    keys = [matter_key, *(f'{matter_key}{_KIN}{name}' for name in sorted(policy.TOPICS))]
+    keys = [name for key in matter_keys for name in (key, *(f'{key}{_KIN}{kin}' for kin in sorted(policy.TOPICS)))]
     _pass_key_on(company_id, keys)
     hashes = [matter_hash(company_id, key) for key in keys]
     found = RoutedCase.objects.filter(open_key__in=hashes).prefetch_related('evidence')
@@ -356,6 +359,9 @@ def _open_case(company_id, matter_key, topic):
             return case, True
     for case in cases:
         if topic == case.topic:
+            return case, True
+    for case in cases:
+        if policy.CLIENT_REQUEST in {row.topic for row in case.evidence.all()}:
             return case, True
     return cases[0], False
 
@@ -392,7 +398,7 @@ def _update(case, finding):
     return CaseResult('updated', case)
 
 
-def _create(company_id, contact_id, zone_id, subject, matter_key, finding):
+def _create(company_id, contact_id, zone_id, subject, matter_key, also_known_as, finding):
     actor, topic = finding.actor, finding.topic
     company = Company.objects.select_related('parent_company').get(pk=company_id)
     try:
@@ -400,7 +406,7 @@ def _create(company_id, contact_id, zone_id, subject, matter_key, finding):
     except NoOwner as exc:
         raise CaseError('no_owner', str(exc)) from None
     previous = (RoutedCase.objects.filter(ticket__company_id=company_id, ticket__status__in=policy.CLOSED_STATUSES,
-                                          matter_key__in=[matter_key, _matter_of(matter_key)])
+                                          matter_key__in=[matter_key, _matter_of(matter_key), *also_known_as])
                 .order_by('-created_at').first())
     ticket = Ticket.objects.create(
         subject=subject, description=DESCRIPTION, status='assigned', priority=finding.priority,
@@ -689,7 +695,7 @@ def rekey_moved_cases(company) -> dict:
     report = {'cases': 0, 'conflicts': []}
     with transaction.atomic():
         company_id = _record_id(company, Company, 'company')
-        _lock_company(company_id)
+        lock_company(company_id)
         for case in RoutedCase.objects.filter(ticket__company_id=company_id).exclude(
                 company_ref=company_id).order_by('created_at'):
             case = _locked(case)

@@ -30,6 +30,9 @@ ROUTING_DISABLED_DETAIL = 'Case routing is switched off on this server (CASE_ROU
 # ------------------------------------------------------------------ topics
 
 UNCLEAR = 'unclear'
+# What a client asked for by email, until its holder passes it on by topic. The case then takes everything else
+# found in the same matter, whatever its topic (services._open_case).
+CLIENT_REQUEST = 'client_request'
 TOPIC_CHOICES = [
     ('technical', 'Technical'),
     ('music_design', 'Music design'),
@@ -38,6 +41,7 @@ TOPIC_CHOICES = [
     ('renewal', 'Renewal'),
     ('sales', 'Sales'),
     ('finance', 'Finance'),
+    (CLIENT_REQUEST, 'Client request'),
     (UNCLEAR, 'Unclear'),
 ]
 TOPICS = frozenset(value for value, _ in TOPIC_CHOICES)
@@ -51,6 +55,7 @@ TOPIC_TICKET = {
     'renewal': ('account', 'Sales'),
     'sales': ('account', 'Sales'),
     'finance': ('billing', 'Finance'),
+    CLIENT_REQUEST: ('general', 'Admin'),
     UNCLEAR: ('general', 'Admin'),
 }
 

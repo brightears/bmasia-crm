@@ -184,11 +184,21 @@ def _token_field(body, key, max_length):
 
 def _payload_sha256(body):
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    try:
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:
+        raise BadRequest("Text must be valid Unicode") from None
 
 
-def _validated_touch(body):
-    """Return the CareTouch field values for a structurally valid body, or raise 400."""
+def _idempotency_key(body):
+    key = body.get("idempotency_key")
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+        raise BadRequest("idempotency_key must be 8-200 characters of [A-Za-z0-9:._-]")
+    return key
+
+
+def _company_and_contact(body):
+    """The ids of an existing company and of its contact, which is optional."""
     company_id = _uuid(body.get("company_id"), "company_id")
     company = Company.objects.filter(pk=company_id).only("pk").first()
     if company is None:
@@ -199,7 +209,10 @@ def _validated_touch(body):
         contact_id = _uuid(body["contact_id"], "contact_id")
         if not Contact.objects.filter(pk=contact_id, company_id=company.pk).exists():
             raise BadRequest("contact_id does not belong to company_id")
+    return company.pk, contact_id
 
+
+def _mailbox(body):
     mailbox = _required_str(body, "mailbox")
     if len(mailbox) > 254 or mailbox != mailbox.strip():
         raise BadRequest("mailbox must be an email address")
@@ -207,11 +220,21 @@ def _validated_touch(body):
         validate_email(mailbox)
     except DjangoValidationError:
         raise BadRequest("mailbox must be an email address") from None
-    mailbox = mailbox.lower()
+    return mailbox.lower()
 
-    occurred_at = _aware_datetime(body.get("occurred_at"), "occurred_at")
-    if occurred_at > timezone.now() + FUTURE_TOLERANCE:
-        raise BadRequest("occurred_at is too far in the future")
+
+def _past_datetime(body, key):
+    moment = _aware_datetime(body.get(key), key)
+    if moment > timezone.now() + FUTURE_TOLERANCE:
+        raise BadRequest(f"{key} is too far in the future")
+    return moment
+
+
+def _validated_touch(body):
+    """Return the CareTouch field values for a structurally valid body, or raise 400."""
+    company_id, contact_id = _company_and_contact(body)
+    mailbox = _mailbox(body)
+    occurred_at = _past_datetime(body, "occurred_at")
 
     kind = body.get("kind")
     if kind not in KINDS:
@@ -239,7 +262,7 @@ def _validated_touch(body):
         raise BadRequest("backfill_batch is only allowed with source gmail_backfill")
 
     return {
-        "company_id": company.pk,
+        "company_id": company_id,
         "contact_id": contact_id,
         "mailbox": mailbox,
         "gmail_thread_id": _token_field(body, "gmail_thread_id", 64),
@@ -328,9 +351,7 @@ class CaraTouchCreateView(CaraWriteView):
             TOUCH_KEYS,
             required=("idempotency_key", "company_id", "mailbox", "occurred_at", "kind", "source"),
         )
-        key = body.get("idempotency_key")
-        if not isinstance(key, str) or not KEY_RE.fullmatch(key):
-            raise BadRequest("idempotency_key must be 8-200 characters of [A-Za-z0-9:._-]")
+        key = _idempotency_key(body)
         digest = _payload_sha256(body)
 
         replay = _existing_outcome(key, digest)

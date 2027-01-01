@@ -23,6 +23,7 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from case_routing.policy import routing_enabled
 from crm_app.cara_ownership import quarterly_owner
 from crm_app.models import (
     CareTouch,
@@ -39,6 +40,8 @@ TOUCHES_PATH = "/api/v1/cara/touches/"
 CARE_SUMMARY_PATH = "/api/v1/cara/companies/{company_id}/care-summary/"
 TOUCH_WRITE_PERMISSION = "customer_care.touch.write"
 SUMMARY_WRITE_PERMISSION = "customer_care.summary.write"
+CASES_PATH = "/api/v1/cara/cases/"
+CASE_WRITE_PERMISSION = "customer_care.case.write"
 MAX_ACCOUNTS = 50
 MAX_RELATED = 25
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
@@ -48,6 +51,15 @@ DIGEST_RE = re.compile(r"[0-9a-f]{64}\Z")
 def care_writes_enabled():
     """The CARA_CARE_WRITES_ENABLED switch; anything but a real True is off."""
     return getattr(settings, "CARA_CARE_WRITES_ENABLED", False) is True
+
+
+def care_cases_enabled():
+    """CARA_CASES_ENABLED, which works only together with the care writes and case routing."""
+    return (
+        getattr(settings, "CARA_CASES_ENABLED", False) is True
+        and care_writes_enabled()
+        and routing_enabled()
+    )
 
 
 def configured_credential():
@@ -129,6 +141,10 @@ class CaraCapabilitiesView(CaraReadView):
             permissions += [TOUCH_WRITE_PERMISSION, SUMMARY_WRITE_PERMISSION]
             methods += ["POST", "PUT"]
             paths += [TOUCHES_PATH, CARE_SUMMARY_PATH]
+        cases = care_cases_enabled()
+        if cases:
+            permissions.append(CASE_WRITE_PERMISSION)
+            paths.append(CASES_PATH)
         return Response(
             {
                 "schema": "bmasia.crm.cara.capabilities.v1",
@@ -139,6 +155,7 @@ class CaraCapabilitiesView(CaraReadView):
                 "allowed_methods": methods,
                 "allowed_paths": paths,
                 "care_writes_enabled": writes,
+                **({"care_cases_enabled": True} if cases else {}),
                 "maximum_page_size": MAX_ACCOUNTS,
                 "projection_schema": "bmasia.crm.cara.customer-care.v1",
                 "quarterly_owner": quarterly_owner(),
