@@ -90,19 +90,24 @@ It needs all of this, each set by the accountable operator:
 - **Account:** `CARA_CASE_USERNAME` names the account the cases are recorded under. It
   must be active and an agent by name (`crm_app/agent_policy.py` or
   `AGENT_INBOX_AGENT_USERNAMES`); otherwise both methods return 503
-  `account_not_ready`. Keep the name: GET finds only cases recorded under it.
+  `account_not_ready`. It must be an account of its own, not the one in
+  `MAIL_TO_CRM_USERNAME` (also refused). Keep the name: GET finds only cases recorded under it.
 - **Rule:** in the CRM under Case routing, a rule for the topic "Client request" with the
   agent that takes the requests in and the person behind it. Without it they go to the
   person for unclear cases; without that one too, POST returns 503 `no_owner`.
 - **Migration:** `case_routing` 0003 (choices only, no change to data).
 
-An error has `code` and `detail`. The same request again returns 200 with the present
-state; the same key with other content 409. An email that already stands on a closed
-case returns 200 with that case and opens nothing.
+An error of the case service has `code` and `detail`. The same request again returns 200
+with the present state; the same key with other content 409. An email that stands only on
+closed cases returns 200 with such a case and opens nothing. An email that was deleted
+from capture is refused with 409 `source_redacted`.
 
 The mail reader (`mail_to_crm`) reads the same mail. Both look for an open case of the
 Gmail thread or of the same email at the same company, so whoever comes second adds to
-it; a case that holds a client request takes the reader's findings on every topic.
+it. While the topic of the case is a client request it takes the reader's findings on
+every topic; after a handover to another topic the usual rules apply, and only the next
+requests of the client-care agent still join it. If its request is already closed, what the
+reader finds in that email opens a new case that points to the earlier one.
 Evidence names the Message-ID, so deleting the captured message blanks the quote, the
 summary and the link here as well.
 

@@ -30,8 +30,8 @@ ROUTING_DISABLED_DETAIL = 'Case routing is switched off on this server (CASE_ROU
 # ------------------------------------------------------------------ topics
 
 UNCLEAR = 'unclear'
-# What a client asked for by email, until its holder passes it on by topic. The case then takes everything else
-# found in the same matter, whatever its topic (services._open_case).
+# What a client asked for by email, until its holder passes it on by topic. Until then the case also takes everything
+# else found in the same matter, whatever its topic (services._open_case).
 CLIENT_REQUEST = 'client_request'
 TOPIC_CHOICES = [
     ('technical', 'Technical'),

@@ -220,7 +220,7 @@ def open_or_update_case(*, actor, company, topic, subject, summary, source, matt
     different_topic  what to do when the matter has an open case about another topic:
                      '' asks (outcome 'topic_differs'), 'same_matter' adds to that case,
                      'new_case' opens a second one. Ignored when there is no such case, and
-                     when it holds a client request: that case takes every topic.
+                     when it is a client request (its topic now): that case takes every topic.
                      'same_matter' also confirms that a source recorded before is this matter.
 
     Outcomes: 'opened', 'updated', 'replayed' (this source is already on the case),
@@ -343,7 +343,7 @@ def _open_case(company_id, matter_keys, topic):
 
     A case also counts as being about every topic its evidence was recorded under: after a handover
     by topic the next email of the thread still finds it under the old topic and under the new one.
-    A case that holds a client request counts as being about every topic.
+    While the topic of a case is a client request, it counts as being about every topic.
     """
     keys = [name for key in matter_keys for name in (key, *(f'{key}{_KIN}{kin}' for kin in sorted(policy.TOPICS)))]
     _pass_key_on(company_id, keys)
@@ -361,7 +361,7 @@ def _open_case(company_id, matter_keys, topic):
         if topic == case.topic:
             return case, True
     for case in cases:
-        if policy.CLIENT_REQUEST in {row.topic for row in case.evidence.all()}:
+        if case.topic == policy.CLIENT_REQUEST:
             return case, True
     return cases[0], False
 

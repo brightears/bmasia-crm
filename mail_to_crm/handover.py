@@ -20,7 +20,8 @@ from agent_inbox.submit import APPLIED, WAITING, submit_change
 from agent_inbox.validation import ServiceError
 from case_routing.models import CaseEvidence, RoutedCase
 from case_routing.policy import CLIENT_REQUEST, UNCLEAR
-from case_routing.services import CaseError, CaseSource, is_open, open_or_update_case, source_hash
+from case_routing.purge import second_ref
+from case_routing.services import CaseError, CaseSource, lock_company, open_or_update_case, source_hash
 from mail_capture.models import MailboxCopy, MailMessage
 from mail_capture.parse import match_key
 from mail_to_crm.reading import PROMPT_VERSION, URGENCIES, clean
@@ -81,21 +82,23 @@ def conversation_matter(conversation_id) -> str:
     return f'mail:{conversation_id}'
 
 
-def matters_of_thread(mailbox, thread_id, ref) -> list:
-    """What the reader calls this thread, as far as its mail is captured."""
+def matters_of_thread(company_id, mailbox, thread_id, ref) -> list:
+    """What the reader calls this thread, as far as its mail is captured, and what the agent called other threads
+    of the same conversation: Gmail can split one."""
     rows = MailMessage.objects.filter(
         Q(copies__mailbox__email=mailbox.lower(), copies__gmail_thread_id=thread_id) | Q(rfc_message_id=ref))
-    return [conversation_matter(pk) for pk in
-            rows.order_by('conversation_id').values_list('conversation_id', flat=True).distinct()]
+    return [name for pk in rows.order_by('conversation_id').values_list('conversation_id', flat=True).distinct()
+            for name in (conversation_matter(pk), *matters_of_requests(company_id, pk))]
 
 
-def _matters_of_requests(company, conversation_id) -> list:
+def matters_of_requests(company_id, conversation_id) -> list:
     """What the client-care agent calls this conversation: its threads, and the cases its emails stand on as a request."""
     copies = MailboxCopy.objects.filter(message__conversation=conversation_id).exclude(gmail_thread_id='')
     threads = {thread_matter(*row) for row in copies.values_list('mailbox__email', 'gmail_thread_id')}
     refs = [canonical_message_id(ref) for ref in
             MailMessage.objects.filter(conversation=conversation_id).values_list('rfc_message_id', flat=True)]
-    keys = [source_hash(company.pk, 'gmail', name) for ref in refs if ref for name in (ref, f'{ref}#{CLIENT_REQUEST}')]
+    keys = [source_hash(company_id, 'gmail', name) for ref in refs if ref
+            for name in (ref, second_ref(ref, CLIENT_REQUEST))]
     cases = RoutedCase.objects.filter(evidence__source_key__in=keys, evidence__topic=CLIENT_REQUEST)
     return sorted(threads | set(cases.values_list('matter_key', flat=True)))
 
@@ -162,25 +165,27 @@ def _as_one(cases):
     return [(cases[0].topic, cases)]
 
 
-def _recorded(company, ref):
-    """The evidence under which this email itself stands on a case, or None."""
-    return (CaseEvidence.objects.select_related('case__ticket')
-            .filter(source_key=source_hash(company.pk, 'gmail', ref)).first())
+def _topic_before(company, ref):
+    """The topic under which this email itself stands on a case, or None."""
+    return CaseEvidence.objects.filter(
+        source_key=source_hash(company.pk, 'gmail', ref)).values_list('topic', flat=True).first()
 
 
 def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
+    if not cases:
+        return
+    try:
+        lock_company(company.pk)  # the client-care agent may be storing the same mail
+    except CaseError as error:
+        raise HandoverStopped('retry', f'case_{error.code}') from None
     sent = timezone.localtime(message.sent_at)
     intro = f'Read by AI in an email of {sent.day} {sent:%b %Y}. Check the email before you act on it.'
     if not screened.known_sender:
         intro += ' The sender is not known in the CRM at this company.'
     if not screened.proven:
         intro += ' It is not proven that the email comes from the address it names as its sender.'
-    groups = _by_topic(cases) if (screened.known_sender and screened.proven) or not cases else _as_one(cases)
-    before = _recorded(company, ref) if groups else None
-    if before and before.topic == CLIENT_REQUEST and not is_open(before.case):
-        passed.codes['case_already_resolved'] += len(groups)  # somebody has dealt with this very email as a request
-        return
-    others = _matters_of_requests(company, message.conversation_id) if groups else ()
+    groups = _by_topic(cases) if screened.known_sender and screened.proven else _as_one(cases)
+    before, others = _topic_before(company, ref), matters_of_requests(company.pk, message.conversation_id)
     for place, (topic, found) in enumerate(groups):
         def open_with(source_ref):
             return open_or_update_case(
@@ -193,16 +198,16 @@ def _pass_cases(user, message, company, contact, screened, cases, ref, passed):
 
         try:
             try:
-                result = open_with(f'{ref}#{topic}' if place else ref)
+                result = open_with(second_ref(ref, topic) if place else ref)
             except CaseError as error:
                 if error.code != 'source_used_for_other_matter' or place:
                     raise
-                result = open_with(f'{ref}#{topic}')
+                result = open_with(second_ref(ref, topic))
             else:
-                if (not place and before and before.topic != topic and before.topic in (UNCLEAR, CLIENT_REQUEST)
+                if (not place and before != topic and before in (UNCLEAR, CLIENT_REQUEST)
                         and result.outcome in ('replayed', 'already_resolved')):
                     # The mail stood on a case when nobody knew yet what it is about, or as a request. Now it is read.
-                    result = open_with(f'{ref}#{topic}')
+                    result = open_with(second_ref(ref, topic))
         except CaseError as error:
             raise HandoverStopped('retry', f'case_{error.code}') from None
         if result.outcome == 'disabled':

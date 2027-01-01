@@ -27,8 +27,10 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
 from agent_inbox.message_ids import canonical_message_id, gmail_ref_problem
+from agent_inbox.redaction import is_redacted_source, lock_source
 from case_routing.models import CaseEvidence, RoutedCase
-from case_routing.policy import CLIENT_REQUEST, is_agent_account
+from case_routing.policy import CLIENT_REQUEST, TOPICS, is_agent_account
+from case_routing.purge import second_ref
 from case_routing.serializers import person_name
 from case_routing.services import (
     CaseError,
@@ -52,6 +54,7 @@ from crm_app.cara_care_writes import (
     _required_str,
     _token_field,
 )
+from mail_capture.models import MailMessage
 from mail_to_crm.handover import mail_link, matters_of_thread, thread_matter
 
 DISABLED_DETAIL = "Cara cases are disabled"
@@ -93,6 +96,7 @@ ERROR_STATUS = {
     "busy": status.HTTP_503_SERVICE_UNAVAILABLE,
     "account_not_ready": status.HTTP_503_SERVICE_UNAVAILABLE,
     "idempotency_conflict": status.HTTP_409_CONFLICT,
+    "source_redacted": status.HTTP_409_CONFLICT,
 }
 
 
@@ -106,13 +110,21 @@ class IsEnabledCaraCaseWriter(BasePermission):
 
 
 def _actor():
-    """The agent account the cases are recorded under."""
-    name = str(getattr(settings, "CARA_CASE_USERNAME", "") or "").strip()
+    """The agent account the cases are recorded under. Not the mail reader's: GET goes by who recorded."""
+    name, reader = (
+        str(getattr(settings, key, "") or "").strip()
+        for key in ("CARA_CASE_USERNAME", "MAIL_TO_CRM_USERNAME")
+    )
     user = get_user_model().objects.filter(username__iexact=name).first() if name else None
-    if user is None or not user.is_active or not is_agent_account(user):
+    if (
+        user is None
+        or not user.is_active
+        or not is_agent_account(user)
+        or name.casefold() == reader.casefold()
+    ):
         raise CaseError(
             "account_not_ready",
-            "CARA_CASE_USERNAME does not name an active agent account on this server.",
+            "CARA_CASE_USERNAME does not name an active agent account of its own on this server.",
         )
     return user
 
@@ -193,27 +205,21 @@ def _stored_before(key_prefix, digest):
 def _record(request, actor, values, idempotency_key):
     """Store the request. Runs while no other finding for the company can be stored."""
     ref, company_id = values["ref"], values["company_id"]
-    request_ref = f"{ref}#{CLIENT_REQUEST}"
-    rows = {
-        row.source_key: row
-        for row in _evidence().filter(
-            source_key__in=[source_hash(company_id, "gmail", name) for name in (ref, request_ref)]
-        )
-    }
-    mine = next((row for row in rows.values() if row.recorded_by_username == actor.username), None)
-    if mine is not None:
-        return _known(mine.case)
-    matters = [
-        thread_matter(values["mailbox"], values["thread_id"]),
-        *matters_of_thread(values["mailbox"], values["thread_id"], ref),
-    ]
-    # Somebody else, for example the mail reader, recorded this very email.
-    other = rows.get(source_hash(company_id, "gmail", ref))
-    if other is not None:
-        if not is_open(other.case):
-            return _known(other.case)
-        ref = request_ref
-        matters.insert(0, other.case.matter_key)
+    names = [ref, *(second_ref(ref, topic) for topic in sorted(TOPICS))]
+    rows = list(
+        _evidence().filter(source_key__in=[source_hash(company_id, "gmail", name) for name in names])
+    )
+    for row in rows:
+        if row.recorded_by_username == actor.username and row.topic == CLIENT_REQUEST:
+            return _known(row.case)
+    matters = matters_of_thread(company_id, values["mailbox"], values["thread_id"], ref)
+    # Somebody else, for example the mail reader, recorded this very email, perhaps on several cases.
+    if rows:
+        case = next((row.case for row in rows if is_open(row.case)), None)
+        if case is None:
+            return _known(rows[0].case)
+        ref = second_ref(ref, CLIENT_REQUEST)
+        matters.insert(0, case.matter_key)
 
     day = timezone.localtime(values["received_at"])
     subject = SUBJECTS[values["category"]]
@@ -228,8 +234,8 @@ def _record(request, actor, values, idempotency_key):
         source=CaseSource(
             "gmail", ref, mail_link(values["ref"]), values["quote"], values["received_at"]
         ),
-        matter_key=matters[0],
-        also_known_as=matters[1:],
+        matter_key=thread_matter(values["mailbox"], values["thread_id"]),
+        also_known_as=matters,
         idempotency_key=idempotency_key,
         priority="high" if values["category"] == "complaint" else "medium",
         different_topic="same_matter",
@@ -270,6 +276,14 @@ class CaraCasesView(CaraWriteView):
             return replay
         values = _validated(body)
         with transaction.atomic():
+            # The same order as the mail reader: message, source, company. A deletion of the message
+            # waits until the request is stored and then blanks it, or is seen here.
+            list(MailMessage.objects.select_for_update().filter(rfc_message_id=values["ref"]).values_list("pk"))
+            lock_source(values["ref"])
+            if is_redacted_source(values["ref"]):
+                raise CaseError(
+                    "source_redacted", "This email was deleted from the CRM and is not stored again."
+                )
             lock_company(values["company_id"])
             return _stored_before(prefix, digest) or _record(request, actor, values, prefix + digest)
 

@@ -225,6 +225,8 @@ def _mailbox(body):
 
 def _past_datetime(body, key):
     moment = _aware_datetime(body.get(key), key)
+    if moment.year < 2000:
+        raise BadRequest(f"{key} is too long ago")
     if moment > timezone.now() + FUTURE_TOLERANCE:
         raise BadRequest(f"{key} is too far in the future")
     return moment

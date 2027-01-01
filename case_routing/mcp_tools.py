@@ -92,7 +92,7 @@ def open_case(company_id: str, topic: str, subject: str, summary: str, source_sy
         different_topic: Leave empty at first. If the matter already has an open case about
             another topic you get the code topic_differs and nothing is stored. Look at that
             case, then call again with same_matter (add your finding to it) or new_case (it is a
-            separate piece of work for somebody else). A case that holds a client's request takes
+            separate piece of work for somebody else). A case with the topic client_request takes
             findings about every topic, without asking. After source_used_for_other_matter,
             same_matter confirms that the source is about the matter recorded before.
 

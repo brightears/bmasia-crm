@@ -8,6 +8,7 @@ stay. A notification that was sent earlier may have carried the quote; that cann
 The references are stored in the transaction that deletes the message (``purging``, on the same signal).
 A clean-up that fails is noted in UnfinishedPurge and tried again.
 """
+import hashlib
 import logging
 import re
 import time
@@ -42,6 +43,17 @@ def _message_of(ref):
     local, at, rest = source_identity('gmail', ref).partition('@')
     domain = rest.partition('#')[0].replace('i\u0307', '\u0130')
     return f'{local}{at}{domain}'.strip('<>')
+
+
+def second_ref(ref, topic) -> str:
+    """The reference for a second matter in one mail. An ID too long for a topic behind it is hashed first."""
+    from case_routing.models import CaseEvidence
+    name = f'{ref}#{topic}'
+    return name if len(name) <= CaseEvidence._meta.get_field('source_ref').max_length else f'{_hashed(ref)}#{topic}'
+
+
+def _hashed(ref):
+    return 'long:' + hashlib.sha256(_message_of(ref).encode()).hexdigest()
 
 
 def _is_from(stored, ref) -> bool:
@@ -107,7 +119,7 @@ def blank_evidence_of(refs) -> int:
         return 0
     with transaction.atomic():
         found = []
-        for ref in refs:
+        for ref in [*refs, *map(_hashed, refs)]:  # second_ref
             start = _start_of(ref)  # the database and Python do not agree on every capital letter in a domain
             rows = CaseEvidence.objects.filter(source_system='gmail').filter(
                 Q(source_ref__istartswith=start) | Q(source_ref__istartswith=f'<{start}'))

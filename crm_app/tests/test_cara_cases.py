@@ -173,7 +173,8 @@ def test_without_an_active_agent_account_it_is_not_available(accounts, company, 
     {"mailbox": "no-address"}, {"gmail_thread_id": ""}, {"gmail_thread_id": "t" * 65}, {"gmail_thread_id": "a b"},
     {"gmail_message_id": ""}, {"gmail_message_id": "m" * 256}, {"rfc_message_id": ""}, {"rfc_message_id": " "},
     {"rfc_message_id": "0123456789abcdef"}, {"rfc_message_id": "synthetic:1"}, {"received_at": "2026-12-31T10:00:00"},
-    {"received_at": "yesterday"}, {"received_at": None}, {"category": "sales"}, {"category": ["technical"]},
+    {"received_at": "0001-01-01T00:00:00+14:00"}, {"received_at": "0001-01-01T00:00:00-12:00"},
+    {"received_at": "9999-12-31T23:59:59-12:00"}, {"received_at": "yesterday"}, {"received_at": None}, {"category": "sales"}, {"category": ["technical"]},
     {"category": None}, {"quote": ""}, {"quote": "x" * 501}, {"quote": 5}, {"summary": "  "}, {"summary": "x" * 2001},
     {"summary": ...},
 ])
@@ -303,6 +304,23 @@ def test_an_email_on_somebody_elses_open_case_is_added_there(accounts, company, 
     assert set(case.evidence.values_list("source_ref", flat=True)) == {f"<{REF}>", f"{REF}#client_request"}
     assert post(payload).status_code == 200 and Ticket.objects.count() == 1
     assert state(case.ticket.ticket_number).json()["missing"] == []
+
+
+def test_a_case_with_a_long_matter_key_takes_the_request(accounts, company):
+    CaseRoutingRule.objects.create(name="Finance", topic="finance", person=accounts["intake-person"])
+    for number, topic in ((8, "technical"), (1, "finance")):
+        case = open_or_update_case(
+            actor=accounts["tech-person"], company=company, topic=topic, subject="x", summary="x", matter_key="m" * 195,
+            source=CaseSource("gmail", f"request-{number}@mail.example.test"), different_topic="new_case").case
+    assert len(case.matter_key) > 200
+    answer = post(body(company))
+    assert (answer.status_code, answer.json()["case"]) == (201, case.ticket.ticket_number)
+
+
+def test_the_accounts_own_evidence_on_another_topic_is_no_request(accounts, company):
+    case = someone_else_records(accounts, company)
+    CaseEvidence.objects.update(recorded_by_username="care-agent")
+    assert post(body(company)).status_code == 201 and case.evidence.filter(topic="client_request").exists()
 
 
 def test_an_email_on_somebody_elses_closed_case_is_known(accounts, company):
