@@ -264,7 +264,7 @@ Click on year/month to drill down into zone additions by date.
 
 ### Q: Contract termination didn't cancel zones
 **A**: Check:
-1. Contract status is exactly 'Terminated' (case-sensitive)
+1. Contract status is exactly 'Cancelled' (case-sensitive)
 2. Signal handler is registered (check apps.py has ready() method)
 3. Check logs for errors
 4. Verify ContractZone.is_active was True before termination
