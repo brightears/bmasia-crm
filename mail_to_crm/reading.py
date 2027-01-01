@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from agent_inbox.policy import CLICK_BECAUSE_MAX, OPEN_DEAL_STAGES
 from agent_inbox.validation import has_control, quote_occurs_in
-from case_routing.policy import TOPICS
+from case_routing.policy import CLIENT_REQUEST, TOPICS
 from crm_app.models import Opportunity, Task
 from mail_capture.parse import BODY_FLAGS, FLAG_BODY_LEFT_OUT, FLAG_BODY_QUOTED_FIRST
 from mail_to_crm import conf
@@ -114,7 +114,7 @@ SCHEMA = _object(
     notes=_list(about=_TEXT, text=_TEXT, quote=_TEXT),
     tasks=_list(title=_TEXT, description=_TEXT, due_date=_TEXT, type={'type': 'string', 'enum': list(TASK_TYPES)}, quote=_TEXT),
     deal_steps=_list(deal=_TEXT, stage={'type': 'string', 'enum': [SAME_STAGE, *OPEN_DEAL_STAGES]}, follow_up_date=_TEXT, quote=_TEXT),
-    cases=_list(topic={'type': 'string', 'enum': sorted(TOPICS)}, summary=_TEXT,
+    cases=_list(topic={'type': 'string', 'enum': sorted(TOPICS - {CLIENT_REQUEST})}, summary=_TEXT,
                 urgency={'type': 'string', 'enum': list(URGENCIES)}, quote=_TEXT),
 )
 

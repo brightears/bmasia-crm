@@ -355,6 +355,10 @@ CARA_QUARTERLY_OWNER = config('CARA_QUARTERLY_OWNER', default='legacy')
 # Cara care-touch and care-summary write endpoints (crm_app/cara_care_writes.py).
 # Off by default; reads are unaffected by this switch.
 CARA_CARE_WRITES_ENABLED = config('CARA_CARE_WRITES_ENABLED', default=False, cast=bool)
+# Client requests as cases (crm_app/cara_cases.py). Works only together with the switch above and
+# CASE_ROUTING_ENABLED. The cases are opened under CARA_CASE_USERNAME, an agent account.
+CARA_CASES_ENABLED = config('CARA_CASES_ENABLED', default=False, cast=bool)
+CARA_CASE_USERNAME = config('CARA_CASE_USERNAME', default='')
 
 # Read-only keys of the music designers' assistants (crm_app/music_assistant_api.py).
 # Store only the SHA-256 digest of a key. The expiry is an ISO time with a zone, or

@@ -92,7 +92,8 @@ def open_case(company_id: str, topic: str, subject: str, summary: str, source_sy
         different_topic: Leave empty at first. If the matter already has an open case about
             another topic you get the code topic_differs and nothing is stored. Look at that
             case, then call again with same_matter (add your finding to it) or new_case (it is a
-            separate piece of work for somebody else). After source_used_for_other_matter,
+            separate piece of work for somebody else). A case with the topic client_request takes
+            findings about every topic, without asking. After source_used_for_other_matter,
             same_matter confirms that the source is about the matter recorded before.
 
     Returns: JSON with outcome opened, updated, replayed or already_resolved, and the case.
@@ -206,7 +207,8 @@ def hand_over_case(case: str, reason: str, topic: str = '', to_person: bool = Fa
     Args:
         case: Ticket number or ticket id.
         reason: Why, in a sentence the next holder understands.
-        topic: technical, music_design, soundtrack, beat_breeze, renewal, sales, finance or unclear.
+        topic: technical, music_design, soundtrack, beat_breeze, renewal, sales, finance or unclear;
+            client_request gives it back to whoever takes in the requests of clients.
         to_person: true for the person behind you.
     """
     agent_gate.observe(tool='hand_over_case', verb='update', collection='case')

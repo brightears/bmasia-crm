@@ -780,6 +780,7 @@ ACTION_RULES = {
 # Views outside the routers that accept POST, PUT, PATCH or DELETE, by URL name.
 VIEW_RULES = {
     'cara-touches': 'rule: Cara credential, switch', 'cara-care-summary': 'rule: Cara credential, switch',
+    'cara-cases': 'rule: Cara credential, switch',
     'auth_login': 'own-account', 'auth_refresh': 'own-account', 'auth_logout': 'own-account',
     'jwt_token_obtain_pair': 'own-account', 'jwt_token_refresh': 'own-account', 'jwt_token_verify': 'read',
     'api_token_auth': 'own-account',
