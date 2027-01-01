@@ -136,6 +136,21 @@ def test_what_the_reader_finds_after_the_request_is_closed_is_not_lost(intake, c
     assert runner.run(FakeModel(answer(cases=[case(topic, 'An invoice.', INVOICE)]))).cases_opened == 0
 
 
+def test_what_a_request_took_in_does_not_stick_after_a_handover(intake, captured, company, people):
+    message = captured(BOTH)
+    number = request_of(company, message.rfc_message_id).json()['case']
+    assert read().cases_updated == 2
+    hand_over_case(number, actor=intake, reason='A player', topic='technical')
+
+    captured(INVOICE, conversation=message.conversation)
+    assert read('finance').cases_opened == 1
+    assert RoutedCase.objects.get(topic='finance').person == people['finance']
+    captured(conversation=message.conversation)
+    run = read('technical')
+    assert (run.cases_opened, run.cases_updated, RoutedCase.objects.count()) == (0, 1, 2)
+    assert topics_of(RoutedCase.objects.get(topic='technical')).count('technical') == 2
+
+
 def test_two_threads_of_one_conversation(intake, captured, company):
     first = captured(thread='thread-1')
     number = request_of(company, first.rfc_message_id, thread='thread-1').json()['case']

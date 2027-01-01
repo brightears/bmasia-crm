@@ -343,7 +343,8 @@ def _open_case(company_id, matter_keys, topic):
 
     A case also counts as being about every topic its evidence was recorded under: after a handover
     by topic the next email of the thread still finds it under the old topic and under the new one.
-    While the topic of a case is a client request, it counts as being about every topic.
+    While the topic of a case is a client request, it counts as being about every topic. What it took in
+    that way does not count after a handover: then only its new topic does, and further requests.
     """
     keys = [name for key in matter_keys for name in (key, *(f'{key}{_KIN}{kin}' for kin in sorted(policy.TOPICS)))]
     _pass_key_on(company_id, keys)
@@ -355,7 +356,8 @@ def _open_case(company_id, matter_keys, topic):
     if topic == policy.UNCLEAR:  # no other topic is claimed, so it stays with the matter
         return cases[0], True
     for case in cases:
-        if topic in {row.topic for row in case.evidence.all()}:
+        recorded = {row.topic for row in case.evidence.all()}
+        if topic in recorded and (topic == policy.CLIENT_REQUEST or policy.CLIENT_REQUEST not in recorded):
             return case, True
     for case in cases:
         if topic == case.topic:

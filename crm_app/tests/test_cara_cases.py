@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 from django.contrib.auth import get_user_model
-from django.db import connection, connections
+from django.db import OperationalError, connection, connections
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
@@ -348,6 +348,16 @@ def test_no_case_error_becomes_a_500(accounts, company, monkeypatch, code, expec
     monkeypatch.setattr(cara_cases, "open_or_update_case", refuse)
     answer = post(body(company))
     assert (answer.status_code, answer.data["code"]) == (expected, code)
+
+
+def test_a_deadlock_is_busy_logged_and_tells_nothing(accounts, company, monkeypatch, caplog):
+    def deadlock(**kwargs):
+        raise OperationalError("deadlock detected: zebra")
+    monkeypatch.setattr(cara_cases, "open_or_update_case", deadlock)
+    answer = post(body(company))
+    assert (answer.status_code, answer.data["code"]) == (503, "busy")
+    assert "OperationalError" in caplog.text and "zebra" not in caplog.text + answer.content.decode()
+    assert nothing_stored()
 
 
 # ------------------------------------------------------------------ reading the state

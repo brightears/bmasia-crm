@@ -15,11 +15,12 @@ never contain the quote, the summary or an address.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
@@ -56,6 +57,8 @@ from crm_app.cara_care_writes import (
 )
 from mail_capture.models import MailMessage
 from mail_to_crm.handover import mail_link, matters_of_thread, thread_matter
+
+logger = logging.getLogger(__name__)
 
 DISABLED_DETAIL = "Cara cases are disabled"
 QUOTE_MAX = 500
@@ -258,6 +261,11 @@ class CaraCasesView(CaraWriteView):
     permission_classes = (IsEnabledCaraCaseWriter,)
 
     def handle_exception(self, exc):
+        if isinstance(exc, OperationalError):  # a deadlock, for example; the transaction is undone
+            # The class and the database's code only: its message can quote a row.
+            code = getattr(exc.__cause__, "pgcode", None) or "-"
+            logger.error("cara cases: %s (%s) answered as busy", type(exc).__name__, code)
+            exc = CaseError("busy", "The CRM is busy. Nothing was stored; try again.")
         if isinstance(exc, CaseError):
             return Response(
                 {"detail": exc.detail, "code": exc.code},
