@@ -6,11 +6,13 @@ renewals agent (``record_renewal_progress`` in ``renewal_mcp_tools.py``). Both m
 contract, price, status or contract date, and sends nothing.
 
 The agent is held to ``agent_policy``: only the fields listed there, only while
-``settings.RENEWAL_TRACKING_AGENT_WRITES_ENABLED`` is on, and it can't empty a field.
+``settings.RENEWAL_TRACKING_AGENT_WRITES_ENABLED`` is on. It can't empty a field or change a date
+that is already there, and a date it notes is at most AGENT_DAYS_BACK days old: it writes right
+after sending. Older dates and corrections are a person's.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.conf import settings
 from django.db import transaction
@@ -28,6 +30,7 @@ CONTACT_DATES = ('reminder_sent_on', *FOLLOWUPS)
 DATE_FIELDS = (*CONTACT_DATES, 'music_off_on')
 FIELDS = (*DATE_FIELDS, 'remark')
 EARLIEST = date(2020, 1, 1)
+AGENT_DAYS_BACK = 14  # a holiday week plus a weekend; nobody, agent or person, notes a future contact
 LABELS = {
     'reminder_sent_on': 'Reminder', 'followup_1_on': 'Follow-up 1', 'followup_2_on': 'Follow-up 2',
     'followup_3_on': 'Follow-up 3', 'followup_4_on': 'Follow-up 4', 'music_off_on': 'Music off',
@@ -99,6 +102,25 @@ def clean(body, today):
     return values
 
 
+def waits_to_start(contract, today):
+    """A renewal that isn't running yet: its follow-ups belong to the term before it."""
+    return contract.renewed_from_id is not None and (
+        contract.status == 'Sent' or bool(contract.start_date and contract.start_date > today))
+
+
+def _agent_date_refusal(changes, before, today):
+    for name in changes:
+        if name not in DATE_FIELDS:
+            continue
+        if before[name] is not None:
+            return ServiceError(403, 'date_noted', f'{LABELS[name]} is already noted as {before[name].isoformat()}. '
+                                                   'Only a person can change it, on the Renewals page')
+        if changes[name]['new'] < today - timedelta(days=AGENT_DAYS_BACK):
+            return ServiceError(403, 'too_old', f'{LABELS[name]} is more than {AGENT_DAYS_BACK} days ago. '
+                                                'Only a person can note it, on the Renewals page')
+    return None
+
+
 def check_order(result):
     """Follow-ups come one after the other, as the renewals rule counts them."""
     previous = None
@@ -137,12 +159,16 @@ def save_tracking(user, contract_id, body, *, by_agent, audit, today=None):
 
     with transaction.atomic():
         # Locks the contract row, so two first notes for one term wait for each other.
-        contract = Contract.objects.select_for_update().only('pk', 'status').filter(pk=contract_id).first()
+        contract = Contract.objects.select_for_update().only(
+            'pk', 'status', 'start_date', 'renewed_from_id').filter(pk=contract_id).first()
         if contract is None:
             raise ServiceError(404, 'not_found', 'There is no contract with this id')
         if contract.status == 'Draft':
             raise ServiceError(422, 'not_a_term', 'This contract is a draft. Note follow-ups on the term that ends, '
                                                   'not on its renewal')
+        if waits_to_start(contract, today) and any(values.get(name) for name in CONTACT_DATES):
+            raise ServiceError(422, 'not_a_term', 'This contract is a renewal that has not started. Note reminders and '
+                                                  'follow-ups on the term that ends, not on its renewal')
         tracking = RenewalTracking.objects.filter(pk=contract.pk).first()
         before = {name: getattr(tracking, name, '' if name == 'remark' else None) for name in FIELDS}
         changes = {name: {'old': before[name], 'new': value} for name, value in values.items() if before[name] != value}
@@ -151,6 +177,10 @@ def save_tracking(user, contract_id, body, *, by_agent, audit, today=None):
         if body.get('version') != version_of(tracking):
             raise ServiceError(409, 'changed', 'This was changed since you read it. Read it again, then decide',
                                current=_dict(tracking))
+        if by_agent:
+            refusal = _agent_date_refusal(changes, before, today)
+            if refusal:
+                raise refusal
         if set(changes) & set(FOLLOWUPS):
             check_order({**before, **values})
         created = tracking is None

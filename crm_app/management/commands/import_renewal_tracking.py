@@ -11,12 +11,14 @@ the file or any row concerned changed since. File:
 
 with the fields of ``services/renewal_tracking.py``. Only empty fields are filled: an entry that
 differs from something already noted is skipped as a whole and named. Everything is written in one
-transaction, with one audit row per term that carries the batch id; --revert puts the earlier values
-back where nobody changed them since. Remarks are never printed. On Render only a file sealed with
+transaction, with one audit row per term that carries the batch id; --revert puts each earlier value
+back unless somebody changed that field since. A remark that looks like it holds money, an email
+address or a phone number stops the file. Remarks are never printed. On Render only a file sealed with
 ``record_corrections_seal`` is accepted (public key: apply_record_corrections --public-key).
 """
 import json
 import os
+import re
 import uuid
 from collections import Counter
 
@@ -27,10 +29,26 @@ from agent_inbox.validation import ServiceError
 from crm_app.dates import business_today
 from crm_app.models import AuditLog, Contract, RenewalTracking
 from crm_app.services import record_corrections_seal as seal
-from crm_app.services.renewal_tracking import FIELDS, FOLLOWUPS, check_order, clean, version_of
+from crm_app.services.renewal_tracking import (
+    CONTACT_DATES, FIELDS, FOLLOWUPS, check_order, clean, version_of, waits_to_start,
+)
 
 FORMAT = 'renewal-tracking/v1'
 COMMAND = 'import_renewal_tracking'
+# The same patterns as seed/build-seed.py of the Theo package, which lists these remarks for a person.
+_DATES = re.compile(r'\b(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{1,2}-\d{1,2})\b')
+_NUMBERS_OF_RECORDS = re.compile(r'\b[A-Z]{2,}[-A-Z]*\d+\b')
+_PRIVATE = re.compile(
+    r'\S@\S'  # an email address
+    r'|[$\u20ac\u00a3\u0e3f\u00a5]|\b(?:USD|THB|EUR|HKD|SGD|GBP|AUD|JPY|CNY|IDR|MYR|VND|PHP|AED|INR|baht|dollars?|price|discount|fee)\b'
+    r'|\d[\d,]*[.,]\d{2}\b|\d{1,3}(?:,\d{3})+|\b\d{3,}\s*(?:/|per\b)|\b\d+\s*(?:%|k\b)'  # amounts
+    r'|(?:\+|\b00)\d[\d\s().-]{6,}\d|\b\d(?:[\s().-]?\d){7,}\b',  # phone numbers
+    re.IGNORECASE)
+
+
+def looks_private(remark):
+    """Money, an email address or a phone number. Dates and contract numbers are neither."""
+    return bool(_PRIVATE.search(_NUMBERS_OF_RECORDS.sub(' ', _DATES.sub(' ', remark))))
 
 
 def _plain(value):
@@ -65,7 +83,8 @@ class Command(BaseCommand):
         for plan in plans:
             shown = ', '.join(f'{name}' + ('' if name == 'remark' else f' {new or "empty"}')
                               for name, (_, new) in plan['changes'].items())
-            self.stdout.write(f"  [{plan['outcome']}] {plan['number'] or plan['contract_id']} {shown}".rstrip())
+            kept = f" (changed since, stays: {', '.join(plan['kept'])})" if plan['kept'] else ''
+            self.stdout.write(f"  [{plan['outcome']}] {plan['number'] or plan['contract_id']} {shown}".rstrip() + kept)
         self.stdout.write('summary: ' + ' '.join(f'{k}={v}' for k, v in sorted(Counter(
             p['outcome'] for p in plans).items())))
         self.stdout.write(f'written, batch {batch}' if opts['execute'] else f'dry run, nothing written. plan {plan_hash}')
@@ -97,6 +116,9 @@ class Command(BaseCommand):
                 raise CommandError(f'entry {index}: {exc.detail}') from None
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise CommandError(f'entry {index}: wrong keys, empty value, or a term that is listed twice.') from None
+            if looks_private(values.get('remark', '')):
+                raise CommandError(f'entry {index}: the remark looks like it holds money, an email address or a phone '
+                                   'number. Take it out of the file.')
             wanted[key] = {name: (None, value) for name, value in values.items()}
         return wanted
 
@@ -115,21 +137,33 @@ class Command(BaseCommand):
     @staticmethod
     def _plan(wanted, *, revert):
         contracts = {str(c.pk): c for c in Contract.objects.select_for_update().order_by('pk')
-                     .only('pk', 'status', 'contract_number').filter(pk__in=wanted)}
+                     .only('pk', 'status', 'contract_number', 'start_date', 'renewed_from_id').filter(pk__in=wanted)}
         stored = {str(t.pk): t for t in RenewalTracking.objects.filter(pk__in=wanted)}
         plans = []
         for key, values in sorted(wanted.items()):
             contract, tracking = contracts.get(key), stored.get(key)
             before = {name: getattr(tracking, name, '' if name == 'remark' else None) for name in FIELDS}
             changes = {name: new for name, (_, new) in values.items() if before[name] != new}
-            outcome = 'WRITE' if changes else 'ALREADY'
+            kept = []
+            if revert:  # field by field: what somebody changed since stays
+                kept = [name for name in changes if before[name] != values[name][0]]
+                changes = {name: new for name, new in changes.items() if name not in kept}
+                try:
+                    check_order({**before, **changes})
+                except ServiceError:  # a person went on from an imported follow-up: those dates stay together
+                    kept += [name for name in changes if name in FOLLOWUPS]
+                    changes = {name: new for name, new in changes.items() if name not in kept}
+            outcome = 'WRITE' if changes else 'SKIPPED:changed since' if kept else 'ALREADY'
             if contract is None:
                 outcome = 'SKIPPED:no such contract'
+            elif revert:
+                pass
             elif contract.status == 'Draft':
                 outcome = 'SKIPPED:draft'
-            elif any(before[name] != (values[name][0] if revert else ('' if name == 'remark' else None))
-                     for name in changes):
-                outcome = 'SKIPPED:changed since' if revert else 'SKIPPED:something else is noted'
+            elif waits_to_start(contract, business_today()) and set(changes) & set(CONTACT_DATES):
+                outcome = 'SKIPPED:renewal that has not started'
+            elif any(before[name] not in ('', None) for name in changes):
+                outcome = 'SKIPPED:something else is noted'
             elif set(changes) & set(FOLLOWUPS):
                 try:
                     check_order({**before, **changes})
@@ -137,7 +171,7 @@ class Command(BaseCommand):
                     outcome = f'SKIPPED:{exc.code}'
             plans.append({
                 'contract_id': key, 'number': contract.contract_number if contract else '', 'outcome': outcome,
-                'version': version_of(tracking),
+                'version': version_of(tracking), 'kept': kept,
                 'changes': {n: (_plain(before[n]), _plain(new)) for n, new in changes.items()} if outcome == 'WRITE' else {},
             })
         return plans

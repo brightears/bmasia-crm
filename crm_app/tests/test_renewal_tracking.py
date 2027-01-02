@@ -16,7 +16,8 @@ from rest_framework.test import APIClient
 from crm_app import agent_policy
 from crm_app import mcp as crm_mcp
 from crm_app.dates import business_today
-from crm_app.models import AgentRequest, AuditLog, Contract, RenewalTracking, User
+from crm_app.management.commands.import_renewal_tracking import looks_private
+from crm_app.models import AgentRequest, AuditLog, Contract, RenewalTracking, User, WinBackCandidate
 from crm_app.renewal_mcp_tools import sync
 from crm_app.services.renewal_tracking import FIELDS, tracking_of
 from crm_app.services.renewal_worklist_service import build_worklist
@@ -152,6 +153,25 @@ def test_a_draft_has_no_follow_ups(term):
     assert patch(website(), draft, version='new', remark='x').json()['code'] == 'not_a_term'
 
 
+@pytest.mark.parametrize('renewal', [
+    {'status': 'Sent', 'start': date(2026, 1, 1)},  # sent, not signed
+    {'status': 'Active', 'start': business_today() + timedelta(days=11)},  # signed, not running yet
+])
+def test_a_renewal_that_has_not_started_has_no_follow_ups(term, renewal, tmp_path):
+    waiting = renewal_of(term, **renewal)
+    for field in ('followup_1_on', 'reminder_sent_on'):
+        assert patch(website(username=field), waiting, version='new', **{field: ago(1)}).json()['code'] == 'not_a_term'
+    assert patch(website(), waiting, version='new', remark='Signed by the GM').status_code == 200
+    RenewalTracking.objects.all().delete()
+    assert 'SKIPPED:renewal that has not started' in run('--file', seed_file(tmp_path, (waiting, {'followup_1_on': ago(9)})))
+    assert patch(website(username='third.person'), term, version='new', followup_1_on=ago(1)).status_code == 200
+
+
+def test_a_running_renewal_is_a_term_itself(term):
+    running = renewal_of(term, status='Active', start=business_today() - timedelta(days=300))
+    assert patch(website(), running, version='new', followup_1_on=ago(1)).status_code == 200
+
+
 def test_the_page_shows_what_is_noted_without_extra_queries(term):
     other = contract(term.company, term.end_date)
     RenewalTracking.objects.create(contract=term, followup_1_on=date(2026, 11, 2), remark='Call again')
@@ -216,8 +236,41 @@ def test_the_work_list_agrees_with_the_page():
     assert page and {k: mine[k] for k in page} == page
 
 
+def test_the_work_list_names_what_a_person_should_look_at_first():
+    def item(name, *, renewals=(), **over):
+        made = contract(company(name), date(2026, 11, 29), contract_number=f'HK-{name}', **over)
+        for status in renewals:
+            renewal_of(made, status=status)
+        return made
+    item('Plain')
+    item('Declined', renewals=['Cancelled'])
+    item('Renewed', status='Renewed')
+    item('Addon', lifecycle_type='addon')
+    item('Trial', notes='Free trial, then a yearly contract')
+    item('Short', start=date(2026, 10, 30))
+    item('Gone', lifecycle_type='churn')
+    inactive = item('Inactive')
+    type(inactive.company).objects.filter(pk=inactive.company_id).update(is_active=False)
+    WinBackCandidate.objects.create(company=item('Left').company, churned_on=date(2026, 10, 1))
+    WinBackCandidate.objects.create(company=item('Back').company, churned_on=date(2026, 1, 1), status='won_back')
+    terms = {t['company']: t for t in build_worklist(today=TODAY)['terms']}
+    assert {k: t['doubts'] for k, t in terms.items() if t['doubts']} == {
+        'Trial': ['looks_like_trial'], 'Short': ['looks_like_trial'], 'Gone': ['churn_recorded'],
+        'Inactive': ['company_inactive'], 'Left': ['churn_recorded']}
+    assert (terms['Declined']['state'], terms['Declined']['state_reason']) == ('lost', 'renewal_cancelled')
+    assert (terms['Renewed']['state'], terms['Renewed']['renewal']) == ('renewed_unlinked', None)
+    assert [k for k, t in terms.items() if t['is_addon']] == ['Addon']
+
+
+def test_the_work_list_can_look_further_ahead():
+    contract(company('Later Hotel'), date(2027, 6, 30), contract_number='HK-JUNE')
+    assert build_worklist(today=TODAY)['count'] == 0
+    far = build_worklist(today=TODAY, months_ahead=12)
+    assert (far['window']['end'], [t['contract_number'] for t in far['terms']]) == ('2027-11-30', ['HK-JUNE'])
+
+
 def test_bad_work_list_parameters_are_named(agent):
-    for arguments in ({'months_back': 99}, {'company_id': 'x'}, {'contract_id': 'x'}):
+    for arguments in ({'months_back': 99}, {'months_ahead': 0}, {'months_ahead': 25}, {'company_id': 'x'}, {'contract_id': 'x'}):
         text = rpc(agent, 'tools/call', {'name': 'renewal_worklist', 'arguments': arguments})['content'][0]['text']
         assert text.startswith('Error: ')
 
@@ -254,6 +307,26 @@ def test_the_agent_does_not_overwrite_what_a_person_noted_meanwhile(agent, term,
     assert (refused['ok'], refused['code']) == (False, 'changed')
     assert refused['current']['remark'] == 'Do not write to them before Friday'
     assert tracking_of(Contract.objects.get(pk=term.pk))['remark'] == 'Do not write to them before Friday'
+
+
+def test_the_agent_fills_an_empty_date_but_changes_none(agent, term, writes_on):
+    noted = patch(website(), term, version='new', followup_1_on=ago(9)).json()['tracking']
+    args = {'contract_id': str(term.pk), 'version': noted['version']}
+    refused = tool(agent, 'record_renewal_progress', **args, followup_1_on=ago(2))
+    assert (refused['ok'], refused['code']) == (False, 'date_noted')
+    both = tool(agent, 'record_renewal_progress', **args, followup_1_on=ago(8), followup_2_on=ago(1))
+    assert both['code'] == 'date_noted'
+    assert RenewalTracking.objects.get().followup_2_on is None
+    mine = tool(agent, 'record_renewal_progress', **args, followup_1_on=ago(9), followup_2_on=ago(1))
+    assert mine['ok'] is True
+    again = tool(agent, 'record_renewal_progress', contract_id=str(term.pk), version=mine['tracking']['version'], followup_2_on=ago(0))
+    assert again['code'] == 'date_noted'
+
+
+@pytest.mark.parametrize('days, code', [(14, None), (15, 'too_old'), (-1, 'invalid')])
+def test_the_agent_notes_only_recent_dates(agent, term, writes_on, days, code):
+    reply = tool(agent, 'record_renewal_progress', contract_id=str(term.pk), version='new', followup_1_on=ago(days))
+    assert (reply['ok'], reply.get('code')) == (code is None, code)
 
 
 @pytest.mark.parametrize('username', sorted(u for u in agent_policy.USERNAME_TO_PRINCIPAL if u != 'theo'))
@@ -321,6 +394,41 @@ def test_import_undo_leaves_what_was_changed_since(term, tmp_path):
     batch = plan_of(run('--file', path, '--execute', '--plan', plan_of(run('--file', path))))
     RenewalTracking.objects.filter(contract=term).update(remark='Typed by a person')
     assert 'SKIPPED:changed since' in run('--revert', batch)
+
+
+def test_import_undo_restores_the_fields_nobody_touched(term, tmp_path):
+    path = seed_file(tmp_path, (term, {'followup_1_on': '2026-10-01', 'music_off_on': '2026-12-01', 'remark': 'From the sheet'}))
+    batch = plan_of(run('--file', path, '--execute', '--plan', plan_of(run('--file', path))))
+    stored = tracking_of(Contract.objects.get(pk=term.pk))
+    assert patch(website(), term, version=stored['version'], remark='Typed by a person').status_code == 200
+    dry = run('--revert', batch)
+    assert 'WRITE=1' in dry and 'changed since, stays: remark' in dry
+    run('--revert', batch, '--execute', '--plan', plan_of(dry))
+    row = RenewalTracking.objects.get()
+    assert (row.followup_1_on, row.music_off_on, row.remark) == (None, None, 'Typed by a person')
+
+
+def test_import_undo_leaves_no_gap_in_the_follow_ups(term, tmp_path):
+    path = seed_file(tmp_path, (term, {'followup_1_on': '2026-10-01', 'remark': 'From the sheet'}))
+    batch = plan_of(run('--file', path, '--execute', '--plan', plan_of(run('--file', path))))
+    RenewalTracking.objects.update(followup_2_on=date(2026, 10, 8))
+    run('--revert', batch, '--execute', '--plan', plan_of(run('--revert', batch)))
+    row = RenewalTracking.objects.get()
+    assert (row.followup_1_on, row.followup_2_on, row.remark) == (date(2026, 10, 1), date(2026, 10, 8), '')
+
+
+@pytest.mark.parametrize('remark, private', [
+    ('Agreed at USD 900 a year', True), ('1,160.00 for four zones', True), ('asks for 10% off', True), ('wants a discount', True),
+    ('\u0e3f12000', True), ('15000 per year', True), ('write to gm@example.com', True), ('call +66 2 123 4567', True),
+    ('call 081-234-5678', True), ('call 0812345678', True),
+    ('Waiting for the new GM', False), ('sent again 05/12/2026', False), ('see HK-CT26145 and TH260411', False),
+    ('closed 2026-12-01 to 2027-02-28', False), ('4 zones, 2 players', False), ('moves to 2027', False),
+])
+def test_remarks_with_money_or_contacts_are_held_back(term, tmp_path, remark, private):
+    assert looks_private(remark) is private
+    if private:
+        with pytest.raises(CommandError, match='entry 0: the remark looks like'):
+            run('--file', seed_file(tmp_path, (term, {'remark': remark})))
 
 
 def test_import_refuses_clear_text_on_render(term, tmp_path, monkeypatch):

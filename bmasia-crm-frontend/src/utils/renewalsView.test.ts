@@ -247,6 +247,11 @@ describe('CSV', () => {
     expect(lines[1]).toContain(',THB,108000,');
   });
 
+  it('has the day the renewal contract was sent', () => {
+    const [, line] = rowsToCsv([row({ successor: { sent_date: '2026-11-22' } })]).trim().split('\r\n').map((l) => l.split(','));
+    expect(line[CSV_HEADER.indexOf('Renewal contract sent')]).toBe('2026-11-22');
+  });
+
   it('ends with the follow-ups and a remark that cannot run as a formula', () => {
     const tracking = { reminder_sent_on: null, followup_1_on: '2026-11-02', followup_2_on: null, followup_3_on: null,
       followup_4_on: null, music_off_on: '2027-01-31', remark: '=1+1', updated_at: null, updated_by: '', version: 'v' };
