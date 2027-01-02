@@ -1,0 +1,51 @@
+{
+  "schema": "beat-breeze.crm-sync.v1",
+  "complete": true,
+  "page_url": "https://crm.example/beat-breeze",
+  "accounts": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "crm": {
+        "companies": [
+          {
+            "id": "c1000000-0000-4000-8000-000000000001",
+            "name": "Example Riverside Hotel Co.",
+            "url": "https://crm.example/companies/c1000000-0000-4000-8000-000000000001"
+          }
+        ],
+        "contract": {
+          "number": "EX-2027-002",
+          "status": "Active",
+          "starts_on": "2027-01-20",
+          "ends_on": "2028-01-19"
+        },
+        "pending": null,
+        "other_contracts": 0,
+        "zones": 3,
+        "zones_source": "zone count on the company",
+        "shared_with": 0,
+        "product_unsure": false,
+        "differences": [
+          {
+            "kind": "crm_later",
+            "level": "high",
+            "text": "The CRM contract runs until 19 Jan 2028, but the music in Beat Breeze stops on 27 Jan 2027.",
+            "crm": "19 Jan 2028",
+            "beat_breeze": "20 Jan 2027"
+          },
+          {
+            "kind": "zones",
+            "level": "low",
+            "text": "The CRM has 3 zones, the Beat Breeze plan allows 2.",
+            "crm": "3",
+            "beat_breeze": "2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "crm": null
+    }
+  ]
+}

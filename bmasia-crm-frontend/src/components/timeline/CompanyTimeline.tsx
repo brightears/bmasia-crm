@@ -23,6 +23,7 @@ import {
   ChatBubbleOutline,
   CheckCircleOutline,
   ConfirmationNumberOutlined,
+  GraphicEqOutlined,
   DeleteOutline,
   DescriptionOutlined,
   EditOutlined,
@@ -93,6 +94,7 @@ const CATEGORY_LABELS: Record<TimelineCategory, string> = {
   invoice: 'Invoices',
   opportunity: 'Opportunities',
   ticket: 'Support',
+  beat_breeze: 'Beat Breeze',
   change: 'Field changes',
 };
 
@@ -108,6 +110,7 @@ const TONES: Record<TimelineCategory, Tone> = {
   contract: { fg: statusTokens.success.text, bg: statusTokens.success.bg, solid: statusTokens.success.main },
   invoice: { fg: statusTokens.warning.text, bg: statusTokens.warning.bg, solid: statusTokens.warning.main },
   opportunity: { fg: '#3B4AA0', bg: '#E9ECFA', solid: '#7C8BE0' },
+  beat_breeze: { fg: product.beatbreeze.fg, bg: product.beatbreeze.bg, solid: product.beatbreeze.solid },
   ticket: { fg: statusTokens.error.text, bg: statusTokens.error.bg, solid: statusTokens.error.main },
   change: { fg: statusTokens.neutral.text, bg: statusTokens.neutral.bg, solid: ink[400] },
 };
@@ -122,6 +125,7 @@ const DARK_FG: Record<TimelineCategory, string> = {
   invoice: '#F5C46E',
   opportunity: '#A9B4F2',
   ticket: '#F59A8F',
+  beat_breeze: product.beatbreeze.solid,
   change: darkTokens.textSecondary,
 };
 
@@ -176,6 +180,8 @@ const iconFor = (event: TimelineEvent): React.ReactElement => {
       return <TrendingUp />;
     case 'ticket':
       return <ConfirmationNumberOutlined />;
+    case 'beat_breeze':
+      return <GraphicEqOutlined />;
     case 'change':
       return <EditOutlined />;
     default:

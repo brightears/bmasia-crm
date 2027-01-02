@@ -751,7 +751,8 @@ class CompanyViewSet(BaseModelViewSet):
         if self.action == 'list':
             # Everything CompanySerializer reads, fetched once per page (no per-row queries).
             from crm_app.services.list_querysets import company_list_queryset
-            queryset = company_list_queryset(queryset)
+            from beat_breeze_link.signups import with_signups
+            queryset = with_signups(company_list_queryset(queryset))
         elif self.action == 'retrieve':
             # For detail view, include even more related data
             queryset = queryset.select_related('parent_company').prefetch_related(

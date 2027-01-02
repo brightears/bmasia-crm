@@ -142,6 +142,7 @@ CATEGORIES = {
     'invoice': 'Invoices',
     'opportunity': 'Opportunities',
     'ticket': 'Support',
+    'beat_breeze': 'Beat Breeze',
     'change': 'Field changes',
 }
 

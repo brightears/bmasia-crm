@@ -28,6 +28,7 @@ urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/v1/', include('agent_inbox.urls')),  # activities and change proposals
     path('api/v1/', include('case_routing.urls')),  # who gets a case
+    path('api/v1/', include('beat_breeze_link.urls')),  # what Beat Breeze reports, and its links to clients
     path('api/', include('crm_app.urls')),  # API endpoints under /api/
     path('api-auth/', include('rest_framework.urls')),
     path(

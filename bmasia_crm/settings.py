@@ -91,6 +91,7 @@ INSTALLED_APPS = [
     'mail_capture',  # Google Workspace mail capture; off unless GOOGLE_CAPTURE_ENABLED
     'agent_inbox',  # activity log and change-proposal review queue
     'case_routing',  # findings become support cases for the person or agent responsible
+    'beat_breeze_link',  # accounts, zones and plans as Beat Breeze reports them; off unless BEAT_BREEZE_LINK_ENABLED
     'mail_to_crm',  # reads captured mail into changes and cases; off unless MAIL_TO_CRM_ENABLED
 ]
 
@@ -370,6 +371,17 @@ MUSIC_ASSISTANT_LEIA_TOKEN_SHA256 = config('MUSIC_ASSISTANT_LEIA_TOKEN_SHA256', 
 MUSIC_ASSISTANT_LEIA_TOKEN_EXPIRES_AT = config('MUSIC_ASSISTANT_LEIA_TOKEN_EXPIRES_AT', default='')
 MUSIC_ASSISTANT_ARIA_TOKEN_SHA256 = config('MUSIC_ASSISTANT_ARIA_TOKEN_SHA256', default='')
 MUSIC_ASSISTANT_ARIA_TOKEN_EXPIRES_AT = config('MUSIC_ASSISTANT_ARIA_TOKEN_EXPIRES_AT', default='')
+
+# The link with Beat Breeze (beat_breeze_link). Off by default: no report is accepted and no page shows it.
+# Only the SHA-256 digest of Beat Breeze's key is kept here; the expiry is an ISO time with a zone, or
+# 'never'. Blank = no access. Cases are a second switch, for when the accounts have been linked to clients:
+# they are recorded under BEAT_BREEZE_CASE_USERNAME, sign-ups at our own company record.
+BEAT_BREEZE_LINK_ENABLED = config('BEAT_BREEZE_LINK_ENABLED', default=False, cast=bool)
+BEAT_BREEZE_TOKEN_SHA256 = config('BEAT_BREEZE_TOKEN_SHA256', default='')
+BEAT_BREEZE_TOKEN_EXPIRES_AT = config('BEAT_BREEZE_TOKEN_EXPIRES_AT', default='')
+BEAT_BREEZE_CASES_ENABLED = config('BEAT_BREEZE_CASES_ENABLED', default=False, cast=bool)
+BEAT_BREEZE_CASE_USERNAME = config('BEAT_BREEZE_CASE_USERNAME', default='')
+BEAT_BREEZE_OWN_COMPANY_ID = config('BEAT_BREEZE_OWN_COMPANY_ID', default='')
 
 # Google Workspace mail capture (mail_capture app). Master switch, off by
 # default: while it is off every capture entry point returns "capture disabled"
