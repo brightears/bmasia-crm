@@ -59,6 +59,8 @@ import { PageHeader, EmptyState } from '../components/ui';
 import EmailSendDialog from '../components/EmailSendDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
+import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
+import { dayAfter } from '../utils/contractTerm';
 import { hideOnPhone, phoneOnly } from '../utils/tableColumns';
 
 // Statuses where the contract is locked (terminal states only — Active is editable for date/term changes)
@@ -396,7 +398,7 @@ const Contracts: React.FC = () => {
   };
 
   const handleDuplicateForRenewal = async (contract: Contract) => {
-    if (window.confirm(`Create renewal contract for "${contract.contract_number}"?\n\nThis will:\n• Create a new Draft renewal starting ${contract.end_date}\n• Keep the current contract ${contract.status} until the renewal is signed and set to Active`)) {
+    if (window.confirm(`Create renewal contract for "${contract.contract_number}"?\n\nThis will:\n• Create a new Draft renewal starting ${contract.end_date ? formatDate(formatCalendarDate(dayAfter(parseCalendarDate(contract.end_date)!))) : 'the day after this one ends'}\n• Keep the current contract ${contract.status} until the renewal is signed and set to Active`)) {
       try {
         const result = await ApiService.duplicateForRenewal(contract.id);
         setSuccess(`Renewal draft ${result.new_contract.contract_number} created. ${contract.contract_number} stays ${result.original_status} until the renewal becomes Active.`);

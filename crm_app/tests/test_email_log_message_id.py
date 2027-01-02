@@ -58,7 +58,7 @@ def records():
         end_date=date(2099, 12, 31), value=Decimal('100.00'), status='Sent', sent_date=date(2099, 1, 1),
     )
     invoice = Invoice.objects.create(
-        company=company, contract=contract, invoice_number='INV-TH-2099-0001', issue_date=date(2099, 1, 1),
+        company=company, contract=contract, invoice_number='HK99001', issue_date=date(2099, 1, 1),
         due_date=date(2099, 2, 1), amount=Decimal('100'), total_amount=Decimal('100'),
         receipt_number='REC-TH-2099-0001', status='Paid', paid_date=date(2099, 1, 10),
     )

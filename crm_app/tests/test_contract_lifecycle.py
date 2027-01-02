@@ -358,7 +358,8 @@ def test_duplicate_for_renewal_copies_everything_and_leaves_original_active():
     assert new.status == 'Draft' and new.is_active is False
     assert new.contract_number.startswith('DRAFT-')
     assert new.renewed_from_id == original.pk
-    assert new.start_date == original.end_date
+    assert new.start_date == original.end_date + timedelta(days=1)
+    assert new.end_date == date(new.start_date.year + 1, new.start_date.month, new.start_date.day) - timedelta(days=1)
     assert new.signed_date is None
     links = list(new.contract_zones.all())
     assert sorted(link.zone.name for link in links) == ['Bar', 'Lobby']

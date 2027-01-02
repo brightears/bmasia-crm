@@ -41,6 +41,8 @@ interface OpportunityFormProps {
   onSave: (opportunity: Opportunity) => void;
   opportunity?: Opportunity | null;
   mode: 'create' | 'edit';
+  /** A new opportunity started from a company's page is for that company. */
+  initialCompanyId?: string;
 }
 
 const stageOptions = [
@@ -82,6 +84,7 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
   onSave,
   opportunity,
   mode,
+  initialCompanyId,
 }) => {
   const [formData, setFormData] = useState<Partial<Opportunity>>({
     name: '',
@@ -124,6 +127,7 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
       } else {
         setFormData({
           name: '',
+          company: initialCompanyId,
           stage: 'Contacted',
           expected_value: 0,
           probability: 10,
@@ -140,7 +144,7 @@ const OpportunityForm: React.FC<OpportunityFormProps> = ({
       setError('');
       setErrors({});
     }
-  }, [open, opportunity, mode]);
+  }, [open, opportunity, mode, initialCompanyId]);
 
   const loadCompanies = async () => {
     try {

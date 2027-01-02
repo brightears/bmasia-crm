@@ -76,6 +76,7 @@ const SendDocumentDialog: React.FC<SendDocumentDialogProps> = (props) => {
       documentType={type}
       documentId={document.id}
       documentNumber={documentNumber(props)}
+      invoiceNumber={props.type === 'quote' ? undefined : props.document.invoice_number}
       companyName={document.company_name || ''}
       contacts={answer.contacts}
       chooseRecipients={chooseRecipients}

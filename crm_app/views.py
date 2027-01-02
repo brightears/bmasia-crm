@@ -513,7 +513,7 @@ class UserViewSet(BaseModelViewSet):
     # crm_app/tests/test_user_admin_routes.py fails when an action is added
     # without being listed here or guarded.
     OPEN_READ_ACTIONS = frozenset({'list', 'retrieve'})
-    SELF_SERVICE_ACTIONS = frozenset({'me', 'change_password', 'update_smtp', 'test_smtp', 'upload_avatar'})
+    SELF_SERVICE_ACTIONS = frozenset({'me', 'change_password', 'update_smtp', 'test_smtp', 'upload_avatar', 'mail_sender'})
 
     def get_permissions(self):
         if self.action in self.OPEN_READ_ACTIONS or self.action in self.SELF_SERVICE_ACTIONS:
@@ -612,6 +612,13 @@ class UserViewSet(BaseModelViewSet):
             'smtp_email': user.smtp_email,
             'smtp_configured': bool(user.smtp_email and user.smtp_password)
         })
+
+    @action(detail=False, methods=['get'])
+    def mail_sender(self, request):
+        """The From address the caller's quotes, contracts, invoices and receipts are sent with."""
+        from crm_app.services.email_service import document_sender
+        from_email, own_mailbox = document_sender(request.user)
+        return Response({'from_email': from_email, 'own_mailbox': own_mailbox})
 
     @action(detail=False, methods=['post'])
     def test_smtp(self, request):
@@ -798,7 +805,7 @@ class CompanyViewSet(BaseModelViewSet):
         # Get related statistics
         opportunities = company.opportunities.open()
         open_values = opportunities.value_by_currency()
-        contracts = company.contracts.filter(is_active=True)
+        contracts = company.contracts.filter(Contract.counts_as_active())
         tasks = company.tasks.all()
         
         dashboard_data = {
@@ -1489,8 +1496,8 @@ class ContractViewSet(BaseModelViewSet):
         """
         Create a new contract as a renewal of the current one.
         - Copies all details, zones, service items, service locations and line items
-        - Sets start_date = original end_date
-        - Sets end_date = start_date + renewal_period_months
+        - Sets start_date = the day after the original end_date
+        - Sets end_date = the last day of renewal_period_months (crm_app.dates.term_end)
         - Links new contract to original via renewed_from
         The renewal is created as a DRAFT (INC-20260622-e4cd8f): it must flow through
         Draft → Sent → Active like any contract, not be born 'Active' (signed/live) unsent.
@@ -1499,7 +1506,7 @@ class ContractViewSet(BaseModelViewSet):
         only when the renewal itself becomes Active (services/contract_lifecycle.py).
         Everything runs in one transaction, so a failure leaves no orphan Draft.
         """
-        from dateutil.relativedelta import relativedelta
+        from crm_app.dates import renewal_start, term_end
 
         with transaction.atomic():
             original = self.get_object()
@@ -1512,9 +1519,9 @@ class ContractViewSet(BaseModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST)
 
             # The original no longer leaves Active at draft time, so refuse a second
-            # in-flight renewal instead of stacking duplicate drafts.
+            # in-flight renewal instead of stacking duplicate drafts. An add-on is not a renewal.
             existing = (Contract.objects.filter(renewed_from=original, company_id=original.company_id)
-                        .filter(status__in=['Draft', 'Sent', 'Active'])
+                        .filter(status__in=['Draft', 'Sent', 'Active']).exclude(lifecycle_type='addon')
                         .order_by('created_at').first())
             if existing:
                 return Response({
@@ -1526,9 +1533,9 @@ class ContractViewSet(BaseModelViewSet):
                 }, status=status.HTTP_409_CONFLICT)
 
             # Calculate new dates
-            new_start_date = original.end_date
+            new_start_date = renewal_start(original.end_date)
             renewal_months = original.renewal_period_months or 12
-            new_end_date = new_start_date + relativedelta(months=renewal_months)
+            new_end_date = term_end(new_start_date, renewal_months)
 
             # Create the new contract
             new_contract = Contract.objects.create(
@@ -6320,6 +6327,8 @@ class InvoiceViewSet(BaseModelViewSet):
         """Update invoice + regenerate revenue recognition schedules."""
         instance = serializer.save()
         self.log_action('UPDATE', instance)
+        if instance.status == 'Cancelled':
+            return  # Invoice.save() stopped its schedules; they are kept for the record
         # Delete old schedules and regenerate (line items may have changed)
         RevenueRecognitionSchedule.objects.filter(invoice=instance).delete()
         self._generate_revenue_recognition(instance)
@@ -6361,10 +6370,14 @@ class InvoiceViewSet(BaseModelViewSet):
 
         invoice = self.get_object()
         email_service = EmailService()
-        from crm_app.services.invoice_status import send_refusal
+        from crm_app.services.invoice_status import number_refusal, send_refusal
         refusal = send_refusal(invoice.status)
         if refusal:
             return Response({'error': refusal, 'code': 'not_sendable', 'status': invoice.status},
+                            status=status.HTTP_409_CONFLICT)
+        refusal = number_refusal(invoice.invoice_number)
+        if refusal:
+            return Response({'error': refusal, 'code': 'number_needed', 'status': invoice.status},
                             status=status.HTTP_409_CONFLICT)
         status_before = invoice.status
 
@@ -6421,6 +6434,23 @@ class InvoiceViewSet(BaseModelViewSet):
             } for log in recent_logs]
         })
 
+    @action(detail=True, methods=['post'], permission_classes=[IsFinanceOrAdmin])
+    def cancel(self, request, pk=None):
+        """Cancel an invoice that should not stand. Refused (409) once it is paid, refunded or cancelled.
+
+        Finance and Admin, the roles that see Mark as Paid on screen.
+        """
+        from crm_app.services.invoice_status import InvoiceNotCancellable, cancel_invoice
+        try:
+            with transaction.atomic():
+                invoice, old_status = cancel_invoice(self.get_object().pk)
+                self.log_action('UPDATE', invoice, {
+                    'status': {'old': old_status, 'new': invoice.status}, 'action': 'Invoice cancelled'})
+        except InvoiceNotCancellable as refusal:
+            return Response({'error': refusal.message, 'code': 'not_cancellable', 'status': refusal.status},
+                            status=status.HTTP_409_CONFLICT)
+        return Response({'message': 'Invoice cancelled', 'status': invoice.status})
+
     @action(detail=True, methods=['post'])
     def mark_paid(self, request, pk=None):
         """Mark the invoice paid once and number its receipt (crm_app/services/invoice_payments.py).
@@ -6438,6 +6468,7 @@ class InvoiceViewSet(BaseModelViewSet):
             InvoiceNotPayable, MarkPaidRequestSerializer, earliest_payment_date,
             mark_invoice_paid, receipt_email_failure_text,
         )
+        from crm_app.services.invoice_status import NumberNeeded
 
         invoice = self.get_object()
         body = MarkPaidRequestSerializer(data=request.data)
@@ -6488,8 +6519,9 @@ class InvoiceViewSet(BaseModelViewSet):
                 success, message = False, exc
             receipt_email_status = 'sent' if success else (
                 f'failed: {receipt_email_failure_text(request, invoice, message)}')
-            if not success and isinstance(message, NoRecipient):
-                receipt_email_refusal = message.body()  # nobody set to receive it; the page matches the code
+            if not success and isinstance(message, (NoRecipient, NumberNeeded)):
+                # Nobody set to receive it, or a temporary invoice number; the page matches the code.
+                receipt_email_refusal = message.body()
 
         return Response({
             'message': ('Receipt issued for an invoice already marked paid' if receipt_only
@@ -6508,6 +6540,7 @@ class InvoiceViewSet(BaseModelViewSet):
     def send_receipt(self, request, pk=None):
         """Send receipt/tax invoice via email with PDF attachment"""
         from crm_app.services.email_service import EmailService
+        from crm_app.services.invoice_status import number_refusal
 
         invoice = self.get_object()
         if not invoice.receipt_number:
@@ -6515,6 +6548,10 @@ class InvoiceViewSet(BaseModelViewSet):
                 {'error': 'No receipt generated for this invoice'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        refusal = number_refusal(invoice.invoice_number, 'receipt')
+        if refusal:
+            return Response(refusal.body(), status=status.HTTP_409_CONFLICT)
 
         email_service = EmailService()
         recipients = request.data.get('recipients', [])
@@ -7666,7 +7703,7 @@ class DashboardViewSet(viewsets.ViewSet):
         companies = Company.objects.filter(is_active=True)
         # New business: second copies of a deal, renewals and cold prospecting leads are in none of these figures.
         opportunities = Opportunity.objects.counted().new_business()
-        contracts = Contract.objects.filter(is_active=True)
+        contracts = Contract.objects.filter(Contract.counts_as_active())
         tasks = Task.objects.all()
         invoices = Invoice.objects.all()
 

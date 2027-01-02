@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -327,7 +327,7 @@ class Company(TimestampedModel):
         """
         if hasattr(self, '_list_total_contract_value'):
             return self._list_total_contract_value or 0
-        return self.contracts.filter(is_active=True).aggregate(
+        return self.contracts.filter(Contract.counts_as_active()).aggregate(
             total=models.Sum('value')
         )['total'] or 0
 
@@ -335,7 +335,7 @@ class Company(TimestampedModel):
     def active_contract_value_by_currency(self):
         """Value of active contracts per currency; never adds different currencies together.
 
-        Same contracts as total_contract_value (is_active=True). Returns a list sorted by
+        Same contracts as total_contract_value (Contract.counts_as_active). Returns a list sorted by
         currency, e.g. [{'currency': 'THB', 'total': '108000.00'}, {'currency': 'USD', 'total': '2160.00'}].
         The company list prefetches the active contracts (services/list_querysets.py); they
         are grouped here the way the query below groups them, and sorted by the rank the
@@ -355,7 +355,7 @@ class Company(TimestampedModel):
                 for currency in sorted(totals, key=rank.__getitem__)
             ]
         rows = (
-            self.contracts.filter(is_active=True)
+            self.contracts.filter(Contract.counts_as_active())
             .values('currency')
             .annotate(total=models.Sum('value'))
             .order_by('currency')
@@ -1288,6 +1288,28 @@ class Contract(TimestampedModel):
         return effective_billing_entity(self)
 
     def save(self, *args, **kwargs):
+        """A stored real number is never replaced by a temporary one; then number and save.
+
+        The caller may have read the contract while it was still DRAFT-xxxx (an edit during the
+        PDF of a send). The stored number is read again under a lock, so it also waits for a send
+        that is giving the number at this moment.
+        """
+        from crm_app.services.contract_number import is_temporary
+        update_fields = kwargs.get('update_fields')
+        if (self._state.adding or not is_temporary(self.contract_number)
+                or (update_fields is not None and 'contract_number' not in update_fields)):
+            return self._number_and_save(*args, **kwargs)
+        from crm_app.services.contract_number import record_final_number
+        with transaction.atomic():
+            stored = (Contract.objects.select_for_update().filter(pk=self.pk)
+                      .values_list('contract_number', flat=True).first())
+            if not is_temporary(stored):
+                self.contract_number = stored
+            self._number_and_save(*args, **kwargs)
+            if stored and is_temporary(stored) and not is_temporary(self.contract_number):
+                record_final_number(self, stored)
+
+    def _number_and_save(self, *args, **kwargs):
         """Auto-set sent_date when status changes to Sent.
         Deferred contract numbering: drafts get DRAFT-xxxx, real number
         (HK-CT26XXX / TH-CT26XXX) assigned only when status → Sent."""
@@ -1321,6 +1343,12 @@ class Contract(TimestampedModel):
 
     def __str__(self):
         return f"{self.contract_number} - {self.company.name}"
+
+    @staticmethod
+    def counts_as_active():
+        """The contracts in "active contract value" and its count. Cancelling a contract on screen
+        leaves is_active as it was, so the status decides for a cancelled one."""
+        return models.Q(is_active=True) & ~models.Q(status='Cancelled')
 
     @property
     def days_until_expiry(self):
@@ -1905,7 +1933,7 @@ class Invoice(TimestampedModel):
     @property
     def days_overdue(self):
         """Calculate days overdue"""
-        if self.status != 'Paid' and self.due_date and self.due_date < business_today():
+        if self.status not in ('Paid', 'Cancelled') and self.due_date and self.due_date < business_today():
             return (business_today() - self.due_date).days
         return 0
     
@@ -1917,7 +1945,14 @@ class Invoice(TimestampedModel):
     def save(self, *args, **kwargs):
         # Auto-calculate total amount
         self.total_amount = self.amount + self.tax_amount - self.discount_amount
-        super().save(*args, **kwargs)
+        update_fields = kwargs.get('update_fields')
+        if self.status != 'Cancelled' or (update_fields is not None and 'status' not in update_fields):
+            return super().save(*args, **kwargs)
+        # Whoever cancels it (the screen, an edit, an agent, the admin site): no revenue from it.
+        from crm_app.services.invoice_status import stop_revenue
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            stop_revenue(self)
 
 
 class InvoiceLineItem(TimestampedModel):

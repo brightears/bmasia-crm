@@ -31,6 +31,39 @@ from crm_app.services.exception_safety import describe_mail_exception, log_excep
 logger = logging.getLogger(__name__)
 
 
+def document_sender(user, sender='admin'):
+    """(From address, is it the user's own mailbox?) for mail `user` sends from the CRM.
+
+    Without a mailbox of their own on the Profile page their mail goes out from the shared
+    sender. The send dialogs show this before sending, so it must stay what mail_sender uses.
+    """
+    smtp = user.get_smtp_config() if user is not None and user.is_authenticated else None
+    if smtp:
+        return smtp['email'], True
+    shared = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
+    return f"{shared['display']} <{shared['email']}>", False
+
+
+def mail_sender(request, sender='admin'):
+    """(connection, From address, name to sign with) for an email sent from the CRM."""
+    from django.core.mail import get_connection
+    user = request.user if request else None
+    from_email, own_mailbox = document_sender(user, sender)
+    if own_mailbox:
+        smtp = user.get_smtp_config()
+        try:
+            connection = get_connection(
+                host=smtp['host'], port=smtp['port'], username=smtp['email'],
+                password=smtp['password'], use_tls=smtp['use_tls'],
+            )
+            return connection, from_email, user.get_full_name() or user.username
+        except Exception as e:
+            log_caught_exception("Failed to create user SMTP connection", e)
+            from_email, _ = document_sender(None, sender)
+    shared = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
+    return None, from_email, shared['name']
+
+
 def assign_message_id(msg, from_email):
     """Give an outgoing message its Message-ID before it is sent and return it.
 
@@ -870,7 +903,6 @@ class EmailService:
         caller_request = request  # 'request' is replaced below by the PDF's own request
         from crm_app.models import Quote
         from django.conf import settings
-        from django.core.mail import get_connection
         import io
 
         # Get quote
@@ -889,38 +921,8 @@ class EmailService:
         if not recipients:
             return False, "No recipients found for this quote"
 
-        # Get user's SMTP configuration (per-user SMTP)
-        smtp_connection = None
-        if request and request.user.is_authenticated:
-            user_smtp = request.user.get_smtp_config()
-            if user_smtp:
-                # Use user's own SMTP credentials
-                try:
-                    smtp_connection = get_connection(
-                        host=user_smtp['host'],
-                        port=user_smtp['port'],
-                        username=user_smtp['email'],
-                        password=user_smtp['password'],
-                        use_tls=user_smtp['use_tls'],
-                    )
-                    from_email = user_smtp['email']
-                    sender_name = request.user.get_full_name() or request.user.username
-                except Exception as e:
-                    log_caught_exception("Failed to create user SMTP connection", e)
-                    # Fall back to default
-                    sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                    from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                    sender_name = sender_config['name']
-            else:
-                # User has no SMTP configured, use default
-                sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                sender_name = sender_config['name']
-        else:
-            # No authenticated user, use legacy sender config
-            sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-            from_email = f"{sender_config['display']} <{sender_config['email']}>"
-            sender_name = sender_config['name']
+        # The user's own mailbox, or the shared sender when they have none
+        smtp_connection, from_email, sender_name = mail_sender(request, sender)
 
         # Prepare context for template
         context = {
@@ -1064,6 +1066,39 @@ class EmailService:
             detailed_errors = '; '.join(error_messages) if error_messages else 'Unknown error'
             return False, mail_failure_text(caller_request, 'Failed to send the quote to any recipient', detailed_errors)
 
+    def _contract_pdf(self, contract, request):
+        """(PDF bytes, None), or (None, why it could not be made)."""
+        # Generate PDF using the same viewset logic as the download endpoint
+        try:
+            from django.test import RequestFactory
+            from rest_framework.request import Request as DRFRequest
+            from crm_app.views import ContractViewSet
+            from django.contrib.auth.models import AnonymousUser
+
+            factory = RequestFactory()
+            django_request = factory.get(f'/api/contracts/{contract.id}/pdf/')
+            django_request.user = AnonymousUser()
+            pdf_request = DRFRequest(django_request)
+
+            viewset = ContractViewSet()
+            viewset.request = pdf_request
+            viewset.kwargs = {'pk': contract.id}
+            viewset.action = 'pdf'
+
+            pdf_response = viewset.pdf(pdf_request, pk=contract.id)
+            if pdf_response.status_code != 200:
+                payload = getattr(pdf_response, 'data', None)
+                if isinstance(payload, dict):
+                    return None, {
+                        **payload,
+                        'status_code': pdf_response.status_code,
+                    }
+                return None, f'Contract PDF generation was blocked (HTTP {pdf_response.status_code})'
+            return pdf_response.content, None
+        except Exception as e:
+            log_caught_exception(f"Failed to generate PDF for contract {contract.contract_number}", e)
+            return None, mail_failure_text(request, 'Failed to generate the PDF', exception_text(e))
+
     def send_contract_email(
         self,
         contract_id,
@@ -1090,13 +1125,17 @@ class EmailService:
             blocker payload when attachment generation is unsafe.
         """
         from django.conf import settings
-        from django.core.mail import get_connection
 
         # Get contract
         try:
             contract = Contract.objects.select_related('company').get(id=contract_id)
         except Contract.DoesNotExist:
             return False, f"Contract with ID {contract_id} not found"
+
+        if contract.end_date is None:  # the PDF and the text state the term
+            return False, {'code': 'end_date_needed', 'status_code': 409, 'error': (
+                f'{contract.contract_number} has no end date, so it was not sent. '
+                'Enter the end date (Edit), then send it.')}
 
         # Get recipients
         if not recipients:
@@ -1108,38 +1147,27 @@ class EmailService:
         if not recipients:
             return False, "No recipients found for this contract"
 
-        # Get user's SMTP configuration (per-user SMTP)
-        smtp_connection = None
-        if request and request.user.is_authenticated:
-            user_smtp = request.user.get_smtp_config()
-            if user_smtp:
-                # Use user's own SMTP credentials
-                try:
-                    smtp_connection = get_connection(
-                        host=user_smtp['host'],
-                        port=user_smtp['port'],
-                        username=user_smtp['email'],
-                        password=user_smtp['password'],
-                        use_tls=user_smtp['use_tls'],
-                    )
-                    from_email = user_smtp['email']
-                    sender_name = request.user.get_full_name() or request.user.username
-                except Exception as e:
-                    log_caught_exception("Failed to create user SMTP connection", e)
-                    # Fall back to default
-                    sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                    from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                    sender_name = sender_config['name']
-            else:
-                # User has no SMTP configured, use default
-                sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                sender_name = sender_config['name']
-        else:
-            # No authenticated user, use legacy sender config
-            sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-            from_email = f"{sender_config['display']} <{sender_config['email']}>"
-            sender_name = sender_config['name']
+        # The user's own mailbox, or the shared sender when they have none
+        smtp_connection, from_email, sender_name = mail_sender(request, sender)
+
+        # The client never sees a temporary number: a Draft gets its real one before the PDF and the
+        # text are made. Both are undone when the PDF fails; a number whose email fails stays.
+        from crm_app.services.contract_number import give_final_number, temporary_numbers, with_final_number
+        with transaction.atomic():
+            contract, refusal = give_final_number(contract, user=getattr(request, 'user', None))
+            if refusal:
+                return False, {'error': refusal, 'code': 'number_needed', 'status_code': 409}
+            pdf_data, blocker = self._contract_pdf(contract, request)
+            if blocker is not None:
+                transaction.set_rollback(True)
+        if blocker is not None:
+            return False, blocker
+        pdf_filename = f"Contract_{contract.contract_number}.pdf"
+        # Also on a retry, or when the window was opened before somebody else numbered the contract.
+        if subject or body:
+            temporaries = temporary_numbers(contract)
+            subject = with_final_number(subject, temporaries, contract.contract_number)
+            body = with_final_number(body, temporaries, contract.contract_number)
 
         # Prepare context for template
         context = {
@@ -1174,38 +1202,6 @@ class EmailService:
                     body_html = body.replace('\n', '<br/>')
         else:
             body_html = body.replace('\n', '<br/>')
-
-        # Generate PDF using the same viewset logic as the download endpoint
-        try:
-            from django.test import RequestFactory
-            from rest_framework.request import Request as DRFRequest
-            from crm_app.views import ContractViewSet
-            from django.contrib.auth.models import AnonymousUser
-
-            factory = RequestFactory()
-            django_request = factory.get(f'/api/contracts/{contract.id}/pdf/')
-            django_request.user = AnonymousUser()
-            pdf_request = DRFRequest(django_request)
-
-            viewset = ContractViewSet()
-            viewset.request = pdf_request
-            viewset.kwargs = {'pk': contract.id}
-            viewset.action = 'pdf'
-
-            pdf_response = viewset.pdf(pdf_request, pk=contract.id)
-            if pdf_response.status_code != 200:
-                payload = getattr(pdf_response, 'data', None)
-                if isinstance(payload, dict):
-                    return False, {
-                        **payload,
-                        'status_code': pdf_response.status_code,
-                    }
-                return False, f'Contract PDF generation was blocked (HTTP {pdf_response.status_code})'
-            pdf_data = pdf_response.content
-            pdf_filename = f"Contract_{contract.contract_number}.pdf"
-        except Exception as e:
-            log_caught_exception(f"Failed to generate PDF for contract {contract.contract_number}", e)
-            return False, mail_failure_text(request, 'Failed to generate the PDF', exception_text(e))
 
         # Send to each recipient
         success_count = 0
@@ -1318,7 +1314,6 @@ class EmailService:
         """
         caller_request = request  # 'request' is replaced below by the PDF's own request
         from django.conf import settings
-        from django.core.mail import get_connection
 
         # Get invoice
         try:
@@ -1326,8 +1321,8 @@ class EmailService:
         except Invoice.DoesNotExist:
             return False, f"Invoice with ID {invoice_id} not found"
 
-        from crm_app.services.invoice_status import send_refusal
-        refusal = send_refusal(invoice.status)
+        from crm_app.services.invoice_status import number_refusal, send_refusal
+        refusal = send_refusal(invoice.status) or number_refusal(invoice.invoice_number)
         if refusal:
             return False, refusal
 
@@ -1343,38 +1338,8 @@ class EmailService:
         if not recipients:
             return False, "No recipients found for this invoice"
 
-        # Get user's SMTP configuration (per-user SMTP)
-        smtp_connection = None
-        if request and request.user.is_authenticated:
-            user_smtp = request.user.get_smtp_config()
-            if user_smtp:
-                # Use user's own SMTP credentials
-                try:
-                    smtp_connection = get_connection(
-                        host=user_smtp['host'],
-                        port=user_smtp['port'],
-                        username=user_smtp['email'],
-                        password=user_smtp['password'],
-                        use_tls=user_smtp['use_tls'],
-                    )
-                    from_email = user_smtp['email']
-                    sender_name = request.user.get_full_name() or request.user.username
-                except Exception as e:
-                    log_caught_exception("Failed to create user SMTP connection", e)
-                    # Fall back to default
-                    sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                    from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                    sender_name = sender_config['name']
-            else:
-                # User has no SMTP configured, use default
-                sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                sender_name = sender_config['name']
-        else:
-            # No authenticated user, use legacy sender config
-            sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-            from_email = f"{sender_config['display']} <{sender_config['email']}>"
-            sender_name = sender_config['name']
+        # The user's own mailbox, or the shared sender when they have none
+        smtp_connection, from_email, sender_name = mail_sender(request, sender)
 
         # Prepare context for template
         context = {
@@ -1531,7 +1496,6 @@ class EmailService:
         Mirrors send_invoice_email but uses receipt_pdf endpoint and receipt-specific defaults.
         """
         from django.conf import settings
-        from django.core.mail import get_connection
 
         # Get invoice
         try:
@@ -1541,6 +1505,11 @@ class EmailService:
 
         if not invoice.receipt_number:
             return False, "No receipt number generated for this invoice"
+
+        from crm_app.services.invoice_status import number_refusal
+        refusal = number_refusal(invoice.invoice_number, 'receipt')  # the receipt names the invoice
+        if refusal:
+            return False, refusal
 
         company = invoice.company
 
@@ -1554,34 +1523,8 @@ class EmailService:
         if not recipients:
             return False, "No recipients found for this receipt"
 
-        # Get user's SMTP configuration (per-user SMTP)
-        smtp_connection = None
-        if request and request.user.is_authenticated:
-            user_smtp = request.user.get_smtp_config()
-            if user_smtp:
-                try:
-                    smtp_connection = get_connection(
-                        host=user_smtp['host'],
-                        port=user_smtp['port'],
-                        username=user_smtp['email'],
-                        password=user_smtp['password'],
-                        use_tls=user_smtp['use_tls'],
-                    )
-                    from_email = user_smtp['email']
-                    sender_name = request.user.get_full_name() or request.user.username
-                except Exception as e:
-                    log_caught_exception("Failed to create user SMTP connection", e)
-                    sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                    from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                    sender_name = sender_config['name']
-            else:
-                sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                sender_name = sender_config['name']
-        else:
-            sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-            from_email = f"{sender_config['display']} <{sender_config['email']}>"
-            sender_name = sender_config['name']
+        # The user's own mailbox, or the shared sender when they have none
+        smtp_connection, from_email, sender_name = mail_sender(request, sender)
 
         # Default subject and body for receipt
         if not subject:
@@ -1710,7 +1653,6 @@ class EmailService:
             Tuple of (success: bool, message: str)
         """
         from django.conf import settings
-        from django.core.mail import get_connection
 
         # Get contract
         try:
@@ -1739,38 +1681,8 @@ class EmailService:
         if not recipients:
             return False, "No recipients found for this contract"
 
-        # Get user's SMTP configuration (per-user SMTP)
-        smtp_connection = None
-        if request and request.user.is_authenticated:
-            user_smtp = request.user.get_smtp_config()
-            if user_smtp:
-                # Use user's own SMTP credentials
-                try:
-                    smtp_connection = get_connection(
-                        host=user_smtp['host'],
-                        port=user_smtp['port'],
-                        username=user_smtp['email'],
-                        password=user_smtp['password'],
-                        use_tls=user_smtp['use_tls'],
-                    )
-                    from_email = user_smtp['email']
-                    sender_name = request.user.get_full_name() or request.user.username
-                except Exception as e:
-                    log_caught_exception("Failed to create user SMTP connection", e)
-                    # Fall back to default
-                    sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                    from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                    sender_name = sender_config['name']
-            else:
-                # User has no SMTP configured, use default
-                sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-                from_email = f"{sender_config['display']} <{sender_config['email']}>"
-                sender_name = sender_config['name']
-        else:
-            # No authenticated user, use legacy sender config
-            sender_config = settings.EMAIL_SENDERS.get(sender, settings.EMAIL_SENDERS['admin'])
-            from_email = f"{sender_config['display']} <{sender_config['email']}>"
-            sender_name = sender_config['name']
+        # The user's own mailbox, or the shared sender when they have none
+        smtp_connection, from_email, sender_name = mail_sender(request, sender)
 
         # Calculate days until expiry
         days_until_expiry = contract.days_until_expiry

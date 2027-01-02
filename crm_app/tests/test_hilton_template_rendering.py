@@ -616,6 +616,9 @@ def test_hilton_pdf_conflict_stops_contract_email_before_log_or_smtp(monkeypatch
         lambda *args, **kwargs: contract_lookup,
     )
 
+    # This stand-in has no row to lock; its number is final already.
+    monkeypatch.setattr('crm_app.services.contract_number.give_final_number', lambda given, user=None: (given, None))
+
     calls = {'email_logs': 0, 'smtp': 0}
 
     def unexpected_email_log(*args, **kwargs):

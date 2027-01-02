@@ -269,11 +269,11 @@ test('receivables: baht figures never stand under dollars, and a failed load is 
   page(AccountsReceivable);
   await requests[0].answer(report(77000));
   expect(screen.getAllByText(/77,000/).length).toBeGreaterThan(0);
-  await chooseCurrency('THB');
+  await chooseCurrency('USD');
   expect(screen.queryByText(/77,000/)).toBeNull();
   await requests[1].fail();
   expect(screen.queryByText(/77,000/)).toBeNull();
-  expect(screen.queryByText('Total AR')).toBeNull(); // no "THB 0"
+  expect(screen.queryByText('Total AR')).toBeNull(); // no "USD 0"
   expect(screen.queryByText('No outstanding invoices found')).toBeNull();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try again' })); });
   await requests[2].answer(report(1000));
