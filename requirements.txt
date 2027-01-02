@@ -25,3 +25,7 @@ mcp==1.28.1  # pin: newer mcp moved FastMCP out of mcp.server, breaking django-m
 google-api-python-client==2.201.0
 google-auth==2.62.1
 google-auth-httplib2==0.4.4
+
+# Contract term dates (crm_app/dates.py) and quote conversion. It used to reach
+# the test environment only through freezegun, never the live server.
+python-dateutil==4.0.0
