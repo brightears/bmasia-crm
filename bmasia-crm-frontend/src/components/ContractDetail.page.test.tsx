@@ -44,6 +44,8 @@ test('a status change that fails says so', async () => {
   api.updateContract.mockRejectedValue({ response: { status: 400, data: { error: 'The contract has no signed document.' } } });
   show();
   fireEvent.click(await screen.findByRole('button', { name: 'Mark as Signed' }));
+  expect(api.updateContract).not.toHaveBeenCalled(); // the signing date is asked first
+  fireEvent.click(screen.getByRole('button', { name: 'Mark as signed' }));
   expect(await screen.findByText('The contract has no signed document.')).toBeInTheDocument();
 });
 

@@ -38,6 +38,7 @@ import {
 } from '@mui/material';
 import {
   Add,
+  Close,
   Search,
   Edit,
   Visibility,
@@ -59,6 +60,7 @@ import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import InvoiceForm from '../components/InvoiceForm';
 import InvoiceDetail from '../components/InvoiceDetail';
 import SendDocumentDialog from '../components/SendDocumentDialog';
+import CancelInvoiceDialog, { canCancelInvoice } from '../components/CancelInvoiceDialog';
 import MarkPaidDialog, { describeMarkPaidResult } from '../components/MarkPaidDialog';
 import { formatDate as formatDisplayDate, formatMoney, statusTone, visuallyHidden } from '../theme';
 import { PageHeader, EmptyState } from '../components/ui';
@@ -153,6 +155,7 @@ const Invoices: React.FC = () => {
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   // A send in progress, so a second click on the menu cannot send the invoice twice
   const [invoiceToSend, setInvoiceToSend] = useState<Invoice | null>(null);
+  const [invoiceToCancel, setInvoiceToCancel] = useState<Invoice | null>(null);
 
   // QuickBooks export dialog
   const [qbExportOpen, setQbExportOpen] = useState(false);
@@ -796,6 +799,14 @@ const Invoices: React.FC = () => {
           </MenuItem>
         )}
         <Divider />
+        {canCancelInvoice(actionMenuInvoice) && (
+          <MenuItem onClick={() => { setInvoiceToCancel(actionMenuInvoice); setActionMenuAnchor(null); }} sx={{ color: 'error.main' }}>
+            <ListItemIcon>
+              <Close fontSize="small" sx={{ color: 'error.main' }} />
+            </ListItemIcon>
+            <ListItemText>Cancel Invoice</ListItemText>
+          </MenuItem>
+        )}
         <MenuItem
           onClick={() => handleDeleteInvoice(actionMenuInvoice!)}
           sx={{ color: 'error.main' }}
@@ -846,6 +857,19 @@ const Invoices: React.FC = () => {
             (warn ? setWarning : setSuccess)(result);
             loadInvoices();
           }}
+        />
+      )}
+
+      {invoiceToCancel && (
+        <CancelInvoiceDialog
+          invoice={invoiceToCancel}
+          onClose={() => setInvoiceToCancel(null)}
+          onCancelled={() => {
+            setSuccess(`Invoice ${invoiceToCancel.invoice_number} is cancelled.`);
+            setInvoiceToCancel(null);
+            loadInvoices();
+          }}
+          onRefused={loadInvoices}
         />
       )}
 

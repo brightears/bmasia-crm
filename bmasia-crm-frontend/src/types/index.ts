@@ -383,7 +383,7 @@ export interface Contract {
   renewal_notice_sent: boolean;
   renewal_notice_date?: string;
   send_renewal_reminders?: boolean;
-  renewed_from?: string;
+  renewed_from?: string | null;
   renewed_from_contract_number?: string;
   renewal_count?: number;
   days_until_expiry: number;

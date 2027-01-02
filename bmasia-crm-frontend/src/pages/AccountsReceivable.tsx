@@ -88,8 +88,11 @@ const KPICard: React.FC<KPICardProps> = ({ title, value, subtitle, icon, color, 
   );
 };
 
+/** The currency each entity invoices in, so the page opens on figures rather than on an empty combination. */
+const ENTITY_CURRENCY: Record<string, string> = { bmasia_th: 'THB', bmasia_hk: 'USD' };
+
 const AccountsReceivable: React.FC = () => {
-  const [currency, setCurrency] = useState<string>('USD');
+  const [currency, setCurrency] = useState<string>(ENTITY_CURRENCY.bmasia_th);
   const [billingEntity, setBillingEntity] = useState<string>('bmasia_th');
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
@@ -120,6 +123,7 @@ const AccountsReceivable: React.FC = () => {
 
   const handleEntityChange = (event: SelectChangeEvent<string>) => {
     setBillingEntity(event.target.value);
+    setCurrency(ENTITY_CURRENCY[event.target.value] || currency);
   };
 
   const toggleCompanyExpand = (companyId: string) => {

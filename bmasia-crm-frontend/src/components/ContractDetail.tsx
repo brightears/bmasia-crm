@@ -9,6 +9,7 @@ import ApiService from '../services/api';
 import { apiErrorMessage, logApiError } from '../utils/logApiError';
 import { hideOnPhone } from '../utils/tableColumns';
 import ContractDocuments from './ContractDocuments';
+import MarkSignedDialog from './MarkSignedDialog';
 import { formatDate, formatDateTime, formatMoney, statusTone } from '../theme';
 import { DetailField, PageHeader, ProductChip, SectionCard } from './ui';
 import CompanyTimeline from './timeline/CompanyTimeline';
@@ -164,6 +165,7 @@ const ContractDetail: React.FC<ContractDetailProps> = ({ onEdit, contractId }) =
     }
   };
 
+  const [signing, setSigning] = useState(false);
   const changeStatus = async (status: Contract['status']) => {
     if (!contract) return;
     setActionError('');
@@ -229,7 +231,7 @@ const ContractDetail: React.FC<ContractDetailProps> = ({ onEdit, contractId }) =
               <Button variant="outlined" startIcon={<EmailOutlined />} disabled={working} onClick={() => changeStatus('Sent')}>Mark as Sent</Button>
             )}
             {contract.status === 'Sent' && (
-              <Button variant="outlined" startIcon={<CheckCircle />} disabled={working} onClick={() => changeStatus('Active')}>Mark as Signed</Button>
+              <Button variant="outlined" startIcon={<CheckCircle />} disabled={working} onClick={() => setSigning(true)}>Mark as Signed</Button>
             )}
             <Button variant="outlined" startIcon={<Visibility />} onClick={handlePreviewPDF} disabled={previewing}>Preview PDF</Button>
             <Button variant="outlined" startIcon={<GetApp />} onClick={handleDownloadPDF}>Download PDF</Button>
@@ -240,6 +242,22 @@ const ContractDetail: React.FC<ContractDetailProps> = ({ onEdit, contractId }) =
           </>
         }
       />
+      {signing && (
+        <MarkSignedDialog
+          contract={contract}
+          onClose={() => setSigning(false)}
+          onSigned={async () => {
+            setSigning(false);
+            setActionError('');
+            try {
+              setContract(await ApiService.getContract(contract.id));
+            } catch (err) {
+              logApiError('Failed to reload the signed contract:', err);
+              setActionError('The contract is marked as signed, but it could not be loaded again. Reload the page to see it.');
+            }
+          }}
+        />
+      )}
       {actionError && <Alert severity="error" sx={{ mb: 3 }} onClose={() => setActionError('')}>{actionError}</Alert>}
       {closed && (
         <Alert severity="info" sx={{ mb: 3 }}>

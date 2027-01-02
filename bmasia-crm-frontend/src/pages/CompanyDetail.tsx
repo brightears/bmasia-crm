@@ -245,9 +245,9 @@ const CompanyDetail: React.FC = () => {
   const location = [company.city, company.country].filter(Boolean).join(', ');
 
   // Never add different currencies together: one total per currency, over active contracts
-  // (the same contracts the server's total_contract_value counts).
+  // (the same contracts the server's total_contract_value counts: a cancelled one is not active).
   const activeTotals = totalsByCurrency(
-    contracts.filter((c) => c.is_active).map((c) => ({ amount: c.value, currency: c.currency }))
+    contracts.filter((c) => c.is_active && c.status !== 'Cancelled').map((c) => ({ amount: c.value, currency: c.currency }))
   );
   const opportunityCurrency = currencyForEntity(company.billing_entity);
 
@@ -912,6 +912,7 @@ const CompanyDetail: React.FC = () => {
         onSave={handleOpportunitySave}
         opportunity={null}
         mode="create"
+        initialCompanyId={company.id}
       />
 
       {/* Floating Action Button for Mobile */}

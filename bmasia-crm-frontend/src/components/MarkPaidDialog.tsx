@@ -16,6 +16,7 @@ import {
 } from '@mui/material';
 import { Invoice } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
+import MailSender from './MailSender';
 import { formatMoney } from '../theme';
 import { NoAnswerError } from '../utils/documentEmail';
 import { trackSend } from '../utils/unansweredSends';
@@ -219,6 +220,7 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
             customer&apos;s billing contacts. <strong>Record without sending</strong> sends nothing;
             you can send the receipt later.
           </Alert>}
+          {!over && <MailSender />}
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>

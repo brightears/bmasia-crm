@@ -455,6 +455,12 @@ class ApiService {
     return postSend(`/invoices/${id}/mark_paid/`, data);
   }
 
+  /** Cancels an unpaid invoice; the server refuses a paid one, also when it was paid a moment ago. */
+  async cancelInvoice(id: string): Promise<{ message: string; status: string }> {
+    const response = await authApi.post(`/invoices/${id}/cancel/`);
+    return response.data;
+  }
+
   async getNextInvoiceNumber(entity: string): Promise<string> {
     const response = await authApi.get(`/invoices/next-number/`, { params: { entity } });
     return response.data.invoice_number;
@@ -647,6 +653,12 @@ class ApiService {
 
   async updateSmtpSettings(data: SmtpSettingsData): Promise<{ message: string; smtp_email: string; smtp_configured: boolean }> {
     const response = await authApi.post('/users/update_smtp/', data);
+    return response.data;
+  }
+
+  /** The From address this user's quotes, contracts, invoices and receipts are sent with. */
+  async getMailSender(): Promise<{ from_email: string; own_mailbox: boolean }> {
+    const response = await authApi.get('/users/mail_sender/');
     return response.data;
   }
 

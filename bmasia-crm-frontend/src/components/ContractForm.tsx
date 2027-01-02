@@ -59,8 +59,9 @@ import { useDiscardGuard } from '../hooks/useDiscardGuard';
 import DocumentIssuerField from './DocumentIssuerField';
 import { documentLineTax, documentValidationMessage } from '../utils/documentTailoring';
 import { isUnanswered, maybeSavedMessage } from '../utils/documentEmail';
-import { formatMoney } from '../theme';
+import { formatDate, formatMoney } from '../theme';
 import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
+import { termEnd, termMonths } from '../utils/contractTerm';
 
 interface ContractFormProps {
   open: boolean;
@@ -224,6 +225,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
     discount_percentage: '',
     notes: '',
     master_contract: '',
+    renewed_from: '',
     customer_signatory_name: '',
     customer_signatory_title: '',
     bmasia_signatory_name: 'Chris Andrews',
@@ -271,6 +273,26 @@ const ContractForm: React.FC<ContractFormProps> = ({
   const lineItemsEdited = useRef(false);
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [selectedQuoteId, setSelectedQuoteId] = useState<string>('');
+  /** The company's contracts, to link a renewal to the one before. */
+  const [companyContracts, setCompanyContracts] = useState<{ company: string; contracts: Contract[]; failed?: boolean } | null>(null);
+  useEffect(() => {
+    const company = formData.company;
+    if (!open || !company) return;
+    let current = true;
+    setCompanyContracts(null);
+    (async () => {
+      try {
+        const response = await ApiService.getContracts({ company, page_size: 1000, ordering: '-end_date' });
+        if (current) setCompanyContracts({ company, contracts: response.results || [] });
+      } catch (err) {
+        logApiError('Failed to load the contracts of the company:', err);
+        if (current) setCompanyContracts({ company, contracts: [], failed: true });
+      }
+    })();
+    return () => { current = false; };
+  }, [open, formData.company]);
+  const previousContracts = (companyContracts?.contracts || [])
+    .filter(c => c.id !== contract?.id && (c.status !== 'Cancelled' || c.id === formData.renewed_from));
   // Read from the company list, so it is right also when the list arrives after the form is filled
   const selectedCompanyCountry = companies.find(c => c.id === formData.company)?.country || '';
   const [focusedPriceIndex, setFocusedPriceIndex] = useState<number | null>(null);
@@ -378,6 +400,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
       discount_percentage: contract.discount_percentage.toString(),
       notes: contract.notes || '',
       master_contract: contract.master_contract || '',
+      renewed_from: contract.renewed_from || '',
       customer_signatory_name: contract.customer_signatory_name || '',
       customer_signatory_title: contract.customer_signatory_title || '',
       bmasia_signatory_name: contract.bmasia_signatory_name || 'Chris Andrews',
@@ -401,10 +424,9 @@ const ContractForm: React.FC<ContractFormProps> = ({
     if (contract.start_date && contract.end_date) {
       const start = parseCalendarDate(contract.start_date)!;
       const end = parseCalendarDate(contract.end_date)!;
-      let months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
-      if (end.getDate() >= start.getDate()) months += 0; // no adjustment needed
-      const isPreset = [6, 12, 24, 36].includes(months);
-      setDurationMonths(months || 12);
+      const months = termMonths(start, end);
+      const isPreset = [6, 12, 24, 36].includes(months) && formatCalendarDate(termEnd(start, months)) === contract.end_date;
+      setDurationMonths(months);
       setIsCustomContractDuration(!isPreset);
     } else {
       setDurationMonths(12);
@@ -485,6 +507,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
       discount_percentage: '',
       notes: '',
       master_contract: '',
+      renewed_from: '',
       customer_signatory_name: '',
       customer_signatory_title: '',
       bmasia_signatory_name: 'Chris Andrews',
@@ -528,6 +551,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
     setFormData(prev => ({
       ...prev,
       company: company?.id || '',
+      renewed_from: (company?.id || '') === prev.company ? prev.renewed_from : '', // it belongs to the company
       currency: currencyEdited.current ? prev.currency : (company?.country === 'Thailand' ? 'THB' : 'USD'),
     }));
 
@@ -564,9 +588,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
 
   const calculateEndDateFromMonths = (startDate: Date | null, months: number) => {
     if (!startDate || months <= 0) return null;
-    const date = new Date(startDate);
-    date.setMonth(date.getMonth() + months);
-    return date;
+    if (Number.isNaN(startDate.getTime())) return null; // a half-typed date
+    return termEnd(startDate, months);
   };
 
   const handleStartDateChange = (date: Date | null) => {
@@ -830,6 +853,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
         preamble_template: selectedTemplate || null,
         custom_service_items: formData.custom_service_items.filter(item => item.name.trim() || item.description.trim()),
         quote: selectedQuoteId || null,
+        renewed_from: formData.renewed_from || null,
         // Wording-only edits must not rewrite historical line prices or tax.
         ...(mode === 'create' || lineItemsEdited.current ? { line_items: validLineItems.map(item => ({
           product_service: item.product_service,
@@ -1058,6 +1082,38 @@ const ContractForm: React.FC<ContractFormProps> = ({
                         />
                       )}
                     />
+                  </Box>
+                )}
+
+                {/* The contract this one renews */}
+                {formData.company && (
+                  <Box sx={{ mt: 2 }}>
+                    <FormControl fullWidth disabled={!companyContracts}>
+                      <InputLabel id="previous-contract-label">Previous Contract (Optional)</InputLabel>
+                      <Select
+                        labelId="previous-contract-label"
+                        value={formData.renewed_from}
+                        onChange={(e) => setFormData(prev => ({ ...prev, renewed_from: e.target.value }))}
+                        label="Previous Contract (Optional)"
+                      >
+                        <MenuItem value="">
+                          <em>None, this is not a renewal</em>
+                        </MenuItem>
+                        {previousContracts.map((c) => (
+                          <MenuItem key={c.id} value={c.id}>
+                            {c.contract_number} · {formatDate(c.start_date)} to {formatDate(c.end_date)} · {c.status}
+                          </MenuItem>
+                        ))}
+                        {formData.renewed_from && !previousContracts.some(c => c.id === formData.renewed_from) && (
+                          <MenuItem value={formData.renewed_from}>{contract?.renewed_from_contract_number || 'Linked contract'}</MenuItem>
+                        )}
+                      </Select>
+                      <Typography variant="caption" color={companyContracts?.failed ? 'error' : 'text.secondary'} sx={{ mt: 0.5, ml: 1.5 }}>
+                        {companyContracts?.failed
+                          ? 'The contracts of this company could not be loaded. Close the form and open it again to choose one.'
+                          : 'For a renewal, choose the contract it follows. That contract becomes Renewed when this one is Active.'}
+                      </Typography>
+                    </FormControl>
                   </Box>
                 )}
 
@@ -1293,11 +1349,8 @@ const ContractForm: React.FC<ContractFormProps> = ({
                     setIsCustomContractDuration(true);
                     // Sync durationMonths with actual date span
                     if (date && formData.start_date) {
-                      const start = new Date(formData.start_date);
-                      const end = new Date(date);
-                      const months = (end.getFullYear() - start.getFullYear()) * 12 +
-                                     (end.getMonth() - start.getMonth());
-                      setDurationMonths(Math.max(1, months));
+                      const months = termMonths(formData.start_date, date);
+                      if (Number.isFinite(months)) setDurationMonths(months);
                     }
                   }}
                   slotProps={{
