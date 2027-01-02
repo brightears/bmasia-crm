@@ -5,6 +5,7 @@ import App from './App';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import SessionTimeout from './components/SessionTimeout';
+import PracticeCopyMarker from './components/PracticeCopyMarker';
 
 const root = ReactDOM.createRoot(
   document.getElementById('root') as HTMLElement
@@ -17,6 +18,7 @@ root.render(
         <AuthProvider>
           <App />
           <SessionTimeout />
+          <PracticeCopyMarker />
         </AuthProvider>
       </ThemeProvider>
     </BrowserRouter>
