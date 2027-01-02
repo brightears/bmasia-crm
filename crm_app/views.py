@@ -40,7 +40,7 @@ from crm_app.contract_pdf_v2 import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_BMASIA_CONTACT_NAME = 'Norbert Platzer'
-DEFAULT_BMASIA_CONTACT_TITLE = 'Director of Operations'
+DEFAULT_BMASIA_CONTACT_TITLE = 'General Manager'
 
 # Production ContractTemplate primary key for the maintained Hilton HPA. Keep
 # the exact-name aliases for fixtures and newly seeded environments, but do not

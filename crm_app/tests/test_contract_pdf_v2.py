@@ -194,8 +194,9 @@ def test_standard_contract_only_counts_whole_months_in_duration_wording(
 @pytest.mark.parametrize(("name", "title", "expected"), [
     ("Taylor Reed", "", "BMA: Taylor Reed E: taylor.reed@example.com"),
     ("Taylor Reed", "Account Manager", "BMA: Taylor Reed, Account Manager E: taylor.reed@example.com"),
-    ("Norbert Platzer", "", "BMA: Norbert Platzer, Director of Operations E:"),
-    ("", "", "BMA: Norbert Platzer, Director of Operations E:"),
+    ("Norbert Platzer", "", "BMA: Norbert Platzer, General Manager E:"),
+    ("Norbert Platzer", "Interim Lead", "BMA: Norbert Platzer, Interim Lead E:"),
+    ("", "", "BMA: Norbert Platzer, General Manager E:"),
 ])
 def test_standard_contract_contact_title_belongs_to_the_contact(contract, client, name, title, expected):
     contract.bmasia_contact_name = name

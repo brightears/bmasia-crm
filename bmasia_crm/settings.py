@@ -334,7 +334,7 @@ ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY', '')
 WINBACK_AI_MODEL = os.environ.get('WINBACK_AI_MODEL', 'claude-opus-5-5')
 WINBACK_DEFAULT_OFFER = os.environ.get('WINBACK_DEFAULT_OFFER', '2 months free when they sign a new 12-month plan')
 WINBACK_SENDER_NAME = os.environ.get('WINBACK_SENDER_NAME', 'Norbert Platzer')
-WINBACK_SENDER_TITLE = os.environ.get('WINBACK_SENDER_TITLE', 'Director of Operations, BMAsia')
+WINBACK_SENDER_TITLE = os.environ.get('WINBACK_SENDER_TITLE', 'General Manager, BMAsia')
 WINBACK_REPLY_TO = os.environ.get('WINBACK_REPLY_TO', '')
 # How win-back drafts are written: 'session' (a scheduled Claude session on Norbert's Mac, on his
 # subscription; the default) or 'api' (the CRM calls Claude with ANTHROPIC_API_KEY; kept as backup).
