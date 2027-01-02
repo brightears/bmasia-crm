@@ -126,6 +126,16 @@ it.each([
   expect(within(menu).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(labels);
 });
 
+it.each([['Finance', true], ['Sales', false]])('%s: Cancel Invoice in the menu is %s', async (role, offered) => {
+  mockRole = role as string;
+  try {
+    api.getInvoices.mockResolvedValue({ results: [invoice({ status: 'Sent' })], count: 1 });
+    renderAt('/invoices');
+    fireEvent.click(await screen.findByRole('button', { name: /more actions for invoice INV-TEST-1/i }));
+    expect(within(await screen.findByRole('menu')).queryAllByText('Cancel Invoice')).toHaveLength(offered ? 1 : 0);
+  } finally { mockRole = 'Admin'; }
+});
+
 it('a row opens the invoice detail', async () => {
   renderAt('/invoices');
   fireEvent.click(await screen.findByText('INV-TEST-1'));

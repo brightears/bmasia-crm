@@ -799,7 +799,7 @@ const Invoices: React.FC = () => {
           </MenuItem>
         )}
         <Divider />
-        {canCancelInvoice(actionMenuInvoice) && (
+        {canMoney && canCancelInvoice(actionMenuInvoice) && (
           <MenuItem onClick={() => { setInvoiceToCancel(actionMenuInvoice); setActionMenuAnchor(null); }} sx={{ color: 'error.main' }}>
             <ListItemIcon>
               <Close fontSize="small" sx={{ color: 'error.main' }} />

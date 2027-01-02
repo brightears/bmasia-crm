@@ -82,9 +82,10 @@ def test_an_invoice_with_a_temporary_number_is_refused(api, company, mailoutbox,
 
 
 def test_the_suggested_number_is_one_the_send_refuses(api):
-    for entity in ('BMAsia Limited', 'BMAsia (Thailand) Co., Ltd.'):
-        response = api.get('/api/v1/invoices/next-number/', {'billing_entity': entity})
+    for entity, prefix in (('BMAsia Limited', 'INV-HK-'), ('BMAsia (Thailand) Co., Ltd.', 'INV-TH-')):
+        response = api.get('/api/v1/invoices/next-number/', {'entity': entity})
         assert response.status_code == 200, response.data
+        assert response.data['invoice_number'].startswith(prefix)
         assert number_refusal(response.data['invoice_number'])
 
 

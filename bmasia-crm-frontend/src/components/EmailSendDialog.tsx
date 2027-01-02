@@ -43,6 +43,8 @@ interface EmailSendDialogProps {
   documentType: DocumentKind;
   documentId: string;
   documentNumber: string;
+  /** For a receipt: the number of its invoice, which the receipt names. */
+  invoiceNumber?: string;
   companyName: string;
   /** All contacts of the company; the dialog itself leaves out inactive ones and those without an address. */
   contacts: Contact[];
@@ -77,6 +79,7 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   documentType,
   documentId,
   documentNumber,
+  invoiceNumber,
   companyName,
   contacts: companyContacts,
   onSendSuccess,
@@ -311,18 +314,19 @@ BMAsia Music Team`;
     );
   }
 
-  if (documentType === 'invoice' && isTemporaryInvoiceNumber(documentNumber)) {
+  const namedInvoice = documentType === 'invoice' ? documentNumber : documentType === 'receipt' ? invoiceNumber : undefined;
+  if (namedInvoice !== undefined && isTemporaryInvoiceNumber(namedInvoice)) {
     return (
       <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth aria-labelledby="number-needed-title">
-        <DialogTitle id="number-needed-title">This invoice needs its QuickBooks number first</DialogTitle>
+        <DialogTitle id="number-needed-title">{documentType === 'receipt' ? 'The invoice of this receipt' : 'This invoice'} needs its QuickBooks number first</DialogTitle>
         <DialogContent>
           <Alert severity="warning" sx={{ mb: 2 }}>
-            {documentNumber || 'The empty number'} is a temporary number of the CRM. Customers must not receive it.
+            {namedInvoice || 'The empty number'} is a temporary number of the CRM{documentType === 'receipt' && ', and the receipt names it'}. Customers must not receive it.
           </Alert>
           <Typography variant="body2">
             1. Issue the invoice in QuickBooks.<br />
             2. Choose Edit here and put the QuickBooks number in "Invoice Number".<br />
-            3. Send it.
+            3. Send {documentType === 'receipt' ? 'the receipt' : 'it'}.
           </Typography>
         </DialogContent>
         <DialogActions><Button variant="contained" onClick={handleClose}>Close</Button></DialogActions>

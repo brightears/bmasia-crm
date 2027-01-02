@@ -13,6 +13,7 @@ from crm_app.views import UserViewSet
 KNOWN_ACTIONS = {
     'list', 'retrieve', 'create', 'update', 'partial_update', 'destroy',
     'me', 'change_password', 'update_smtp', 'test_smtp', 'upload_avatar', 'test_smtp_send', 'bulk_operations',
+    'mail_sender',
 }
 
 
@@ -38,7 +39,7 @@ def test_every_action_is_open_only_if_it_reads_or_serves_the_callers_own_account
     viewset.action = name
     permissions = viewset.get_permissions()
     if name in UserViewSet.OPEN_READ_ACTIONS | UserViewSet.SELF_SERVICE_ACTIONS:
-        assert name in {'list', 'retrieve', 'me', 'change_password', 'update_smtp', 'test_smtp', 'upload_avatar'}
+        assert name in {'list', 'retrieve', 'me', 'change_password', 'update_smtp', 'test_smtp', 'upload_avatar', 'mail_sender'}
         return
     assert any(isinstance(p, IsAdminUser) for p in permissions), name
     assert any(isinstance(p, PersonSignedInToWebsite) for p in permissions), name

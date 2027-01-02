@@ -1419,10 +1419,13 @@ class InvoiceAdmin(admin.ModelAdmin):
         """Reopen invoices cancelled by mistake: Cancelled invoices only, back to Sent."""
         skipped = queryset.exclude(status='Cancelled').count()
         moved = list(queryset.filter(status='Cancelled').values_list('pk', flat=True))
-        updated_count = queryset.model.objects.filter(pk__in=moved, status='Cancelled').update(
-            status='Sent', updated_at=timezone.now())
-        from crm_app.models import RevenueRecognitionSchedule
-        RevenueRecognitionSchedule.objects.filter(invoice__in=moved, status='cancelled').update(status='active')
+        from django.db import transaction
+        from crm_app.services.invoice_status import restore_revenue
+        with transaction.atomic():
+            updated_count = queryset.model.objects.filter(pk__in=moved, status='Cancelled').update(
+                status='Sent', updated_at=timezone.now())
+            for pk in moved:
+                restore_revenue(pk)
         self._audit_status_moves(request, moved, 'Cancelled', 'Sent', 'Reopened (admin)')
         self.message_user(request, f'Reopened {updated_count} cancelled invoice(s) as Sent.')
         if skipped:

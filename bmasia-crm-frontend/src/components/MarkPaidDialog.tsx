@@ -18,6 +18,7 @@ import { Invoice } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import MailSender from './MailSender';
 import { formatMoney } from '../theme';
+import { isTemporaryInvoiceNumber } from '../utils/invoiceNumber';
 import { NoAnswerError } from '../utils/documentEmail';
 import { trackSend } from '../utils/unansweredSends';
 
@@ -54,6 +55,9 @@ export const describeMarkPaidResult = (result: MarkInvoicePaidResult): string =>
   if (result.receipt_email_refusal?.code === 'no_recipient') {
     const reason = result.receipt_email_refusal.message.replace(/\.$/, '');
     return `${done}${receipt} The receipt was not emailed: ${reason}. Use Send Receipt to choose the recipients.`;
+  }
+  if (result.receipt_email_refusal?.code === 'number_needed') {
+    return `${done}${receipt} The receipt was not emailed: the invoice still has a temporary number. Put the QuickBooks number in the invoice, then use Send Receipt.`;
   }
   if (result.receipt_email_status?.startsWith('failed')) {
     return `${done}${receipt} The receipt email failed; use Send Receipt to try again.`;
@@ -99,6 +103,8 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
   // Paid already (set by another route) but without a receipt: this only issues the receipt.
   const receiptOnly = invoice.status === 'Paid' && !invoice.receipt_number;
   const keepsOwnDate = receiptOnly && Boolean(invoice.paid_date);
+  // The receipt names the invoice, so it is not emailed before the QuickBooks number is in. Recording still works.
+  const numberNeeded = isTemporaryInvoiceNumber(invoice.invoice_number);
   const today = bangkokToday();
   const earliest = earliestPaymentDate(invoice.issue_date);
   const dateProblem = keepsOwnDate
@@ -216,11 +222,16 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
             {receiptOnly
               ? 'This invoice is already marked paid but has no receipt number. This gives it one; the status stays Paid.'
               : 'Recording the payment marks the invoice Paid and gives it a receipt number.'}
-            {' '}<strong>Record and email receipt</strong> also emails the receipt to the
-            customer&apos;s billing contacts. <strong>Record without sending</strong> sends nothing;
+            {' '}{!numberNeeded && <><strong>Record and email receipt</strong> also emails the receipt to the
+            customer&apos;s billing contacts.</>} <strong>Record without sending</strong> sends nothing;
             you can send the receipt later.
           </Alert>}
-          {!over && <MailSender />}
+          {!over && numberNeeded && <Alert severity="warning">
+            The receipt cannot be emailed yet: it names the invoice, and {invoice.invoice_number || 'the empty number'} is a
+            temporary number of the CRM. Record the payment without sending, put the QuickBooks number in the invoice (Edit),
+            then use Send Receipt.
+          </Alert>}
+          {!over && !numberNeeded && <MailSender />}
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
@@ -228,7 +239,7 @@ const MarkPaidDialog: React.FC<MarkPaidDialogProps> = ({ open, invoice, onClose,
         {!over && <><Button variant="outlined" onClick={() => record(false)} disabled={submitting || Boolean(dateProblem)}>
           Record without sending
         </Button>
-        <Button variant="contained" onClick={() => record(true)} disabled={submitting || Boolean(dateProblem)}>
+        <Button variant="contained" onClick={() => record(true)} disabled={submitting || numberNeeded || Boolean(dateProblem)}>
           Record and email receipt
         </Button></>}
       </DialogActions>

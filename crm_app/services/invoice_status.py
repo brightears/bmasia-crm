@@ -77,13 +77,64 @@ def send_refusal(current):
 TEMPORARY_NUMBER = re.compile(r'DRAFT\b.*|INV-(TH|HK)-\d{4}-\d+|INV-\d{8}-\d+', re.IGNORECASE)
 
 
-def number_refusal(number):
-    """None when the invoice carries a real number, else why it is not emailed to the customer."""
+class NumberNeeded(str):
+    """Why nothing was emailed: the invoice still has a temporary number. Screens match on the code."""
+    code = 'number_needed'
+
+    def body(self):
+        return {'code': self.code, 'message': str(self), 'error': str(self)}
+
+
+def number_refusal(number, document='invoice'):
+    """None when the invoice carries a real number, else why it, or its receipt, is not emailed."""
     number = (number or '').strip()
     if number and not TEMPORARY_NUMBER.fullmatch(number):
         return None
-    return (f'{number or "The empty number"} is a temporary number of the CRM, so the invoice was not sent. Issue the '
-            'invoice in QuickBooks, put the QuickBooks number in "Invoice Number" (Edit), then send it.')
+    return NumberNeeded(
+        f'{number or "The empty number"} is a temporary number of the CRM, so the {document} was not sent. Issue the '
+        f'invoice in QuickBooks, put the QuickBooks number in "Invoice Number" (Edit), then send the {document}.')
+
+
+REVENUE_STOPPED = 'Stopped with the cancelled invoice'
+REVENUE_RESTORED = 'Restored with the reopened invoice'
+
+
+def _log_revenue(invoice_id, action, schedules):
+    from crm_app.models import AuditLog
+    AuditLog.objects.create(action='UPDATE', model_name='RevenueRecognitionSchedule', record_id=str(invoice_id),
+                            changes={'action': action, 'schedules': schedules})
+
+
+def stop_revenue(invoice):
+    """Invoice.save() calls this for a cancelled invoice: its schedules are kept and counted nowhere.
+
+    The audit log keeps what each one was, for restore_revenue. Schedules that Finance had
+    cancelled before are not in it. Call inside a transaction.
+    """
+    from crm_app.models import RevenueRecognitionSchedule
+    running = RevenueRecognitionSchedule.objects.filter(invoice_id=invoice.pk).exclude(status='cancelled')
+    before = {str(pk): status for pk, status in running.select_for_update().values_list('pk', 'status')}
+    if before:
+        RevenueRecognitionSchedule.objects.filter(pk__in=before).update(status='cancelled')
+        _log_revenue(invoice.pk, REVENUE_STOPPED, before)
+
+
+def restore_revenue(invoice_id):
+    """Undo stop_revenue for a reopened invoice: only what it stopped, each to what it was."""
+    from crm_app.models import AuditLog, RevenueRecognitionSchedule
+    stopped = {}
+    for changes in AuditLog.objects.filter(
+            model_name='RevenueRecognitionSchedule', record_id=str(invoice_id),
+            changes__action__in=(REVENUE_STOPPED, REVENUE_RESTORED),
+    ).order_by('timestamp').values_list('changes', flat=True):
+        if changes['action'] == REVENUE_RESTORED:
+            stopped = {}
+        else:
+            stopped.update(changes['schedules'])
+    restored = {pk: status for pk, status in stopped.items() if RevenueRecognitionSchedule.objects.filter(
+        pk=pk, invoice_id=invoice_id, status='cancelled').update(status=status)}
+    if stopped:
+        _log_revenue(invoice_id, REVENUE_RESTORED, restored)
 
 
 class InvoiceNotCancellable(Exception):
@@ -98,7 +149,7 @@ def cancel_invoice(pk):
     The row is locked, so a payment recorded at the same moment is never overwritten.
     """
     from django.db import transaction
-    from crm_app.models import Invoice, RevenueRecognitionSchedule
+    from crm_app.models import Invoice
     with transaction.atomic():
         invoice = Invoice.objects.select_for_update().get(pk=pk)
         old_status = invoice.status
@@ -107,9 +158,7 @@ def cancel_invoice(pk):
         if 'Cancelled' not in PLAIN_UPDATE_MOVES.get(old_status, ()):
             raise InvoiceNotCancellable(f'A {old_status.lower()} invoice cannot be cancelled.', old_status)
         invoice.status = 'Cancelled'
-        invoice.save(update_fields=['status', 'updated_at'])
-        # Kept for the record, counted nowhere: no revenue from a cancelled invoice.
-        RevenueRecognitionSchedule.objects.filter(invoice=invoice).update(status='cancelled')
+        invoice.save(update_fields=['status', 'updated_at'])  # stops its revenue too
     return invoice, old_status
 
 

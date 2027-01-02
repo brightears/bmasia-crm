@@ -291,8 +291,14 @@ const ContractForm: React.FC<ContractFormProps> = ({
     })();
     return () => { current = false; };
   }, [open, formData.company]);
-  const previousContracts = (companyContracts?.contracts || [])
-    .filter(c => c.id !== contract?.id && (c.status !== 'Cancelled' || c.id === formData.renewed_from));
+  const ownStart = formData.start_date && !Number.isNaN(formData.start_date.getTime()) ? formatCalendarDate(formData.start_date) : null;
+  const startsTooLate = (c: Contract) => Boolean(ownStart && c.start_date && c.start_date >= ownStart);
+  const renewedByAnother = (c: Contract) => Boolean(companyContracts?.contracts
+    .some(d => d.renewed_from === c.id && d.id !== contract?.id && d.status !== 'Cancelled'));
+  // The server refuses the same ones (ContractSerializer._check_previous_contract).
+  const previousContracts = (companyContracts?.contracts || []).filter(c => c.id === formData.renewed_from
+    || (c.id !== contract?.id && c.status !== 'Cancelled' && !startsTooLate(c) && !renewedByAnother(c)));
+  const previousStartsTooLate = previousContracts.some(c => c.id === formData.renewed_from && startsTooLate(c));
   // Read from the company list, so it is right also when the list arrives after the form is filled
   const selectedCompanyCountry = companies.find(c => c.id === formData.company)?.country || '';
   const [focusedPriceIndex, setFocusedPriceIndex] = useState<number | null>(null);
@@ -1108,10 +1114,12 @@ const ContractForm: React.FC<ContractFormProps> = ({
                           <MenuItem value={formData.renewed_from}>{contract?.renewed_from_contract_number || 'Linked contract'}</MenuItem>
                         )}
                       </Select>
-                      <Typography variant="caption" color={companyContracts?.failed ? 'error' : 'text.secondary'} sx={{ mt: 0.5, ml: 1.5 }}>
+                      <Typography variant="caption" color={companyContracts?.failed || previousStartsTooLate ? 'error' : 'text.secondary'} sx={{ mt: 0.5, ml: 1.5 }}>
                         {companyContracts?.failed
                           ? 'The contracts of this company could not be loaded. Close the form and open it again to choose one.'
-                          : 'For a renewal, choose the contract it follows. That contract becomes Renewed when this one is Active.'}
+                          : previousStartsTooLate
+                            ? 'This contract does not start before the new one. Choose an earlier contract, or check the start date.'
+                            : 'For a renewal, choose the contract it follows. That contract becomes Renewed when this one is Active. Only contracts that start earlier and have no other renewal are listed.'}
                       </Typography>
                     </FormControl>
                   </Box>

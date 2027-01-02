@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -1288,6 +1288,28 @@ class Contract(TimestampedModel):
         return effective_billing_entity(self)
 
     def save(self, *args, **kwargs):
+        """A stored real number is never replaced by a temporary one; then number and save.
+
+        The caller may have read the contract while it was still DRAFT-xxxx (an edit during the
+        PDF of a send). The stored number is read again under a lock, so it also waits for a send
+        that is giving the number at this moment.
+        """
+        from crm_app.services.contract_number import is_temporary
+        update_fields = kwargs.get('update_fields')
+        if (self._state.adding or not is_temporary(self.contract_number)
+                or (update_fields is not None and 'contract_number' not in update_fields)):
+            return self._number_and_save(*args, **kwargs)
+        from crm_app.services.contract_number import record_final_number
+        with transaction.atomic():
+            stored = (Contract.objects.select_for_update().filter(pk=self.pk)
+                      .values_list('contract_number', flat=True).first())
+            if not is_temporary(stored):
+                self.contract_number = stored
+            self._number_and_save(*args, **kwargs)
+            if stored and is_temporary(stored) and not is_temporary(self.contract_number):
+                record_final_number(self, stored)
+
+    def _number_and_save(self, *args, **kwargs):
         """Auto-set sent_date when status changes to Sent.
         Deferred contract numbering: drafts get DRAFT-xxxx, real number
         (HK-CT26XXX / TH-CT26XXX) assigned only when status → Sent."""
@@ -1923,7 +1945,14 @@ class Invoice(TimestampedModel):
     def save(self, *args, **kwargs):
         # Auto-calculate total amount
         self.total_amount = self.amount + self.tax_amount - self.discount_amount
-        super().save(*args, **kwargs)
+        update_fields = kwargs.get('update_fields')
+        if self.status != 'Cancelled' or (update_fields is not None and 'status' not in update_fields):
+            return super().save(*args, **kwargs)
+        # Whoever cancels it (the screen, an edit, an agent, the admin site): no revenue from it.
+        from crm_app.services.invoice_status import stop_revenue
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            stop_revenue(self)
 
 
 class InvoiceLineItem(TimestampedModel):

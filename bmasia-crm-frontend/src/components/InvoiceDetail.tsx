@@ -615,7 +615,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
             Mark as Sent
           </Button>
         )}
-        {canCancelInvoice(invoice) && (
+        {canRecordPayment && canCancelInvoice(invoice) && (
           <Button onClick={() => setCancelOpen(true)} variant="outlined" color="error" startIcon={<Close />} disabled={mayBeOutdated}>
             Cancel Invoice
           </Button>

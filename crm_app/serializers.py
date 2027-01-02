@@ -1058,16 +1058,19 @@ class ContractSerializer(serializers.ModelSerializer):
         return attrs
 
     def _check_previous_contract(self, attrs):
-        """renewed_from is an earlier contract of the same company, never this one or its own renewal.
+        """renewed_from is an earlier contract of the same company without another renewal, never this
+        one or its own renewal.
 
-        Checked only when the link or the company changes, so older records stay editable.
+        Checked only when the link, the company or the start date changes, so older records stay editable.
         """
         previous = attrs.get('renewed_from', getattr(self.instance, 'renewed_from', None))
         company = attrs.get('company', getattr(self.instance, 'company', None))
         if previous is None or company is None:
             return
-        if (self.instance is not None and previous.pk == self.instance.renewed_from_id
-                and company.pk == self.instance.company_id):
+        start = attrs.get('start_date', getattr(self.instance, 'start_date', None))
+        same_link = (self.instance is not None and previous.pk == self.instance.renewed_from_id
+                     and company.pk == self.instance.company_id)
+        if same_link and start == self.instance.start_date:
             return
         if previous.company_id != company.pk:
             raise serializers.ValidationError({
@@ -1079,6 +1082,20 @@ class ContractSerializer(serializers.ModelSerializer):
                     'renewed_from': 'A contract cannot be the renewal of itself or of its own renewal.'})
             seen.add(earlier.pk)
             earlier = earlier.renewed_from
+        # Otherwise activating this contract would mark a later, running one Renewed and end its zones.
+        if start and previous.start_date and previous.start_date >= start:
+            raise serializers.ValidationError({'renewed_from': (
+                f'{previous.contract_number} starts on {previous.start_date.isoformat()}, not before this contract '
+                f'({start.isoformat()}), so it cannot be the previous contract.')})
+        if same_link:
+            return
+        other = Contract.objects.filter(renewed_from=previous, company=company).exclude(status='Cancelled')
+        if self.instance is not None:
+            other = other.exclude(pk=self.instance.pk)
+        other = other.order_by('created_at').first()
+        if other is not None:
+            raise serializers.ValidationError({'renewed_from': (
+                f'A renewal already exists for {previous.contract_number}: {other.contract_number} ({other.status}).')})
 
     def _calculate_tax_fields(self, validated_data):
         """Calculate amounts using the explicitly supplied or stored tax rate.

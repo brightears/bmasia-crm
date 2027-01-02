@@ -1132,6 +1132,11 @@ class EmailService:
         except Contract.DoesNotExist:
             return False, f"Contract with ID {contract_id} not found"
 
+        if contract.end_date is None:  # the PDF and the text state the term
+            return False, {'code': 'end_date_needed', 'status_code': 409, 'error': (
+                f'{contract.contract_number} has no end date, so it was not sent. '
+                'Enter the end date (Edit), then send it.')}
+
         # Get recipients
         if not recipients:
             from crm_app.services.recipients import contract_recipients, no_recipient_message
@@ -1147,8 +1152,7 @@ class EmailService:
 
         # The client never sees a temporary number: a Draft gets its real one before the PDF and the
         # text are made. Both are undone when the PDF fails; a number whose email fails stays.
-        from crm_app.services.contract_number import give_final_number, with_final_number
-        temporary_number = contract.contract_number
+        from crm_app.services.contract_number import give_final_number, temporary_numbers, with_final_number
         with transaction.atomic():
             contract, refusal = give_final_number(contract, user=getattr(request, 'user', None))
             if refusal:
@@ -1159,8 +1163,11 @@ class EmailService:
         if blocker is not None:
             return False, blocker
         pdf_filename = f"Contract_{contract.contract_number}.pdf"
-        subject = with_final_number(subject, temporary_number, contract.contract_number)
-        body = with_final_number(body, temporary_number, contract.contract_number)
+        # Also on a retry, or when the window was opened before somebody else numbered the contract.
+        if subject or body:
+            temporaries = temporary_numbers(contract)
+            subject = with_final_number(subject, temporaries, contract.contract_number)
+            body = with_final_number(body, temporaries, contract.contract_number)
 
         # Prepare context for template
         context = {
@@ -1498,6 +1505,11 @@ class EmailService:
 
         if not invoice.receipt_number:
             return False, "No receipt number generated for this invoice"
+
+        from crm_app.services.invoice_status import number_refusal
+        refusal = number_refusal(invoice.invoice_number, 'receipt')  # the receipt names the invoice
+        if refusal:
+            return False, refusal
 
         company = invoice.company
 

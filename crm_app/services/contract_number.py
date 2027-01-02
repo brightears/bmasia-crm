@@ -47,9 +47,36 @@ def give_final_number(contract, user=None):
     return contract, None
 
 
-def with_final_number(text, temporary, number):
-    """The prepared subject or text with the temporary number replaced by the real one."""
-    if not text or not is_temporary(temporary):
+def record_final_number(contract, temporary):
+    """Keep which temporary number a contract had, so a text prepared with it can still be corrected."""
+    from crm_app.models import AuditLog
+    AuditLog.objects.create(
+        action='UPDATE', model_name='Contract', record_id=str(contract.pk),
+        changes={'contract_number': {'old': temporary, 'new': contract.contract_number},
+                 'action': 'Temporary number replaced'})
+
+
+def temporary_numbers(contract):
+    """The temporary numbers this contract has had, from the audit log: every writer that gives the
+    real number records the old one (Contract.save, give_final_number, contract_review)."""
+    from crm_app.models import AuditLog
+    found = set()
+    for changes in AuditLog.objects.filter(
+            model_name='Contract', record_id=str(contract.pk), changes__has_key='contract_number',
+    ).values_list('changes', flat=True):
+        change = changes['contract_number']
+        old = change.get('old') if isinstance(change, dict) else None
+        if old and is_temporary(old):
+            found.add(old)
+    return found
+
+
+def with_final_number(text, temporaries, number):
+    """The prepared subject or text with the contract's own temporary numbers replaced by the real one.
+
+    Only its own: the draft number of another contract in the text stays as it was written.
+    """
+    temporaries = [re.escape(t) for t in temporaries if t and is_temporary(t)]
+    if not text or not temporaries:
         return text
-    temporaries = [r'DRAFT-\d+'] + ([re.escape(temporary)] if temporary else [])
     return re.sub(rf'(?<!\w)(?:{"|".join(temporaries)})(?!\w)', number, text)

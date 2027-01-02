@@ -6328,9 +6328,7 @@ class InvoiceViewSet(BaseModelViewSet):
         instance = serializer.save()
         self.log_action('UPDATE', instance)
         if instance.status == 'Cancelled':
-            # Kept for the record, counted nowhere: no revenue from a cancelled invoice.
-            RevenueRecognitionSchedule.objects.filter(invoice=instance).update(status='cancelled')
-            return
+            return  # Invoice.save() stopped its schedules; they are kept for the record
         # Delete old schedules and regenerate (line items may have changed)
         RevenueRecognitionSchedule.objects.filter(invoice=instance).delete()
         self._generate_revenue_recognition(instance)
@@ -6436,9 +6434,12 @@ class InvoiceViewSet(BaseModelViewSet):
             } for log in recent_logs]
         })
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], permission_classes=[IsFinanceOrAdmin])
     def cancel(self, request, pk=None):
-        """Cancel an invoice that should not stand. Refused (409) once it is paid, refunded or cancelled."""
+        """Cancel an invoice that should not stand. Refused (409) once it is paid, refunded or cancelled.
+
+        Finance and Admin, the roles that see Mark as Paid on screen.
+        """
         from crm_app.services.invoice_status import InvoiceNotCancellable, cancel_invoice
         try:
             with transaction.atomic():
@@ -6467,6 +6468,7 @@ class InvoiceViewSet(BaseModelViewSet):
             InvoiceNotPayable, MarkPaidRequestSerializer, earliest_payment_date,
             mark_invoice_paid, receipt_email_failure_text,
         )
+        from crm_app.services.invoice_status import NumberNeeded
 
         invoice = self.get_object()
         body = MarkPaidRequestSerializer(data=request.data)
@@ -6517,8 +6519,9 @@ class InvoiceViewSet(BaseModelViewSet):
                 success, message = False, exc
             receipt_email_status = 'sent' if success else (
                 f'failed: {receipt_email_failure_text(request, invoice, message)}')
-            if not success and isinstance(message, NoRecipient):
-                receipt_email_refusal = message.body()  # nobody set to receive it; the page matches the code
+            if not success and isinstance(message, (NoRecipient, NumberNeeded)):
+                # Nobody set to receive it, or a temporary invoice number; the page matches the code.
+                receipt_email_refusal = message.body()
 
         return Response({
             'message': ('Receipt issued for an invoice already marked paid' if receipt_only
@@ -6537,6 +6540,7 @@ class InvoiceViewSet(BaseModelViewSet):
     def send_receipt(self, request, pk=None):
         """Send receipt/tax invoice via email with PDF attachment"""
         from crm_app.services.email_service import EmailService
+        from crm_app.services.invoice_status import number_refusal
 
         invoice = self.get_object()
         if not invoice.receipt_number:
@@ -6544,6 +6548,10 @@ class InvoiceViewSet(BaseModelViewSet):
                 {'error': 'No receipt generated for this invoice'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        refusal = number_refusal(invoice.invoice_number, 'receipt')
+        if refusal:
+            return Response(refusal.body(), status=status.HTTP_409_CONFLICT)
 
         email_service = EmailService()
         recipients = request.data.get('recipients', [])

@@ -7,9 +7,9 @@ import ContractForm from './ContractForm';
 import EmailSendDialog from './EmailSendDialog';
 import InvoiceForm from './InvoiceForm';
 import MarkSignedDialog from './MarkSignedDialog';
+import MarkPaidDialog, { bangkokToday, describeMarkPaidResult } from './MarkPaidDialog';
 import OpportunityForm from './OpportunityForm';
 import AccountsReceivable from '../pages/AccountsReceivable';
-import { bangkokToday } from './MarkPaidDialog';
 import ApiService from '../services/api';
 import { inTestTime } from '../utils/testTime';
 
@@ -43,8 +43,8 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('the send window', () => {
-  const show = (documentType: any, documentNumber: string) => render(
-    <EmailSendDialog open onClose={jest.fn()} documentType={documentType} documentId="d-1" documentNumber={documentNumber} companyName="Test Resort"
+  const show = (documentType: any, documentNumber: string, invoiceNumber?: string) => render(
+    <EmailSendDialog open onClose={jest.fn()} documentType={documentType} documentId="d-1" documentNumber={documentNumber} invoiceNumber={invoiceNumber} companyName="Test Resort"
       contacts={[{ id: 'p-1', name: 'Kim', email: 'kim@example.test', is_active: true, is_primary: true } as any]}
       onSendSuccess={jest.fn()} onSendEmail={jest.fn()} />);
 
@@ -73,6 +73,19 @@ describe('the send window', () => {
     expect(screen.queryByRole('button', { name: /Send Email/ })).toBeNull();
   });
 
+  it('does not send a receipt that names a temporary invoice number', () => {
+    show('receipt', 'REC-HK-2027-0001', 'INV-HK-2027-0001');
+    expect(screen.getByText(/The invoice of this receipt needs its QuickBooks number first/)).toBeInTheDocument();
+    expect(screen.getByText(/INV-HK-2027-0001 is a temporary number/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Send Email/ })).toBeNull();
+  });
+
+  it('sends a receipt whose invoice has its QuickBooks number', async () => {
+    show('receipt', 'REC-HK-2027-0001', 'HK270001');
+    expect(await screen.findByText(SHARED.from_email)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Email/ })).toBeInTheDocument();
+  });
+
   it('says that a draft contract gets its real number on sending', async () => {
     show('contract', 'DRAFT-0001');
     expect(screen.getByText(/gets its real number when you send it/)).toBeInTheDocument();
@@ -96,6 +109,29 @@ test('the invoice form sends only after the QuickBooks number is in', async () =
   expect(screen.queryByText(/Temporary number/)).toBeNull();
   fireEvent.click(send);
   expect(await screen.findByText(SHARED.from_email)).toBeInTheDocument();
+});
+
+describe('recording a payment', () => {
+  const show = (invoice_number: string) => render(<MarkPaidDialog open onClose={jest.fn()} onRecorded={jest.fn()}
+    invoice={{ id: 'i-1', invoice_number, company_name: 'Test Resort', total_amount: 100, currency: 'USD', status: 'Sent', issue_date: '2027-01-02' } as any} />);
+
+  it('works with a temporary invoice number, but does not email the receipt and says why', () => {
+    show('INV-HK-2027-0001');
+    expect(screen.getByRole('button', { name: 'Record without sending' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Record and email receipt' })).toBeDisabled();
+    expect(screen.getByText(/The receipt cannot be emailed yet/)).toHaveTextContent('INV-HK-2027-0001 is a temporary number');
+  });
+
+  it('offers the receipt email with a QuickBooks number', () => {
+    show('HK270001');
+    expect(screen.getByRole('button', { name: 'Record and email receipt' })).toBeEnabled();
+    expect(screen.queryByText(/The receipt cannot be emailed yet/)).toBeNull();
+  });
+
+  it('says afterwards why the receipt was not emailed', () => {
+    expect(describeMarkPaidResult({ message: '', receipt_number: 'R-1', paid_date: '2027-01-02', receipt_email_status: 'failed: x',
+      receipt_email_refusal: { code: 'number_needed', message: 'x' } })).toMatch(/Payment recorded. Receipt R-1. The receipt was not emailed: .*temporary number/);
+  });
 });
 
 describe('cancelling an invoice', () => {
@@ -188,6 +224,28 @@ describe('the contract form', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Update Contract/ }));
     await waitFor(() => expect(api.updateContract).toHaveBeenCalled());
     expect(api.updateContract.mock.calls[0][1].renewed_from).toBe('c-1');
+  });
+
+  it('leaves out contracts that start later or already have a renewal', async () => {
+    api.getContracts.mockResolvedValue({ results: [
+      old, contract(), contract({ id: 'c-3', contract_number: 'HK-CT27003', status: 'Active' }),
+      contract({ id: 'c-4', contract_number: 'HK-CT28004', start_date: '2028-01-01', end_date: '2028-12-31' }),
+      { ...old, id: 'c-5', contract_number: 'HK-CT25005', start_date: '2025-01-01', end_date: '2025-12-31' },
+      { ...old, id: 'c-6', contract_number: 'HK-CT26006', status: 'Expired', renewed_from: 'c-5' },
+      { ...old, id: 'c-7', contract_number: 'HK-CT26007', status: 'Cancelled', renewed_from: 'c-1' },
+    ] });
+    show();
+    const select = await screen.findByRole('combobox', { name: /Previous Contract/ });
+    await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled', 'true'));
+    fireEvent.mouseDown(select);
+    const options = within(screen.getByRole('listbox')).getAllByRole('option').map((o) => (o.textContent || '').split(' ·')[0]);
+    expect(options).toEqual(['None, this is not a renewal', 'HK-CT26001', 'HK-CT26006']);
+  });
+
+  it('says so when the linked contract does not start earlier', async () => {
+    api.getContracts.mockResolvedValue({ results: [{ ...old, start_date: '2027-01-01' }] });
+    show({ renewed_from: 'c-1' });
+    expect(await screen.findByText(/does not start before the new one/)).toBeInTheDocument();
   });
 
   it('keeps an existing link when the list does not hold it', async () => {
