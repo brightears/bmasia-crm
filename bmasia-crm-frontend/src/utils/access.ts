@@ -34,6 +34,7 @@ export const MODULE_ROLES = {
   profile: ANYONE,
   dashboard: TEAM,
   companies: TEAM,
+  'beat-breeze': TEAM, // accounts reported by Beat Breeze; agents read, people link
   contacts: TEAM,
   contracts: TEAM,
   tasks: TEAM,
@@ -80,6 +81,7 @@ export const MENU_PATH_MODULE: Record<string, PageModule> = {
   '/review': 'review',
   '/dashboard': 'dashboard',
   '/companies': 'companies',
+  '/beat-breeze': 'beat-breeze',
   '/contacts': 'contacts',
   '/sales': 'sales-overview',
   '/opportunities': 'opportunities',

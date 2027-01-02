@@ -116,6 +116,8 @@ export interface Company {
   /** Product on the renewal funnel (read-only reporting field sent by the API). */
   contracted_product?: 'beatbreeze' | 'soundtrack' | 'mixed' | '' | null;
   contracted_zone_count?: number | null;
+  /** Linked to a Beat Breeze account that the customer opened online. */
+  is_self_signup?: boolean;
   avg_zones_per_location: number;
   annual_revenue?: number;
   is_active: boolean;

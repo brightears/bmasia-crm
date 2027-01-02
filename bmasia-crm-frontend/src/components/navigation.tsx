@@ -37,6 +37,7 @@ import {
   AutorenewOutlined,
   InsightsOutlined,
   AltRouteOutlined,
+  GraphicEqOutlined,
 } from '@mui/icons-material';
 
 export interface NavItem {
@@ -91,6 +92,38 @@ export const useCaseRoutingAvailable = (ask: boolean, read: () => Promise<any>):
   return available;
 };
 
+/** The same for the link with Beat Breeze: the page is in the menu only while the server has it switched on. */
+let beatBreezeAvailable = false;
+
+export const useBeatBreezeAvailable = (ask: boolean, read: () => Promise<{ enabled?: boolean }>): boolean => {
+  const [available, setAvailable] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const answer = (value: boolean) => {
+      if (!alive) return;
+      beatBreezeAvailable = value;
+      setAvailable(value);
+    };
+    answer(false);
+    if (ask) {
+      (async () => {
+        try {
+          answer((await read())?.enabled === true);
+        } catch {
+          answer(false);
+        }
+      })();
+    }
+    return () => {
+      alive = false;
+      beatBreezeAvailable = false;
+    };
+  }, [ask, read]);
+
+  return available;
+};
+
 /**
  * Menu structure in plain business words. Only labels and grouping change; every item
  * still opens the same page as before.
@@ -100,7 +133,9 @@ export const buildNavGroups = (
   /** The Review entry appears only while suggestions are switched on. */
   review?: { enabled: boolean; openCount: number },
   /** Case routing appears once the server has it. */
-  caseRouting = caseRoutingAvailable
+  caseRouting = caseRoutingAvailable,
+  /** Beat Breeze appears while the link is switched on. */
+  beatBreeze = beatBreezeAvailable
 ): NavGroup[] => [
   {
     id: 'home',
@@ -118,6 +153,7 @@ export const buildNavGroups = (
     items: [
       { text: 'Companies', icon: <BusinessOutlined />, path: '/companies' },
       { text: 'Contacts', icon: <PeopleAltOutlined />, path: '/contacts' },
+      ...(beatBreeze ? [{ text: 'Beat Breeze', icon: <GraphicEqOutlined />, path: '/beat-breeze' }] : []),
     ],
   },
   {

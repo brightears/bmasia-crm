@@ -41,7 +41,7 @@ import { useNavigate } from 'react-router-dom';
 import { Company, ApiResponse } from '../types';
 import ApiService from '../services/api';
 import CompanyForm from '../components/CompanyForm';
-import { PageHeader, EmptyState, ProductChip } from '../components/ui';
+import { PageHeader, EmptyState, ProductChip, SelfSignupChip } from '../components/ui';
 import { visuallyHidden } from '../theme/a11y';
 import { initialsOf } from '../theme';
 import { useCurrentLoad } from '../hooks/useCurrentLoad';
@@ -375,6 +375,7 @@ const Companies: React.FC = () => {
                       ) : (
                         <Typography variant="body2" color="text.disabled">—</Typography>
                       )}
+                      {company.is_self_signup && <Box sx={{ mt: 0.5 }}><SelfSignupChip /></Box>}
                     </TableCell>
                     <TableCell sx={hideOnMobile}>{company.country || '—'}</TableCell>
                     <TableCell sx={notOnLaptop}>{company.industry || '—'}</TableCell>

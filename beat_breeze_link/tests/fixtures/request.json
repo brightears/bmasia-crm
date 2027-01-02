@@ -1,0 +1,50 @@
+{
+  "schema": "beat-breeze.crm-sync.v1",
+  "run": {
+    "id": "5b0c8d4e-0000-4000-8000-000000000001",
+    "part": 1,
+    "parts": 1,
+    "generated_at": "2027-01-02T05:00:00+00:00"
+  },
+  "accounts": [
+    {
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Example Riverside Hotel",
+      "origin": "staff_created",
+      "country": "Thailand",
+      "owner_name": "Ann Example",
+      "owner_email": "ann@hotel.example",
+      "signed_up_at": "2026-01-15T04:00:00+00:00",
+      "state": "live",
+      "plan": "contract",
+      "starts_on": "2026-01-20",
+      "ends_on": "2027-01-20",
+      "music_stops_on": "2027-01-27",
+      "renews": false,
+      "zones_allowed": 2,
+      "zones": [
+        {"id": "b1000000-0000-4000-8000-000000000001", "name": "Lobby", "location": "Riverside"},
+        {"id": "b1000000-0000-4000-8000-000000000002", "name": "Pool bar", "location": "Riverside"}
+      ]
+    },
+    {
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Example Cafe",
+      "origin": "self_signup",
+      "country": "Vietnam",
+      "owner_name": "",
+      "owner_email": "owner@cafe.example",
+      "signed_up_at": "2027-01-02T04:30:00+00:00",
+      "state": "trial",
+      "plan": "subscription",
+      "starts_on": null,
+      "ends_on": "2027-01-16",
+      "music_stops_on": null,
+      "renews": false,
+      "zones_allowed": 1,
+      "zones": [
+        {"id": "b1000000-0000-4000-8000-000000000003", "name": "Main", "location": "Example Cafe"}
+      ]
+    }
+  ]
+}

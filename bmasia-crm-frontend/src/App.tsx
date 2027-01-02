@@ -3,8 +3,9 @@ import { Routes, Route, Navigate, Outlet, useLocation, useParams } from 'react-r
 import { Box, Container, CircularProgress, Typography } from '@mui/material';
 import { useAuth } from './contexts/AuthContext';
 import Layout from './components/Layout';
-import { useCaseRoutingAvailable } from './components/navigation';
+import { useBeatBreezeAvailable, useCaseRoutingAvailable } from './components/navigation';
 import ApiService from './services/api';
+import { getBeatBreezeStatus } from './services/beatBreeze';
 import ProtectedRoute from './components/ProtectedRoute';
 import NoRoleNotice from './components/NoRoleNotice';
 import { canOpenModule, hasNoRole, homePath } from './utils/access';
@@ -12,6 +13,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Companies from './pages/Companies';
 import CompanyDetail from './pages/CompanyDetail';
+import BeatBreeze from './pages/BeatBreeze';
 import SalesOverview from './pages/SalesOverview';
 import SalesDeals from './pages/SalesDeals';
 import Opportunities from './pages/Opportunities';
@@ -80,6 +82,7 @@ const readCaseRoutingStatus = () => ApiService.getCaseRoutingStatus();
 const ProtectedLayout: React.FC = () => {
   const { isAuthenticated, loading, user } = useAuth();
   useCaseRoutingAvailable(isAuthenticated && canOpenModule(user, 'case-routing'), readCaseRoutingStatus);
+  useBeatBreezeAvailable(isAuthenticated && canOpenModule(user, 'beat-breeze'), getBeatBreezeStatus);
   const location = useLocation();
 
   // Wait until the saved session has been read. Deciding earlier sent every page reload
@@ -163,6 +166,14 @@ function App() {
           element={
             <ProtectedRoute requiredModule="companies">
               <Navigate to="/companies?new=true" replace />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/beat-breeze"
+          element={
+            <ProtectedRoute requiredModule="beat-breeze">
+              <BeatBreeze />
             </ProtectedRoute>
           }
         />

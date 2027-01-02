@@ -28,6 +28,7 @@ from crm_app.services.delete_guards import (
 # Every relation whose rows a company delete would delete with it, as of this change. The guard
 # finds and counts relations by itself; this list only makes a new one visible in review.
 KNOWN_COMPANY_CASCADES = [
+    'beat_breeze_link.BeatBreezeAccount.companies', 'beat_breeze_link.BeatBreezeLink.company',
     'crm_app.CareTouch.company', 'crm_app.ClientTechDetail.company', 'crm_app.Contact.company',
     'crm_app.Contract.company', 'crm_app.CorporatePdfTemplate.company',
     'crm_app.CustomerSegment.static_companies', 'crm_app.Device.company', 'crm_app.DocumentAttachment.company',

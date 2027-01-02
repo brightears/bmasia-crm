@@ -14,6 +14,7 @@ export type TimelineCategory =
   | 'invoice'
   | 'opportunity'
   | 'ticket'
+  | 'beat_breeze'
   | 'change';
 
 export type TimelineRecordType = 'contract' | 'quote' | 'contact' | 'opportunity' | 'ticket' | 'task' | 'invoice';

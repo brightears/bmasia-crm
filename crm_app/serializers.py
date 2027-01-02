@@ -261,6 +261,7 @@ class CompanySerializer(serializers.ModelSerializer):
     avg_zones_per_location = serializers.ReadOnlyField()
     opportunities_count = serializers.SerializerMethodField()
     active_contracts_count = serializers.SerializerMethodField()
+    is_self_signup = serializers.SerializerMethodField()
 
     # Corporate structure fields
     parent_company_name = serializers.CharField(source='parent_company.name', read_only=True, allow_null=True)
@@ -280,7 +281,7 @@ class CompanySerializer(serializers.ModelSerializer):
             'billing_entity', 'full_address', 'total_contract_value', 'active_contract_value_by_currency',
             'contacts', 'zones', 'zones_summary',
             'subscription_summary', 'primary_contact', 'opportunities_count',
-            'active_contracts_count',
+            'active_contracts_count', 'is_self_signup',
             # Corporate structure
             'parent_company', 'parent_company_name', 'is_corporate_parent',
             'is_subsidiary', 'child_companies_count',
@@ -317,6 +318,11 @@ class CompanySerializer(serializers.ModelSerializer):
                 'opportunities_count': 0,
                 'active_contracts_count': 0,
             }
+
+    def get_is_self_signup(self, obj) -> bool:
+        """Linked to a Beat Breeze account that the customer opened online."""
+        from beat_breeze_link.signups import is_self_signup
+        return is_self_signup(obj)
 
     def get_contacts(self, obj):
         """Get all contacts with error handling"""

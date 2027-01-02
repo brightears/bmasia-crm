@@ -50,7 +50,7 @@ import OpportunityForm from '../components/OpportunityForm';
 import CompanyCareCard from '../components/CompanyCareCard';
 import CompanyReviewLink from './review/CompanyReviewLink';
 import CompanyTimeline from '../components/timeline/CompanyTimeline';
-import { PageHeader, SectionCard, EmptyState, DetailField, ProductChip } from '../components/ui';
+import { PageHeader, SectionCard, EmptyState, DetailField, ProductChip, SelfSignupChip } from '../components/ui';
 import { statusTone, humanize, formatDate, formatMoney, initialsOf, totalsByCurrency, visuallyHidden } from '../theme';
 import { currencyForEntity } from '../constants/entities';
 import { logApiError } from '../utils/logApiError';
@@ -346,6 +346,7 @@ const CompanyDetail: React.FC = () => {
               size="small"
             />
             <ProductChip value={company.contracted_product} />
+            {company.is_self_signup && <SelfSignupChip />}
             {company.industry && (
               <Chip label={company.industry} variant="outlined" size="small" icon={<Category />} />
             )}

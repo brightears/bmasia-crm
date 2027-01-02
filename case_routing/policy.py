@@ -33,6 +33,7 @@ UNCLEAR = 'unclear'
 # What a client asked for by email, until its holder passes it on by topic. Until then the case also takes everything
 # else found in the same matter, whatever its topic (services._open_case).
 CLIENT_REQUEST = 'client_request'
+SELF_SIGNUP = 'self_signup'  # a new online customer of Beat Breeze; only beat_breeze_link opens these
 TOPIC_CHOICES = [
     ('technical', 'Technical'),
     ('music_design', 'Music design'),
@@ -40,6 +41,7 @@ TOPIC_CHOICES = [
     ('beat_breeze', 'Beat Breeze'),
     ('renewal', 'Renewal'),
     ('sales', 'Sales'),
+    (SELF_SIGNUP, 'Self sign-up'),
     ('finance', 'Finance'),
     (CLIENT_REQUEST, 'Client request'),
     (UNCLEAR, 'Unclear'),
@@ -54,6 +56,7 @@ TOPIC_TICKET = {
     'beat_breeze': ('zone_config', 'Music'),
     'renewal': ('account', 'Sales'),
     'sales': ('account', 'Sales'),
+    SELF_SIGNUP: ('account', 'Sales'),
     'finance': ('billing', 'Finance'),
     CLIENT_REQUEST: ('general', 'Admin'),
     UNCLEAR: ('general', 'Admin'),
