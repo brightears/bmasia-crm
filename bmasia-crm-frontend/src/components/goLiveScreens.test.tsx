@@ -55,6 +55,14 @@ describe('the send window', () => {
     expect(screen.queryByText(/your configured email account/)).toBeNull();
   });
 
+  it.each(['quote', 'invoice', 'contract', 'receipt'])('says it above the recipients (%s)', async (documentType) => {
+    show(documentType, documentType === 'contract' ? 'HK-CT27001' : 'HK270001', 'HK270001');
+    const sender = await screen.findByText(SHARED.from_email);
+    const before = (other: HTMLElement) => Boolean(sender.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(before(screen.getByText('To *'))).toBe(true);
+    expect(before(screen.getAllByLabelText(/Kim/)[0])).toBe(true);
+  });
+
   it('names the own mailbox of a user who has one', async () => {
     api.getMailSender.mockResolvedValue({ from_email: 'sam@example.test', own_mailbox: true });
     show('quote', 'HK-QT27001');

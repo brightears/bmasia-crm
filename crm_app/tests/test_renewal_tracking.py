@@ -134,6 +134,35 @@ def test_wrong_input_stores_nothing(term, body, code):
     assert not RenewalTracking.objects.exists()
 
 
+@pytest.mark.parametrize('body, field, problem, detail', [
+    ({'followup_2_on': ago(-2)}, 'followup_2_on', 'future', 'followup_2_on is in the future; only what was sent is noted'),
+    ({'followup_2_on': '0006-03-12'}, 'followup_2_on', 'too_early', 'followup_2_on is too long ago'),
+    ({'music_off_on': '2026-02-30'}, 'music_off_on', 'not_a_date', 'music_off_on must be a date like 2027-01-31'),
+    ({'followup_2_on': ago(3)}, 'followup_2_on', None, 'Follow-up 2 needs the date of Follow-up 1 first'),
+    ({'followup_1_on': ago(3), 'followup_2_on': ago(5)}, 'followup_2_on', None, 'Follow-up 2 is before Follow-up 1'),
+])
+def test_a_refused_date_names_its_field_for_the_page(term, body, field, problem, detail):
+    refusal = patch(website(), term, version='new', **body).json()
+    assert (refusal['field'], refusal.get('problem'), refusal['detail']) == (field, problem, detail)
+
+
+def test_the_page_gets_the_name_of_the_person_who_changed_it_last(term):
+    api = website()
+    first = patch(api, term, version='new', remark='One').json()['tracking']
+    assert (first['updated_by'], first['updated_by_name']) == ('nikki.tester', '')
+    User.objects.filter(pk=api.person.pk).update(first_name='Nikki', last_name='Tester')
+    stale = patch(api, term, version='new', remark='Two').json()['current']
+    assert (stale['updated_by'], stale['updated_by_name']) == ('nikki.tester', 'Nikki Tester')
+    other = contract(term.company, term.end_date)
+    RenewalTracking.objects.create(contract=other, remark='x', updated_by_username='somebody.gone')
+    url = f'/api/v1/renewals/?view=open&basis=calendar&year={term.end_date.year}'
+    with CaptureQueriesContext(connection) as queries:
+        rows = {r['contract_number']: r['tracking'] for r in api.get(url).json()['rows']}
+    assert rows[term.contract_number]['updated_by_name'] == 'Nikki Tester'
+    assert (rows[other.contract_number]['updated_by'], rows[other.contract_number]['updated_by_name']) == ('somebody.gone', '')
+    assert len([q for q in queries if '"username" IN' in q['sql']]) == 1
+
+
 def test_who_may_not_write_on_the_page(term, agent):
     body = {'version': 'new', 'remark': 'x'}
     url = f'/api/v1/renewals/{term.pk}/tracking/'

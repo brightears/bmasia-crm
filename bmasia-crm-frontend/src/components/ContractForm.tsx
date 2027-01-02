@@ -823,6 +823,11 @@ const ContractForm: React.FC<ContractFormProps> = ({
         setError('Please select start and end dates');
         return;
       }
+      // Also an incomplete date, and a year such as 0006 from digits typed in another order.
+      if ([formData.start_date, formData.end_date].some((d) => !(d.getFullYear() >= 2000 && d.getFullYear() <= 2100))) {
+        setError('Check the start and end dates: one is incomplete or has a wrong year.');
+        return;
+      }
       if (formatCalendarDate(formData.end_date)! < formatCalendarDate(formData.start_date)!) {
         setError('The end date is before the start date.');
         return;
@@ -1292,6 +1297,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
               <Box sx={{ display: 'flex', gap: 2 }}>
                 <DatePicker
                   label="Start Date *"
+                  format="d MMM yyyy"
                   value={formData.start_date}
                   onChange={handleStartDateChange}
                   slotProps={{
@@ -1351,6 +1357,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
 
                 <DatePicker
                   label="End Date *"
+                  format="d MMM yyyy"
                   value={formData.end_date}
                   onChange={(date) => {
                     setFormData(prev => ({ ...prev, end_date: date }));

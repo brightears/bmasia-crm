@@ -72,10 +72,13 @@ export interface RenewalTracking {
   music_off_on: string | null;
   remark: string;
   updated_at: string | null;
+  /** The account that changed it last; `updated_by_name` is the person's name, empty when the account has none. */
   updated_by: string;
+  /** Missing when the server is older than this page. */
+  updated_by_name?: string;
   version: string;
 }
-export type RenewalTrackingField = Exclude<keyof RenewalTracking, 'updated_at' | 'updated_by' | 'version'>;
+export type RenewalTrackingField = Exclude<keyof RenewalTracking, 'updated_at' | 'updated_by' | 'updated_by_name' | 'version'>;
 
 export interface RenewalRow {
   // The Renewal Book row for the term (same fields as /contracts/renewal-book/, except the

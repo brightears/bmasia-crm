@@ -16,6 +16,7 @@ term. See ``services/renewals_page_service.py``.
 """
 import re
 
+from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
@@ -27,6 +28,15 @@ from crm_app.permissions import PersonSignedInToWebsite
 from crm_app.services.mcp_audit import _client_ip
 from crm_app.services.renewal_tracking import save_tracking
 from crm_app.services.renewals_page_service import build_renewals_view
+
+
+def add_person_names(trackings):
+    """``updated_by_name`` next to ``updated_by``: the person's name, or '' when the account has none. One query."""
+    usernames = {tracking['updated_by'] for tracking in trackings} - {''}
+    people = get_user_model().objects.filter(username__in=usernames) if usernames else ()
+    names = {person.username: person.get_full_name() for person in people}
+    for tracking in trackings:
+        tracking['updated_by_name'] = names.get(tracking['updated_by'], '')
 
 
 class RenewalsView(APIView):
@@ -53,6 +63,7 @@ class RenewalsView(APIView):
             return self._bad(message if ' must ' in f' {message} ' else 'bad parameters')
         except TypeError:
             return self._bad('bad parameters')
+        add_person_names([row['tracking'] for row in data['rows']])
         response = Response(data)
         response['Cache-Control'] = 'private, no-store'
         return response
@@ -87,5 +98,9 @@ class RenewalTrackingView(APIView):
         try:
             tracking, changed = save_tracking(request.user, contract_id, dict(request.data), by_agent=False, audit=audit)
         except ServiceError as exc:
-            return Response(exc.body(), status=exc.status)
+            body = exc.body()
+            if body.get('current'):
+                add_person_names([body['current']])
+            return Response(body, status=exc.status)
+        add_person_names([tracking])
         return Response({'contract_id': str(contract_id), 'changed': changed, 'tracking': tracking})
