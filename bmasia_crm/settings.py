@@ -358,6 +358,9 @@ CARA_CARE_WRITES_ENABLED = config('CARA_CARE_WRITES_ENABLED', default=False, cas
 # Client requests as cases (crm_app/cara_cases.py). Works only together with the switch above and
 # CASE_ROUTING_ENABLED. The cases are opened under CARA_CASE_USERNAME, an agent account.
 CARA_CASES_ENABLED = config('CARA_CASES_ENABLED', default=False, cast=bool)
+# The renewals agent may note follow-up dates and the one-line remark of a term
+# (crm_app/renewal_mcp_tools.py). Off by default; people can always do it on the Renewals page.
+RENEWAL_TRACKING_AGENT_WRITES_ENABLED = config('RENEWAL_TRACKING_AGENT_WRITES_ENABLED', default=False, cast=bool)
 CARA_CASE_USERNAME = config('CARA_CASE_USERNAME', default='')
 
 # Read-only keys of the music designers' assistants (crm_app/music_assistant_api.py).

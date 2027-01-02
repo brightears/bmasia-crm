@@ -34,7 +34,7 @@ from crm_app.models import (
 # Rows that belong to the record and go with it when a Draft is deleted.
 OWN_PARTS = {
     Contract: {'crm_app.ContractLineItem.contract', 'crm_app.ContractServiceLocation.contract',
-               'crm_app.ContractZone.contract'},
+               'crm_app.ContractZone.contract', 'crm_app.RenewalTracking.contract'},
     Quote: {'crm_app.QuoteLineItem.quote', 'crm_app.QuoteActivity.quote', 'crm_app.QuoteAttachment.quote'},
     # Revenue-recognition schedules are written for the invoice when it is saved with service
     # dates (InvoiceViewSet._generate_revenue_recognition); they go with a deleted Draft.

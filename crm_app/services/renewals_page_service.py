@@ -19,6 +19,7 @@ On top of the book this module adds what a renewals person needs:
   contracts of the same company around its end;
 - a "needs attention" reason (``attention_of``);
 - the renewal's own value and the change from the current value;
+- the follow-up dates and remark noted for the term (``renewal_tracking``);
 - the funnel's month convention (``funnel_window``) or calendar months;
 - a month strip, an "all open" view and a filter by billing entity.
 
@@ -37,6 +38,7 @@ from django.utils import timezone
 
 from crm_app.services.renewal_book_service import _row_of  # one source for the term's book row
 from crm_app.services.renewal_candidates import ends_after_term, exclude_one_offs, is_one_off
+from crm_app.services.renewal_tracking import tracking_of
 
 # ---------------------------------------------------------------------------
 # Renewal states
@@ -717,7 +719,8 @@ def _rows_queryset():
 
     return (
         Contract.objects
-        .select_related('company', 'company__parent_company', 'opportunity__owner', 'renewed_from')
+        .select_related('company', 'company__parent_company', 'opportunity__owner', 'renewed_from',
+                        'renewal_tracking')
         .prefetch_related('service_locations', *_prefetches())
         .exclude(status='Draft')  # as the Renewal Book: a Draft is not a term
     )
@@ -841,6 +844,7 @@ def renewals_row(contract, today, r3_ids=frozenset(), assigned=None):
         'is_addon': ev.is_addon,
         'never_activated': ev.never_activated,
         'term_2025_placeholder': ev.term_2025,
+        'tracking': tracking_of(contract),
         'renewal': {
             'state': result.state,
             'label': result.label,

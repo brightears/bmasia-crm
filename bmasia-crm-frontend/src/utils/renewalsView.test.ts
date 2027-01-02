@@ -246,4 +246,12 @@ describe('CSV', () => {
     expect(lines[1].startsWith("'=Evil Hotel,")).toBe(true);
     expect(lines[1]).toContain(',THB,108000,');
   });
+
+  it('ends with the follow-ups and a remark that cannot run as a formula', () => {
+    const tracking = { reminder_sent_on: null, followup_1_on: '2026-11-02', followup_2_on: null, followup_3_on: null,
+      followup_4_on: null, music_off_on: '2027-01-31', remark: '=1+1', updated_at: null, updated_by: '', version: 'v' };
+    const [, line] = rowsToCsv([row({ tracking })]).trim().split('\r\n').map((l) => l.split(','));
+    expect(line).toHaveLength(CSV_HEADER.length);
+    expect(line.slice(-6)).toEqual(['2026-11-02', '', '', '', '2027-01-31', "'=1+1"]);
+  });
 });

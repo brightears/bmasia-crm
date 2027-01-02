@@ -6358,3 +6358,33 @@ class OutreachSuppression(TimestampedModel):
 
     def __str__(self):
         return self.domain or self.email or self.company_name
+
+
+class RenewalTracking(TimestampedModel):
+    """Contact with the customer about one term that ends: what the renewal sheet kept per row.
+
+    One row per contract term (the row on the Renewals page), written by people on that page and,
+    while ``RENEWAL_TRACKING_AGENT_WRITES_ENABLED`` is on, by the renewals agent
+    (``services/renewal_tracking.py``). It is kept apart from the contract on purpose: noting a
+    follow-up changes no contract field and no contract version. When the renewal contract was sent
+    is ``sent_date`` on that contract, not here. Earlier values are in the audit log.
+    """
+    contract = models.OneToOneField(
+        Contract, on_delete=models.CASCADE, primary_key=True, related_name='renewal_tracking',
+        help_text='The term that ends, not the renewal that follows it')
+    reminder_sent_on = models.DateField(
+        null=True, blank=True, help_text='Auto-renewing terms: when the one reminder was sent')
+    followup_1_on = models.DateField(null=True, blank=True)
+    followup_2_on = models.DateField(null=True, blank=True)
+    followup_3_on = models.DateField(null=True, blank=True)
+    followup_4_on = models.DateField(null=True, blank=True)
+    music_off_on = models.DateField(
+        null=True, blank=True, help_text='The day the music was, or will be, turned off. Recorded by people only')
+    remark = models.CharField(max_length=500, blank=True, default='', help_text='One line')
+    updated_by_username = models.CharField(max_length=150, blank=True, default='')
+
+    class Meta:
+        verbose_name = 'renewal follow-up record'
+
+    def __str__(self):
+        return f'Renewal follow-up of {self.contract_id}'

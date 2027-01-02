@@ -42,6 +42,7 @@ import {
 } from '@mui/icons-material';
 import { Link as RouterLink } from 'react-router-dom';
 import { EmptyState, PageHeader, ProductChip } from '../components/ui';
+import { RenewalNotes, RenewalNotesDialog } from '../components/RenewalNotes';
 import { useListState } from '../hooks/useListState';
 import { useListSearchBox } from '../hooks/useListSearchBox';
 import { formatDate, formatMoney, visuallyHidden } from '../theme';
@@ -52,6 +53,7 @@ import {
   RenewalRow,
   RenewalsResponse,
   RenewalStateKey,
+  RenewalTracking,
 } from '../services/renewals';
 import {
   CurrencySummary,
@@ -640,6 +642,9 @@ const Renewals: React.FC = () => {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const requestId = useRef(0);
+  const [editing, setEditing] = useState<RenewalRow | null>(null);
+  const showTracking = (contractId: string, tracking: RenewalTracking) =>
+    setData((d) => d && { ...d, rows: d.rows.map((r) => (r.contract_id === contractId ? { ...r, tracking } : r)) });
 
   useEffect(() => {
     const id = ++requestId.current;
@@ -877,6 +882,7 @@ const Renewals: React.FC = () => {
                 <TableCell>
                   <StateChip row={row} />
                   <AttentionNote row={row} />
+                  <RenewalNotes row={row} onEdit={setEditing} />
                 </TableCell>
                 <TableCell>
                   <SuccessorCell row={row} />
@@ -940,6 +946,7 @@ const Renewals: React.FC = () => {
                 </Typography>
               </Box>
               <AttentionNote row={row} />
+              <RenewalNotes row={row} onEdit={setEditing} />
               {row.renewal.successor && (
                 <Box sx={{ display: 'flex', justifyContent: 'space-between', mt: 0.75, gap: 1 }}>
                   <SuccessorCell row={row} />
@@ -955,7 +962,7 @@ const Renewals: React.FC = () => {
     <Box>
       <PageHeader
         title="Renewals"
-        subtitle="Every contract term that ends in a month, and where its renewal stands. Read-only: open a record to change it."
+        subtitle="Every contract term that ends in a month, and where its renewal stands. You can note follow-ups here; open a record to change anything else."
         actions={
           <Button
             variant="outlined"
@@ -1136,6 +1143,7 @@ const Renewals: React.FC = () => {
         </Box>
         {narrow ? cards : table}
       </Paper>
+      <RenewalNotesDialog row={editing} today={data?.as_of ?? ''} onClose={() => setEditing(null)} onSaved={showTracking} />
       <Typography variant="caption" color="text.secondary" component="p" sx={{ mt: 1.5 }}>
         Values are annual prices, for terms of any length. Draft contracts are not terms. The renewal state comes from
         the contracts linked to the term and their invoices; a linked contract that starts more than 90 days before the

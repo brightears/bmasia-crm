@@ -33,6 +33,7 @@ from .models import (
     ProspectSequence, ProspectSequenceStep, ProspectEnrollment, ProspectStepExecution, AIEmailDraft,
     DocumentSequence, ReneRenewalPolicy, RenePreparedContract, ReneCiraRequest,
     CareTouch,
+    RenewalTracking,
 )
 
 
@@ -1578,6 +1579,24 @@ class CareTouchAdmin(admin.ModelAdmin):
     list_select_related = ['company']
     search_fields = ['company__name', 'backfill_batch', 'idempotency_key']
     readonly_fields = [f.name for f in CareTouch._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(RenewalTracking)
+class RenewalTrackingAdmin(admin.ModelAdmin):
+    """Read-only view: people write on the Renewals page, where the change is checked and audited."""
+    list_display = ['contract', 'reminder_sent_on', 'followup_1_on', 'followup_4_on', 'updated_by_username', 'updated_at']
+    list_select_related = ['contract__company']
+    search_fields = ['contract__contract_number', 'contract__company__name']
+    readonly_fields = [f.name for f in RenewalTracking._meta.fields]
 
     def has_add_permission(self, request):
         return False

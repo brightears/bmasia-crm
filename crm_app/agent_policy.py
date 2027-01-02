@@ -67,6 +67,11 @@ _OPPORTUNITY_QUALIFICATION = Rule(
                'pain_points', 'decision_criteria'}),
     condition='opportunity_non_terminal',
 )
+# Dates of contact and the one-line remark of a term that ends. Not a contract field, and not
+# music_off_on: turning music off is decided by people. record_renewal_progress enforces this
+# rule itself (crm_app/services/renewal_tracking.py), whatever AGENT_GATE_MODE says.
+_RENEWAL_TRACKING = Rule(frozenset({'reminder_sent_on', 'followup_1_on', 'followup_2_on', 'followup_3_on',
+                                    'followup_4_on', 'remark'}))
 
 PRINCIPALS = {
     # Cira: the gatekeeper and sole commercial writer. Everything except delete;
@@ -84,7 +89,8 @@ PRINCIPALS = {
     # (tools/agent_crm_production.py FIELDS['theo']).
     'theo': Principal(
         name='theo',
-        update={'contact': _CONTACT_METADATA, 'opportunity': _OPPORTUNITY_QUALIFICATION},
+        update={'contact': _CONTACT_METADATA, 'opportunity': _OPPORTUNITY_QUALIFICATION,
+                'renewaltracking': _RENEWAL_TRACKING},
         note='renewals; everything else via Cira',
     ),
     'lyra': Principal(name='lyra', update={'contact': _CONTACT_METADATA},
