@@ -354,6 +354,8 @@ class RevenueRecognitionService:
     def generate_schedule_from_invoice(self, invoice) -> List:
         """Auto-create recognition schedules from an invoice's line items."""
         created = []
+        if invoice.status == 'Cancelled':
+            return created
         # A tailored invoice can intentionally have a different issuer from
         # its customer default or source contract. Keep accounting and PDF
         # attribution identical, and reject unknown issuers before writes.

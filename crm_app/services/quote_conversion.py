@@ -16,9 +16,8 @@ from datetime import datetime
 from decimal import Decimal
 
 from django.db import transaction
-from dateutil.relativedelta import relativedelta
 
-from crm_app.dates import business_today
+from crm_app.dates import business_today, term_end
 from crm_app.models import Contract
 
 
@@ -101,7 +100,7 @@ def convert_quote_to_contract(quote, overrides=None):
     months = int(overrides.get('contract_duration_months')
                  or getattr(quote, 'contract_duration_months', None) or 12)
     start = _parse_date(overrides.get('start_date')) or quote.valid_from or business_today()
-    end = _parse_date(overrides.get('end_date')) or (start + relativedelta(months=months))
+    end = _parse_date(overrides.get('end_date')) or term_end(start, months)
 
     line_items = list(quote.line_items.all())
     prices = {li.unit_price for li in line_items if li.unit_price}

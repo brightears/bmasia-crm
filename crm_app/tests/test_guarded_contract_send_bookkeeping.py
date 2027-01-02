@@ -170,8 +170,9 @@ def test_bookkeeping_rejects_non_draft_existing_date_and_number_mismatch():
 @pytest.mark.django_db
 def test_bookkeeping_rejects_draft_number_before_save():
     contract = _contract()
-    contract.contract_number = 'DRAFT-0153'
-    contract.save()
+    # Written past save(), which never replaces a real number with a temporary one.
+    type(contract).objects.filter(pk=contract.pk).update(contract_number='DRAFT-0153')
+    contract.refresh_from_db()
     record = ContractSerializer(contract).data
     result = _update(contract, record)
     contract.refresh_from_db()

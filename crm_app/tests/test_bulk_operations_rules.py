@@ -713,6 +713,7 @@ ACTION_RULES = {
     ('contracts', 'update_zones'): 'rule: contract zone rules',
     ('contracts', 'duplicate_for_renewal'): 'rule: creates a Draft',
     ('contracts', 'send'): 'rule: sends one contract', ('contracts', 'send_renewal_notice'): 'rule: sends one notice',
+    ('invoices', 'cancel'): 'rule: one unpaid invoice',
     ('invoices', 'mark_paid'): 'rule: payment service', ('invoices', 'send'): 'rule: invoice status rule',
     ('invoices', 'send_receipt'): 'rule: Paid only',
     ('quotes', 'accept'): 'rule: quote status', ('quotes', 'reject'): 'rule: quote status',

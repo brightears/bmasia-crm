@@ -26,6 +26,8 @@ import { defaultRecipients, DocumentKind, EMAIL_SETTING } from '../utils/default
 import { canBeEmailed, describeSend, NoAnswerError, SendAnswer } from '../utils/documentEmail';
 import { trackSend } from '../utils/unansweredSends';
 import { useSendAgain } from '../hooks/useSendAgain';
+import { isTemporaryInvoiceNumber } from '../utils/invoiceNumber';
+import MailSender from './MailSender';
 
 export interface EmailSendData {
   recipients: string[];
@@ -41,6 +43,8 @@ interface EmailSendDialogProps {
   documentType: DocumentKind;
   documentId: string;
   documentNumber: string;
+  /** For a receipt: the number of its invoice, which the receipt names. */
+  invoiceNumber?: string;
   companyName: string;
   /** All contacts of the company; the dialog itself leaves out inactive ones and those without an address. */
   contacts: Contact[];
@@ -75,6 +79,7 @@ const EmailSendDialog: React.FC<EmailSendDialogProps> = ({
   documentType,
   documentId,
   documentNumber,
+  invoiceNumber,
   companyName,
   contacts: companyContacts,
   onSendSuccess,
@@ -281,7 +286,7 @@ BMAsia Music Team`;
         setPartial(`No answer came from the server. ${documentNumber} may or may not have been sent to ${[...selectedContacts, ...allCc].join(', ')}. Wait a minute and look at the email history of this ${kind} before sending it again.`);
         return;
       }
-      if (standardEmail || err.response?.status >= 500) {
+      if ((standardEmail && err.response?.data?.code !== 'number_needed') || err.response?.status >= 500) {
         // Never the server's raw text (a mail server's reply); the fixed message instead.
         setError(`Failed to send ${documentType}`);
         return;
@@ -304,6 +309,26 @@ BMAsia Music Team`;
       <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth aria-labelledby="partly-sent-title">
         <DialogTitle id="partly-sent-title">{unanswered ? 'The email may have gone out' : 'Not everyone got the email'}</DialogTitle>
         <DialogContent><Alert severity="warning" sx={{ overflowWrap: 'anywhere' }}>{partial}</Alert></DialogContent>
+        <DialogActions><Button variant="contained" onClick={handleClose}>Close</Button></DialogActions>
+      </Dialog>
+    );
+  }
+
+  const namedInvoice = documentType === 'invoice' ? documentNumber : documentType === 'receipt' ? invoiceNumber : undefined;
+  if (namedInvoice !== undefined && isTemporaryInvoiceNumber(namedInvoice)) {
+    return (
+      <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth aria-labelledby="number-needed-title">
+        <DialogTitle id="number-needed-title">{documentType === 'receipt' ? 'The invoice of this receipt' : 'This invoice'} needs its QuickBooks number first</DialogTitle>
+        <DialogContent>
+          <Alert severity="warning" sx={{ mb: 2 }}>
+            {namedInvoice || 'The empty number'} is a temporary number of the CRM{documentType === 'receipt' && ', and the receipt names it'}. Customers must not receive it.
+          </Alert>
+          <Typography variant="body2">
+            1. Issue the invoice in QuickBooks.<br />
+            2. Choose Edit here and put the QuickBooks number in "Invoice Number".<br />
+            3. Send {documentType === 'receipt' ? 'the receipt' : 'it'}.
+          </Typography>
+        </DialogContent>
         <DialogActions><Button variant="contained" onClick={handleClose}>Close</Button></DialogActions>
       </Dialog>
     );
@@ -349,6 +374,13 @@ BMAsia Music Team`;
         )}
 
         {sendAgain.notice}
+
+        {documentType === 'contract' && /^(DRAFT-|C-)/.test(documentNumber) && (
+          <Alert severity="info" sx={{ mb: 2 }}>
+            {documentNumber} is a temporary number. The contract gets its real number when you send it, and the email
+            and the PDF show that one.
+          </Alert>
+        )}
 
         {/* Company Info */}
         <Box sx={{ mb: 3, p: 2, bgcolor: 'grey.50', borderRadius: 1 }}>
@@ -504,9 +536,7 @@ BMAsia Music Team`;
         </>)}
 
         {/* Info note */}
-        <Alert severity="info" sx={{ mt: 2 }}>
-          This email will be sent from your configured email account with the PDF automatically attached.
-        </Alert>
+        {open && <MailSender sx={{ mt: 2 }} />}
       </DialogContent>
 
       <Divider />

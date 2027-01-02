@@ -115,15 +115,25 @@ it('amounts show in their own currency', async () => {
 
 it.each([
   ['Draft', {}, ['View Details', 'Edit', 'Download PDF', 'Send via Email', 'Mark as Sent', 'Delete']],
-  ['Sent', {}, ['View Details', 'Edit', 'Download PDF', 'Mark as Paid', 'Delete']],
-  ['Overdue', { is_overdue: true, days_overdue: 5 }, ['View Details', 'Edit', 'Download PDF', 'Mark as Paid', 'Delete']],
+  ['Sent', {}, ['View Details', 'Edit', 'Download PDF', 'Mark as Paid', 'Cancel Invoice', 'Delete']],
+  ['Overdue', { is_overdue: true, days_overdue: 5 }, ['View Details', 'Edit', 'Download PDF', 'Mark as Paid', 'Cancel Invoice', 'Delete']],
   ['Paid', { receipt_number: 'R-1' }, ['View Details', 'Edit', 'Download PDF', 'Download Receipt', 'Delete']],
-])('the actions menu for a %s invoice is unchanged', async (status, extra, labels) => {
+])('the actions menu for a %s invoice', async (status, extra, labels) => {
   api.getInvoices.mockResolvedValue({ results: [invoice({ status, ...(extra as any) })], count: 1 });
   renderAt('/invoices');
   fireEvent.click(await screen.findByRole('button', { name: /more actions for invoice INV-TEST-1/i }));
   const menu = await screen.findByRole('menu');
   expect(within(menu).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(labels);
+});
+
+it.each([['Finance', true], ['Sales', false]])('%s: Cancel Invoice in the menu is %s', async (role, offered) => {
+  mockRole = role as string;
+  try {
+    api.getInvoices.mockResolvedValue({ results: [invoice({ status: 'Sent' })], count: 1 });
+    renderAt('/invoices');
+    fireEvent.click(await screen.findByRole('button', { name: /more actions for invoice INV-TEST-1/i }));
+    expect(within(await screen.findByRole('menu')).queryAllByText('Cancel Invoice')).toHaveLength(offered ? 1 : 0);
+  } finally { mockRole = 'Admin'; }
 });
 
 it('a row opens the invoice detail', async () => {

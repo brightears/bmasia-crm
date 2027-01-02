@@ -184,7 +184,7 @@ def records(monkeypatch, settings):
     contract = Contract.objects.create(company=company, contract_number='TH-CT94001', start_date=date(2099, 1, 1),
                                        end_date=date(2099, 12, 31), value=Decimal('100'), status='Sent',
                                        sent_date=date(2099, 1, 1))
-    invoice = Invoice.objects.create(company=company, contract=contract, invoice_number='INV-TH-2099-0941',
+    invoice = Invoice.objects.create(company=company, contract=contract, invoice_number='HK99941',
                                      issue_date=date(2099, 1, 1), due_date=date(2099, 2, 1), amount=Decimal('100'),
                                      total_amount=Decimal('100'), receipt_number='REC-TH-2099-0941', status='Paid',
                                      paid_date=date(2099, 1, 10))

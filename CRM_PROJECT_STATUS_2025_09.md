@@ -1,5 +1,7 @@
 # BMAsia CRM Project Status - September 2025
 
+This page describes the system as it was in September 2025 and is kept for history.
+
 ## 🎯 Project Overview
 BMAsia CRM is a comprehensive Customer Relationship Management system built specifically for BMAsia, a music technology company specializing in Soundtrack Your Brand integration. The system manages customers, zones, contracts, and provides advanced sales and revenue tracking capabilities.
 

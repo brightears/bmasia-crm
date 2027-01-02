@@ -64,6 +64,15 @@ test('the broken "Add Payment" button and empty payment history are gone', () =>
   expect(screen.getAllByText('THB 108,000').length).toBeGreaterThan(0);
 });
 
+test.each([['Admin', 1], ['Finance', 1], ['Sales', 0]])('%s sees Cancel Invoice %s times', async (role, times) => {
+  mockRole = role as string;
+  try {
+    render(<InvoiceDetail open invoice={invoice()} onClose={jest.fn()} onInvoiceUpdate={jest.fn()} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Download PDF/ })).toBeEnabled());
+    expect(screen.queryAllByRole('button', { name: 'Cancel Invoice' })).toHaveLength(times as number);
+  } finally { mockRole = 'Admin'; }
+});
+
 test('"Mark as Paid" opens the record-payment dialog instead of posting at once', async () => {
   const onInvoiceUpdate = jest.fn();
   api.markInvoicePaid.mockResolvedValue({

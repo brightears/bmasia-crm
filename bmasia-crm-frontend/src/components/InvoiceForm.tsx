@@ -53,6 +53,8 @@ import DocumentIssuerField from './DocumentIssuerField';
 import { DOCUMENT_BILLING_ENTITIES, effectiveBillingEntity, issuerPaymentTerms, documentValidationMessage } from '../utils/documentTailoring';
 import { documentZoneLinks } from '../utils/contractZones';
 import { formatMoney } from '../theme';
+import { isTemporaryInvoiceNumber } from '../utils/invoiceNumber';
+import MailSender from './MailSender';
 import { formatCalendarDate, parseCalendarDate } from '../utils/calendarDate';
 
 interface InvoiceFormProps {
@@ -668,7 +670,7 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
       }
 
       // Send email if requested
-      if (sendEmail && savedInvoice.id) {
+      if (sendEmail && !isTemporaryInvoiceNumber(savedInvoice.invoice_number) && savedInvoice.id) {
         try {
           await trackSend('invoice', savedInvoice.id, () => ApiService.sendInvoice(savedInvoice.id));
         } catch (emailError) {
@@ -772,6 +774,9 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                       setInvoiceNumber(e.target.value);
                     }}
                     required
+                    helperText={isTemporaryInvoiceNumber(invoiceNumber)
+                      ? 'Temporary number. Replace it with the QuickBooks number (for example HK260181) before sending.'
+                      : ''}
                   />
                 </Grid>
                 <Grid item xs={12} md={6}>
@@ -1202,7 +1207,8 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                     <FormControlLabel
                       control={
                         <Switch
-                          checked={sendEmail}
+                          checked={sendEmail && !isTemporaryInvoiceNumber(invoiceNumber)}
+                          disabled={isTemporaryInvoiceNumber(invoiceNumber)}
                           onChange={(e) => setSendEmail(e.target.checked)}
                         />
                       }
@@ -1210,7 +1216,13 @@ const InvoiceForm: React.FC<InvoiceFormProps> = ({
                         ? 'Resend invoice by email after saving'
                         : 'Send invoice via email after saving'}
                     />
+                    {isTemporaryInvoiceNumber(invoiceNumber) && (
+                      <Typography variant="body2" color="text.secondary">
+                        To send it, first enter the number the invoice has in QuickBooks.
+                      </Typography>
+                    )}
                     {sendAgain.notice}
+                    {sendEmail && !isTemporaryInvoiceNumber(invoiceNumber) && <MailSender sx={{ mt: 1 }} />}
                   </Grid>
                 )}
               </Grid>

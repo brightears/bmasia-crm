@@ -43,6 +43,7 @@ import {
 import { Invoice, EmailLogEntry } from '../types';
 import ApiService, { MarkInvoicePaidResult } from '../services/api';
 import SendDocumentDialog from './SendDocumentDialog';
+import CancelInvoiceDialog, { canCancelInvoice } from './CancelInvoiceDialog';
 import MarkPaidDialog, { describeMarkPaidResult } from './MarkPaidDialog';
 import { formatDate as formatDisplayDate, formatMoney } from '../theme';
 import { useAuth } from '../contexts/AuthContext';
@@ -77,6 +78,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
 
   // Record payment ("Mark as Paid"): the dialog asks whether to email the receipt.
   const [markPaidOpen, setMarkPaidOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
   // Recording payments is for Finance and Admin (role table in utils/access.ts).
   const canRecordPayment = canDo(useAuth().user, 'invoice-money');
 
@@ -95,6 +97,7 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
     lastRefresh.current += 1;
     setFreshInvoice(null);
     setMarkPaidOpen(false);
+    setCancelOpen(false);
     setSendWindow(null);
     setEmailLogs([]);
     setSuccess('');
@@ -612,6 +615,11 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
             Mark as Sent
           </Button>
         )}
+        {canRecordPayment && canCancelInvoice(invoice) && (
+          <Button onClick={() => setCancelOpen(true)} variant="outlined" color="error" startIcon={<Close />} disabled={mayBeOutdated}>
+            Cancel Invoice
+          </Button>
+        )}
         {canRecordPayment && invoice && (invoice.status === 'Sent' || invoice.status === 'Overdue') && (
           <Button
             onClick={() => setMarkPaidOpen(true)}
@@ -674,6 +682,15 @@ const InvoiceDetail: React.FC<InvoiceDetailProps> = ({
         onRecorded={handlePaymentRecorded}
         onConflict={() => { onInvoiceUpdate(); reloadInvoice(invoice.id); }}
       />
+
+      {cancelOpen && (
+        <CancelInvoiceDialog
+          invoice={invoice}
+          onClose={() => setCancelOpen(false)}
+          onCancelled={() => { setCancelOpen(false); showChange(invoice.id, `Invoice ${invoice.invoice_number} is cancelled.`); }}
+          onRefused={() => { onInvoiceUpdate(); reloadInvoice(invoice.id); }}
+        />
+      )}
 
       {sendWindow && (
         <SendDocumentDialog
