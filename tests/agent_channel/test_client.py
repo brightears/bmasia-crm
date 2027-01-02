@@ -75,17 +75,17 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(bundle["schema"], "bmasia.agent-channel-fixtures.v1")
         self.assertEqual(bundle["environment"], "synthetic")
         self.assertEqual(bundle["generated_at"], NOW.isoformat())
-        self.assertEqual(len(entries), 12)
+        self.assertEqual(len(entries), 9)
         self.assertEqual(
             [entry["name"] for entry in bundle["reports"]],
             [
-                "theo-valid", "lyra-valid", "riff-valid", "nina-valid",
-                "theo-collision", "lyra-collision", "riff-collision", "nina-collision",
-                "theo-unverified", "lyra-unverified", "riff-unverified", "nina-unverified",
+                "theo-valid", "lyra-valid", "nina-valid",
+                "theo-collision", "lyra-collision", "nina-collision",
+                "theo-unverified", "lyra-unverified", "nina-unverified",
             ],
         )
 
-        for agent in ("theo", "lyra", "riff", "nina"):
+        for agent in ("theo", "lyra", "nina"):
             valid = entries[agent + "-valid"]
             collision = entries[agent + "-collision"]
             unverified = entries[agent + "-unverified"]
@@ -129,7 +129,6 @@ class FixtureTests(unittest.TestCase):
         })
         self.assertEqual(entries["theo-collision"]["report"]["changes"][0]["after"], "2026-09-15")
         self.assertEqual(entries["lyra-valid"]["report"]["changes"][0]["after"], "Synthetic manager")
-        self.assertEqual(entries["riff-valid"]["report"]["changes"][0]["after"], "high")
         self.assertEqual(entries["nina-valid"]["report"]["changes"][0]["after"], "Synthetic relaxed evening")
 
     def test_private_new_directory_and_canonical_report_files(self):

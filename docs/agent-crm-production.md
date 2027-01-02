@@ -8,10 +8,10 @@ unchanged: approved print-light layout, no signature/stamp artwork.
 
 - Vera private collector accepts actual source snapshots and explicit,
   field-scoped correction intents through a local Unix socket.
-- A fixed, credential-free supervisor exports Theo/Lyra activity ledgers,
-  Riff queue metadata and Nina workstream hash/mtime every five minutes. Each
-  exporter runs under its own exact Linux UID. These are local observations,
-  not a complete business inventory or proof of completed customer work.
+- A fixed, credential-free supervisor exports Theo/Lyra activity ledgers and
+  Nina workstream hash/mtime every five minutes. Each exporter runs under its
+  own exact Linux UID. These are local observations, not a complete business
+  inventory or proof of completed customer work.
 - Cara and BMAsia Sales have pure metadata-only local exporters. They do not
   trigger source scans, send messages, mutate a source, or call a provider.
   A Vera task heartbeat imports them while the Mac and Codex are available.
@@ -58,8 +58,8 @@ are held. Interrupted/uncertain writes are not automatically replayed.
 
 Allowed routine metadata: Theo contact title/department/last-contact and
 opportunity qualification/nonterminal stage/dates; Lyra and Cara contact
-metadata; Sales opportunity metadata; Riff ticket priority/nonterminal status;
-Nina zone notes. Actual schemas remain authoritative. No record creation,
+metadata; Sales opportunity metadata; Nina zone notes. No source may change
+tickets. Actual schemas remain authoritative. No record creation,
 deletion, identity re-binding, contacts/email addresses, pricing, currencies,
 banking, contract/invoice/quote changes, terminal outcomes or customer sends
 are authorized by this lane. Existing owner approvals still apply where
@@ -88,9 +88,9 @@ means the named source store was fully enumerated, not the CRM or all agent
 work. Native stores explicitly retain `agent_inventory_complete=false` and
 `legacy_baseline_complete=false`. Unbound and failed rows remain visible and
 cannot become CRM changes. Cara attention cases do not imply contact edits;
-Riff queue completion does not imply ticket resolution; Nina prose is not
-parsed into verified customer facts. Partial snapshots preserve prior rows
-without silently declaring them current; old observations expire after 30 days.
+Nina prose is not parsed into verified customer facts. Partial snapshots
+preserve prior rows without silently declaring them current; old observations
+expire after 30 days.
 Correction receipts remain private durable audit records (no raw mail bodies).
 
 Operator checks: exact three `vera-agent-production-*.service` units, their
@@ -100,6 +100,13 @@ outbox overload is rejected rather than dropped. No model is invoked on an
 unchanged source export.
 
 ## Deployment and rollback
+
+The collector looks up every account in `ACCOUNTS` when it starts, and the
+source supervisor looks up each source's account on every pass. If an agent is
+retired, install a release without it before its Linux account is deleted; one
+missing account stops collection for every source. Riff (`riff_ai`, UID 1007) was retired on 2 December 2026 and its
+account deleted on 26 December 2026. Release `20260914-v1` still lists it and
+can no longer start, so it is not a rollback target.
 
 Install tested code under root-owned versioned
 `/usr/local/lib/bmasia-agent-production/releases/`, switch `current`, install

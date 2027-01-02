@@ -13,8 +13,13 @@ reports. The server obtains Linux `SO_PEERCRED` before reading the payload:
 | --- | --- | --- |
 | Theo | theo_ai | 1008 |
 | Lyra | bmasia | 1000 |
-| Riff | riff_ai | 1007 |
 | Nina | nina | 1004 |
+
+Riff (`riff_ai`, UID 1007) was retired on 2 December 2026 and its account
+deleted on 26 December 2026. The collector looks up every listed account when
+it starts, so a release that still lists Riff cannot start. The core
+`agent_shadow.py` keeps `riff` in `REPORTERS` on purpose: stored test history
+names it, and the status report fails without it.
 
 These are OS-account identities, not process/model/person attestation. Lyra's
 existing `bmasia` operator account has sudo authority and is part of the trusted
@@ -82,7 +87,7 @@ sudo -n -u vera_ai /usr/bin/python3 -I -B /opt/vera-hermes/deploy/agent-shadow/c
 ```
 
 Repeat the exact valid report for replay; submit its collision and unverified
-variants. Check all four real UIDs, raw-socket impersonation rejection, unknown
+variants. Check all three real UIDs, raw-socket impersonation rejection, unknown
 UID rejection, and replay after restarting only the new unit. Record receipts,
 file modes, unit sandbox settings and unchanged existing-service PIDs. Do not
 mark live agent reporting connected merely from these tests.

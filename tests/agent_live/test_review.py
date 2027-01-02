@@ -129,7 +129,8 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(len(result["results"]), 4)
         self.assertEqual(result["coverage"]["cara"], "operator_import_observed")
         self.assertEqual(result["coverage"]["theo"], "operator_import_held")
-        self.assertEqual(result["coverage"]["riff"], "no_live_observation")
+        self.assertEqual(result["coverage"]["nina"], "no_live_observation")
+        self.assertNotIn("riff", result["coverage"])
 
     def test_actual_extractor_document_shape_accepts_imported_at_without_observed_at(self):
         observations, snapshots = documents()

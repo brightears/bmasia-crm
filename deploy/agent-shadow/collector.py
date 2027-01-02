@@ -27,8 +27,8 @@ import uuid
 
 MAX_REQUEST = 32768
 MAX_RESPONSE = 131072
-UID_AGENT = {1008: "theo", 1000: "lyra", 1007: "riff", 1004: "nina"}
-UID_ACCOUNT = {1008: "theo_ai", 1000: "bmasia", 1007: "riff_ai", 1004: "nina"}
+UID_AGENT = {1008: "theo", 1000: "lyra", 1004: "nina"}
+UID_ACCOUNT = {1008: "theo_ai", 1000: "bmasia", 1004: "nina"}
 CONFIG_KEYS = {"schema", "environment", "socket_path", "state_directory", "fixture_registry", "core_path"}
 SAFE_FLAGS = {"customer_record_mutation": False, "customer_outbound": False,
               "model_invoked": False, "crm_writes": 0, "network_egress": False}

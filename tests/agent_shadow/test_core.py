@@ -172,6 +172,8 @@ class CoreTests(unittest.TestCase):
             summary = ledger.report(NOW)
             self.assertTrue(summary["no_data"])
             self.assertIsNone(summary["healthy"])
+            # Riff is retired, but stored test history names it: without it the
+            # core cannot report on the existing ledger.
             self.assertEqual(set(summary["agents"]), {"theo", "lyra", "riff", "nina"})
             link = os.path.join(tmp, "link.sqlite")
             os.symlink(path, link)

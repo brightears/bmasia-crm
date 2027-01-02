@@ -116,10 +116,13 @@ class CollectorTestCase(unittest.TestCase):
 
 
 class ProcessingTests(CollectorTestCase):
-    def test_all_four_uids_accept_replay_collide_and_leave_unverified(self):
+    def test_all_uids_accept_replay_collide_and_leave_unverified(self):
         uid_by_agent = {agent: uid for uid, agent in COLLECTOR.UID_AGENT.items()}
         now = self.generated_at + dt.timedelta(minutes=1)
-        for agent in ("theo", "lyra", "riff", "nina"):
+        self.assertEqual(uid_by_agent, {"theo": 1008, "lyra": 1000, "nina": 1004})
+        # Accounts are looked up at start; one that no longer exists stops the service.
+        self.assertEqual(set(COLLECTOR.UID_ACCOUNT), set(COLLECTOR.UID_AGENT))
+        for agent in uid_by_agent:
             with self.subTest(agent=agent):
                 uid = uid_by_agent[agent]
                 accepted = self.collector.process(
@@ -161,6 +164,9 @@ class ProcessingTests(CollectorTestCase):
             self.collector.process(report, 1000, "spoof", now)
         with self.assertRaisesRegex(ValueError, "source_uid_not_allowed"):
             self.collector.process(report, 65534, "unknown", now)
+        # 1007 was Riff, retired in December 2026.
+        with self.assertRaisesRegex(ValueError, "source_uid_not_allowed"):
+            self.collector.process({**report, "reporter": "riff"}, 1007, "retired", now)
 
 
 class HandlerBoundaryTests(CollectorTestCase):
@@ -223,7 +229,7 @@ class HandlerBoundaryTests(CollectorTestCase):
             with self.subTest(reason=reason, index=index):
                 connection = FakeConnection(incoming)
                 with mock.patch.object(
-                    COLLECTOR, "peer_identity", return_value=(123, 1007, 456),
+                    COLLECTOR, "peer_identity", return_value=(123, 1004, 456),
                 ):
                     self.collector.handle(connection)
                 response = connection.response()
@@ -232,7 +238,7 @@ class HandlerBoundaryTests(CollectorTestCase):
                 self.assertEqual(connection.timeouts[0], 0.2)
                 self.assertTrue(all(0 < timeout <= 0.2 for timeout in connection.timeouts))
 
-        healthy = self.handle(self.entries["riff-valid"]["report"], 1007)
+        healthy = self.handle(self.entries["nina-valid"]["report"], 1004)
         self.assertEqual(healthy["outcome"], "accepted")
         self.assertEqual(self.audit_counts(), (4, 1))
 
