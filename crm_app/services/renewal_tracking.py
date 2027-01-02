@@ -77,7 +77,10 @@ def _agent_refusal(user, fields):
 
 
 def clean(body, today):
-    """{field: date, None or text} for the fields in ``body``."""
+    """{field: date, None or text} for the fields in ``body``.
+
+    A refused date also names its ``field`` and ``problem``: the page words them for people, next to the field.
+    """
     values = {}
     for name in DATE_FIELDS:
         if name not in body:
@@ -91,11 +94,11 @@ def clean(body, today):
         except ValueError:
             value = None
         if value is None:
-            raise bad(f'{name} must be a date like 2027-01-31')
+            raise bad(f'{name} must be a date like 2027-01-31', field=name, problem='not_a_date')
         if value < EARLIEST:
-            raise bad(f'{name} is too long ago')
+            raise bad(f'{name} is too long ago', field=name, problem='too_early')
         if name in CONTACT_DATES and value > today:
-            raise bad(f'{name} is in the future; only what was sent is noted')
+            raise bad(f'{name} is in the future; only what was sent is noted', field=name, problem='future')
         values[name] = value
     if 'remark' in body:
         values['remark'] = text_field(body, 'remark', REMARK_MAX)
@@ -129,9 +132,10 @@ def check_order(result):
         if value is None:
             continue
         if index and result[FOLLOWUPS[index - 1]] is None:
-            raise ServiceError(422, 'gap', f'{LABELS[name]} needs the date of {LABELS[FOLLOWUPS[index - 1]]} first')
+            raise ServiceError(422, 'gap', f'{LABELS[name]} needs the date of {LABELS[FOLLOWUPS[index - 1]]} first',
+                               field=name)
         if previous and value < previous:
-            raise ServiceError(422, 'order', f'{LABELS[name]} is before {LABELS[FOLLOWUPS[index - 1]]}')
+            raise ServiceError(422, 'order', f'{LABELS[name]} is before {LABELS[FOLLOWUPS[index - 1]]}', field=name)
         previous = value
 
 

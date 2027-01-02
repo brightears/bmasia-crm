@@ -53,6 +53,15 @@ test.each(forms)('a %s whose dates run backwards is not saved', async (_name, fo
   expect(api[method]).not.toHaveBeenCalled();
 });
 
+test('a contract that starts in the year 6 is not saved', async () => {
+  render(<MemoryRouter><ContractForm open mode="edit" contract={{ ...contract, end_date: '2027-12-31' }} onClose={onClose} onSave={jest.fn()} /></MemoryRouter>);
+  const button = await screen.findByRole('button', { name: /^Update Contract/ });
+  fireEvent.change(screen.getByRole('group', { name: /^Start Date/ }).parentElement!.querySelector('input')!, { target: { value: '12 Mar 0006' } });
+  fireEvent.click(button);
+  expect(await screen.findByText(/one is incomplete or has a wrong year/)).toBeInTheDocument();
+  expect(api.updateContract).not.toHaveBeenCalled();
+});
+
 test.each(forms)('a changed %s form asks before it closes, an unchanged one does not', async (_name, form) => {
   render(<MemoryRouter>{form}</MemoryRouter>);
   const cancel = await screen.findByRole('button', { name: 'Cancel' });

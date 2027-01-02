@@ -392,6 +392,9 @@ BMAsia Music Team`;
           </Typography>
         </Box>
 
+        {/* Above the recipients, so nobody has to scroll to see who the email comes from */}
+        {open && <MailSender sx={{ mb: 2 }} />}
+
         {/* To Recipients */}
         <Box sx={{ mb: 2 }}>
           <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 600 }}>
@@ -534,9 +537,6 @@ BMAsia Music Team`;
           />
         </Box>
         </>)}
-
-        {/* Info note */}
-        {open && <MailSender sx={{ mt: 2 }} />}
       </DialogContent>
 
       <Divider />

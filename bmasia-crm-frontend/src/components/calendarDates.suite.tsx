@@ -117,7 +117,7 @@ export const describeCalendarDates = (zone: string) => {
 
     test('contract', async () => {
       render(<ContractForm open mode="edit" contract={contract} onClose={noop} onSave={noop} />);
-      expect(dateInputs('Start Date')[0]).toHaveValue('11/01/2026');
+      expect(dateInputs('Start Date')[0]).toHaveValue('01 Nov 2026');
       expect(await saved(/^Update Contract/, 'updateContract')).toMatchObject({ start_date: '2026-11-01', end_date: '2027-10-31' });
     });
 
@@ -165,9 +165,9 @@ export const describeCalendarDates = (zone: string) => {
 
     test('contract start and end', async () => {
       render(<ContractForm open mode="edit" contract={{ ...contract, start_date: null, end_date: null }} onClose={noop} onSave={noop} />);
-      typeDate('Start Date', '11/01/2026');
-      expect(dateInputs('End Date')[0]).toHaveValue('10/31/2027'); // 12 months, last day included
-      typeDate('End Date', '11/15/2027');
+      typeDate('Start Date', '1 Nov 2026');
+      expect(dateInputs('End Date')[0]).toHaveValue('31 Oct 2027'); // 12 months, last day included
+      typeDate('End Date', '15 Nov 2027');
       expect(await saved(/^Update Contract/, 'updateContract')).toMatchObject({ start_date: '2026-11-01', end_date: '2027-11-15' });
     });
 
