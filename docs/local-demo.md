@@ -14,7 +14,11 @@ REACT_APP_API_URL=http://127.0.0.1:8124 PORT=3124 npm start
 ```
 
 There is one login per role: `demo.admin`, `demo.sales`, `demo.finance`, `demo.tech` and `demo.music`. Their password is
-made up on each run and written to `.demo/logins.txt`.
+made up on each run and written to `.demo/logins.txt`. Set `CRM_DEMO_PASSWORD` to keep the same one.
+
+For a training session add `--training`: ten practice clients whose term ends this month, with renewals in every state,
+invoices, two open deals and a technical case. All other renewals are kept out of this month. Build or start the
+frontend with `REACT_APP_PRACTICE_COPY=true` to put a red "PRACTICE COPY" frame around every page.
 
 To start again, stop the backend, delete the `.demo/` folder and run the seed command once more.
 

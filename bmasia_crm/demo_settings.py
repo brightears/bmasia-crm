@@ -31,7 +31,7 @@ os.environ['GOOGLE_CAPTURE_ENABLED'] = 'False'
 os.environ['GOOGLE_CAPTURE_CREDENTIALS_MODE'] = 'off'
 
 from .settings import *  # noqa: E402,F401,F403
-from .settings import BASE_DIR, REST_FRAMEWORK  # noqa: E402
+from .settings import BASE_DIR, INSTALLED_APPS, REST_FRAMEWORK  # noqa: E402
 
 LOCAL_DEMO = True
 DEBUG = True
@@ -45,8 +45,9 @@ DATABASES = {'default': {
     'NAME': DEMO_DIR / 'demo.sqlite3',
     'OPTIONS': {'timeout': 20},
 }}
-# Some old migrations contain PostgreSQL-only SQL: build the tables from the models instead.
-MIGRATION_MODULES = {'crm_app': None, 'mail_capture': None, 'agent_inbox': None}
+# Some old migrations contain PostgreSQL-only SQL: build the tables from the models instead. Worked out for every
+# app in this repository, because an app that keeps its migrations cannot depend on one that has none.
+MIGRATION_MODULES = {app: None for app in INSTALLED_APPS if (Path(BASE_DIR) / app / 'migrations').is_dir()}
 
 CORS_ALLOW_ALL_ORIGINS = True
 # Scripts that walk every page as every role pass the hourly limits meant for real users.
@@ -72,9 +73,9 @@ def _mail_to_files():
 
 
 def _stay_on_this_machine():
-    real_connect = socket.socket.connect
+    real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
 
-    def connect(self, address):
+    def refuse_other_machines(self, address):
         if self.family in (socket.AF_INET, socket.AF_INET6):
             host = str(address[0]).split('%', 1)[0]
             try:
@@ -83,9 +84,16 @@ def _stay_on_this_machine():
                 local = host == 'localhost'
             if not local:
                 raise ConnectionRefusedError(f'The local demo copy does not connect to {host}.')
+
+    def connect(self, address):
+        refuse_other_machines(self, address)
         return real_connect(self, address)
 
-    socket.socket.connect = connect
+    def connect_ex(self, address):
+        refuse_other_machines(self, address)
+        return real_connect_ex(self, address)
+
+    socket.socket.connect, socket.socket.connect_ex = connect, connect_ex
 
 
 _mail_to_files()

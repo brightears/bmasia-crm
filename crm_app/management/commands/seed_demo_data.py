@@ -3,6 +3,7 @@
 Refuses to run unless the process uses ``bmasia_crm.demo_settings`` and a SQLite file in the
 demo folder. Every name, address and price here is made up. See docs/local-demo.md.
 """
+import os
 import random
 import secrets
 from datetime import date, datetime, time, timedelta
@@ -53,6 +54,21 @@ PEOPLE = ['Anna Archer', 'Ben Bennett', 'Chai Duangjai', 'Dara Evans', 'สม�
 TITLES = ['General Manager', 'Director of Marketing', 'IT Manager', 'Finance Manager', 'Operations Manager', '']
 ZONE_NAMES = ['Lobby', 'Restaurant', 'Pool Bar', 'Spa', 'Gym', 'Ballroom', 'ห้องอาหารริมสระ', 'Rooftop']
 
+# The clients for a training session (--training). Each has a term that ends this month and its renewal in one state:
+# (name, industry, city, product, zones, price per zone, day the term ends, state of the renewal).
+TRAINING = [
+    ('Moonfish Hotel (Practice)', 'Hotels', 'Bangkok', 'soundtrack', 4, 15600, 24, 'not started'),
+    ('Paper Kite Cafe (Practice)', 'Cafes', 'Chiang Mai', 'beatbreeze', 2, 12000, 26, 'not started'),
+    ('Tin Drum Kitchen (Practice)', 'Restaurants', 'Hong Kong', 'soundtrack', 3, 420, 28, 'not started'),
+    ('Blue Umbrella Resort (Practice)', 'Hotels', 'Phuket', 'soundtrack', 6, 15600, 20, 'drafted'),
+    ('Silver Spoon Bistro (Practice)', 'Restaurants', 'Bangkok', 'beatbreeze', 2, 12000, 18, 'sent'),
+    ('Night Kite Gym (Practice)', 'Gyms', 'Bangkok', 'soundtrack', 3, 15600, 15, 'signed'),
+    ('Glass Garden Spa (Practice)', 'Spas', 'Hua Hin', 'beatbreeze', 2, 12000, 14, 'invoiced'),
+    ('Copper Kettle Hotel (Practice)', 'Hotels', 'Phuket', 'soundtrack', 5, 15600, 12, 'overdue'),
+    ('Velvet Owl Bar (Practice)', 'Bars', 'Bangkok', 'beatbreeze', 1, 18000, 10, 'paid'),
+    ('Red Lantern Mall (Practice)', 'Malls', 'Bangkok', 'soundtrack', 4, 15600, 16, 'cancelled'),
+]
+
 
 def refuse_unless_local():
     """Only a demo_settings process with its own SQLite file may be filled."""
@@ -69,6 +85,8 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--companies', type=int, default=300)
+        parser.add_argument('--training', action='store_true',
+                            help='Add the practice clients: terms that end this month, with renewals in every state.')
 
     def handle(self, *args, **options):
         refuse_unless_local()
@@ -77,6 +95,7 @@ class Command(BaseCommand):
             raise CommandError('The demo database already has companies. Delete its folder to start again.')
         self.rng = random.Random(7)
         self.today = timezone.localdate()
+        self.for_training = options['training']
         with transaction.atomic():
             self.users()
             self.companies(max(options['companies'], len(SPECIAL)))
@@ -85,6 +104,8 @@ class Command(BaseCommand):
             self.knowledge()
             self.marketing()
             self.review_queue()
+            if self.for_training:
+                self.training()
         self.stdout.write(self.style.SUCCESS(
             f'{m.Company.objects.count()} companies, {m.Contract.objects.count()} contracts, '
             f'{m.Zone.objects.count()} zones. Sign-ins: {settings.DEMO_DIR / "logins.txt"}'))
@@ -96,7 +117,8 @@ class Command(BaseCommand):
 
     # -- people and companies --------------------------------------------------------------
     def users(self):
-        password = secrets.token_urlsafe(12)
+        # The practice copy keeps one password across resets; otherwise a new one is made up each time.
+        password = os.environ.get('CRM_DEMO_PASSWORD') or secrets.token_urlsafe(12)
         self.by_role = {}
         for key, role, first, last in ROLES:
             user = m.User(username=f'demo.{key}', role=role, first_name=first, last_name=last,
@@ -161,6 +183,9 @@ class Command(BaseCommand):
             status = 'Active' if i < 8 else statuses[i % len(statuses)]
             if status == 'Expired':
                 start -= timedelta(days=365)
+            end = start + timedelta(days=364)
+            if self.for_training and (end.year, end.month) == (today.year, today.month):
+                start += timedelta(days=45)  # keep this month's renewal list to the practice clients
             contract = m.Contract.objects.create(
                 company=company, contract_number=f'{region}-CT{start:%y}9{i:03d}', status=status, start_date=start,
                 end_date=start + timedelta(days=364), value=rate * zones, currency=currency,
@@ -331,3 +356,92 @@ class Command(BaseCommand):
                 company=company, target_collection='company', target_id=str(company.pk), kind='field_update',
                 patch={'phone': f'+66 2 111 000{n}'}, proposer=self.by_role['Admin'], proposer_username='demo.agent',
                 proposer_kind='agent', proposed_via='rest', fingerprint=f'demo-{n}', expires_at=self.at(30))
+
+    # -- training --------------------------------------------------------------------------
+    def training(self):
+        """Practice clients with a term that ends this month and a renewal in every state."""
+        for n, (name, industry, city, platform, zones, price, end_day, state) in enumerate(TRAINING):
+            hong_kong = city == 'Hong Kong'
+            entity, currency, region = (HK, 'USD', 'HK') if hong_kong else (TH, 'THB', 'TH')
+            self.terms = {'currency': currency, 'billing_entity': entity, 'tax_rate': Decimal('0' if hong_kong else '7')}
+            self.product = 'Beat Breeze' if platform == 'beatbreeze' else 'Soundtrack Your Brand'
+            company = m.Company.objects.create(
+                name=name, industry=industry, country='Hong Kong' if hong_kong else 'Thailand', city=city,
+                contracted_product=platform, contracted_zone_count=zones, music_zone_count=zones, location_count=1,
+                billing_entity=entity, address_line1=f'{n + 1} Practice Road', phone=f'+66 2 999 {n:04d}',
+                email=f'practice{n}@example.com')
+            self.contact = m.Contact.objects.create(
+                company=company, name=PEOPLE[n % 4], email=f'practice.contact{n}@example.com', title='General Manager',
+                is_primary=True, contact_type='Primary', preferred_language='en')
+            zone_rows = [m.Zone.objects.create(
+                company=company, name=ZONE_NAMES[k], platform=platform, status='offline' if n == 0 and k == 2 else 'online',
+                device_name=f'PRACTICE-{n}-{k}', last_seen_online=self.at(-1)) for k in range(zones)]
+
+            end = self.today.replace(day=end_day)
+            start = end.replace(year=end.year - 1) + timedelta(days=1)
+            old = self.term(company, zone_rows, start, end, price, contract_number=f'{region}-CT{start:%y}8{n:02d}',
+                            status={'cancelled': 'Cancelled'}.get(state, 'Active'), lifecycle_type='new')
+            if state in ('not started', 'cancelled'):
+                continue
+            renewal_status = {'drafted': 'Draft', 'sent': 'Sent'}.get(state, 'Active')
+            sent = self.today - timedelta(days=9)
+            renewal = self.term(
+                company, zone_rows, end + timedelta(days=1), end.replace(year=end.year + 1), price, status=renewal_status,
+                lifecycle_type='renewal', renewed_from=old, sent_date=None if state == 'drafted' else sent,
+                signed_date=self.today - timedelta(days=3) if renewal_status == 'Active' else None)
+            if renewal_status == 'Active':
+                old.status = 'Renewed'
+                old.save()
+                old.contract_zones.update(is_active=False, end_date=end)
+                self.invoice(renewal, f'{region}-IV{self.today:%y}8{n:02d}', state)
+        self.training_extras()
+
+    def term(self, company, zone_rows, start, end, price, **extra):
+        value = Decimal(price) * len(zone_rows)
+        platform = zone_rows[0].platform
+        contract = m.Contract.objects.create(
+            company=company, start_date=start, end_date=end, value=value, payment_terms='Net 30',
+            service_type='beat_breeze_yearly' if platform == 'beatbreeze' else 'soundtrack_unlimited_yearly',
+            customer_contact_name=self.contact.name, customer_contact_email=self.contact.email, **self.terms, **extra)
+        m.ContractLineItem.objects.create(
+            contract=contract, product_service=self.product, description='12 months', quantity=len(zone_rows),
+            unit_price=Decimal(price), line_total=value, tax_rate=self.terms['tax_rate'])
+        for k, zone in enumerate(zone_rows):
+            m.ContractServiceLocation.objects.create(contract=contract, location_name=zone.name, platform=platform, sort_order=k)
+            if contract.status in ('Active', 'Cancelled'):
+                m.ContractZone.objects.create(contract=contract, zone=zone, start_date=start,
+                                              is_active=contract.status == 'Active')
+        return contract
+
+    def invoice(self, contract, number, state):
+        status = {'signed': 'Draft', 'invoiced': 'Sent', 'overdue': 'Overdue', 'paid': 'Paid'}[state]
+        issue = self.today - timedelta(days=40 if state == 'overdue' else 6)
+        net, line = contract.value, contract.line_items.get()
+        tax = (net * contract.tax_rate / 100).quantize(Decimal('0.01'))
+        invoice = m.Invoice.objects.create(
+            company=contract.company, contract=contract, invoice_number=number, status=status, issue_date=issue,
+            due_date=issue + timedelta(days=30), amount=net, tax_amount=tax, total_amount=net + tax,
+            currency=contract.currency, billing_entity=contract.billing_entity,
+            paid_date=self.today - timedelta(days=1) if status == 'Paid' else None)
+        m.InvoiceLineItem.objects.create(
+            invoice=invoice, product_service=line.product_service, description=line.description, quantity=line.quantity,
+            unit_price=line.unit_price, line_total=net, tax_rate=contract.tax_rate)
+
+    def training_extras(self):
+        """An open technical case, an open deal and a follow-up task on the practice clients."""
+        hotel = m.Company.objects.get(name=TRAINING[0][0])
+        sales, tech = self.by_role['Sales'], self.by_role['Tech']
+        m.Ticket.objects.create(
+            company=hotel, contact=hotel.contacts.first(), zone=hotel.zones.get(status='offline'), status='assigned',
+            subject='No music at the pool bar', description='The pool bar player shows offline since this morning.',
+            priority='high', category='technical', created_by=sales, assigned_to=tech, due_date=self.at(1))
+        for company_name, stage, value in [(TRAINING[0][0], 'Quotation Sent', 31200), (TRAINING[1][0], 'Contacted', 12000)]:
+            company = m.Company.objects.get(name=company_name)
+            m.Opportunity.objects.create(
+                company=company, name=f'{company_name}: extra zones', stage=stage, expected_value=Decimal(value), probability=50,
+                owner=sales, service_type=company.contracted_product, lead_source='Referral',
+                expected_close_date=self.today + timedelta(days=30), follow_up_date=self.today + timedelta(days=3))
+        bistro = m.Company.objects.get(name=TRAINING[4][0])
+        m.Task.objects.create(
+            company=bistro, related_contact=bistro.contacts.first(), created_by=sales, assigned_to=sales, task_type='Call',
+            title='Ask if the renewal contract arrived', priority='High', due_date=self.at(1), status='To Do')
