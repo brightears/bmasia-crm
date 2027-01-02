@@ -9,6 +9,7 @@ from django.contrib.admin.sites import AdminSite
 from django.core.mail import EmailMultiAlternatives
 from django.db import connection, transaction
 from django.http import HttpResponse
+from django.urls import get_resolver
 from rest_framework.test import APIClient
 
 from crm_app.models import (
@@ -41,6 +42,8 @@ def company(db):
 
 @pytest.fixture
 def pdf(monkeypatch):
+    # The router reads the PDF route off the real method: load the URLs before it is replaced.
+    get_resolver().url_patterns
     monkeypatch.setattr(ContractViewSet, 'pdf', lambda self, request, pk=None: HttpResponse(b'%PDF-synthetic'))
 
 
@@ -190,6 +193,24 @@ def test_a_contract_has_one_renewal(api, company, status, answer):
         # A pair that exists already stays editable.
         assert api.patch(f'/api/v1/contracts/{first.pk}/', {'notes': 'Called', 'renewed_from': str(old.pk)},
                          format='json').status_code == 200
+
+
+@pytest.mark.parametrize('kind, answer', [('addon', 200), ('renewal', 400), ('', 400)])
+def test_an_addon_does_not_block_linking_the_renewal(api, company, kind, answer):
+    old = contract(company, 'Active', 2026)
+    extra = contract(company, 'Active', 2027, renewed_from=old)
+    Contract.objects.filter(pk=extra.pk).update(lifecycle_type=kind)
+    response = link(api, contract(company, 'Draft', 2027), old)
+    assert response.status_code == answer, response.data
+
+
+@pytest.mark.parametrize('kind, answer', [('addon', 201), ('renewal', 409), ('', 409)])
+def test_an_addon_does_not_block_duplicate_for_renewal(api, company, kind, answer):
+    old = contract(company, 'Active', 2026)
+    extra = contract(company, 'Active', 2027, renewed_from=old)
+    Contract.objects.filter(pk=extra.pk).update(lifecycle_type=kind)
+    response = api.post(f'/api/v1/contracts/{old.pk}/duplicate_for_renewal/')
+    assert response.status_code == answer, response.data
 
 
 # --- 4. the receipt ----------------------------------------------------------------------------------

@@ -384,6 +384,8 @@ export interface Contract {
   renewal_notice_date?: string;
   send_renewal_reminders?: boolean;
   renewed_from?: string | null;
+  /** 'addon' is linked through renewed_from too, but is not the renewal. */
+  lifecycle_type?: string;
   renewed_from_contract_number?: string;
   renewal_count?: number;
   days_until_expiry: number;

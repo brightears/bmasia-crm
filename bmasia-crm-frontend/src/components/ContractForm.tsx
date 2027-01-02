@@ -294,7 +294,7 @@ const ContractForm: React.FC<ContractFormProps> = ({
   const ownStart = formData.start_date && !Number.isNaN(formData.start_date.getTime()) ? formatCalendarDate(formData.start_date) : null;
   const startsTooLate = (c: Contract) => Boolean(ownStart && c.start_date && c.start_date >= ownStart);
   const renewedByAnother = (c: Contract) => Boolean(companyContracts?.contracts
-    .some(d => d.renewed_from === c.id && d.id !== contract?.id && d.status !== 'Cancelled'));
+    .some(d => d.renewed_from === c.id && d.id !== contract?.id && d.status !== 'Cancelled' && d.lifecycle_type !== 'addon'));
   // The server refuses the same ones (ContractSerializer._check_previous_contract).
   const previousContracts = (companyContracts?.contracts || []).filter(c => c.id === formData.renewed_from
     || (c.id !== contract?.id && c.status !== 'Cancelled' && !startsTooLate(c) && !renewedByAnother(c)));

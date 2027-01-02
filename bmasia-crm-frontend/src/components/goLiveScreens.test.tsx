@@ -242,6 +242,16 @@ describe('the contract form', () => {
     expect(options).toEqual(['None, this is not a renewal', 'HK-CT26001', 'HK-CT26006']);
   });
 
+  it('lists a contract that only has an add-on', async () => {
+    const addon = contract({ id: 'c-8', contract_number: 'HK-CT26008', status: 'Active', renewed_from: 'c-1', lifecycle_type: 'addon' });
+    api.getContracts.mockResolvedValue({ results: [old, contract(), addon] });
+    show();
+    const select = await screen.findByRole('combobox', { name: /Previous Contract/ });
+    await waitFor(() => expect(select).not.toHaveAttribute('aria-disabled', 'true'));
+    fireEvent.mouseDown(select);
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: /HK-CT26001/ })).toBeInTheDocument();
+  });
+
   it('says so when the linked contract does not start earlier', async () => {
     api.getContracts.mockResolvedValue({ results: [{ ...old, start_date: '2027-01-01' }] });
     show({ renewed_from: 'c-1' });

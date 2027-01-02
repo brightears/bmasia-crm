@@ -1089,7 +1089,9 @@ class ContractSerializer(serializers.ModelSerializer):
                 f'({start.isoformat()}), so it cannot be the previous contract.')})
         if same_link:
             return
-        other = Contract.objects.filter(renewed_from=previous, company=company).exclude(status='Cancelled')
+        # An add-on is linked the same way but is not the renewal (as on the Renewals page).
+        other = (Contract.objects.filter(renewed_from=previous, company=company)
+                 .exclude(status='Cancelled').exclude(lifecycle_type='addon'))
         if self.instance is not None:
             other = other.exclude(pk=self.instance.pk)
         other = other.order_by('created_at').first()

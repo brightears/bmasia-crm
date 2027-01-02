@@ -1519,9 +1519,9 @@ class ContractViewSet(BaseModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST)
 
             # The original no longer leaves Active at draft time, so refuse a second
-            # in-flight renewal instead of stacking duplicate drafts.
+            # in-flight renewal instead of stacking duplicate drafts. An add-on is not a renewal.
             existing = (Contract.objects.filter(renewed_from=original, company_id=original.company_id)
-                        .filter(status__in=['Draft', 'Sent', 'Active'])
+                        .filter(status__in=['Draft', 'Sent', 'Active']).exclude(lifecycle_type='addon')
                         .order_by('created_at').first())
             if existing:
                 return Response({
