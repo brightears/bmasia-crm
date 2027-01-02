@@ -2788,4 +2788,11 @@ from case_routing.permissions import mcp_case_refusal as _case_refusal
 _sync_case_tools(mcp_server)
 
 
+# Renewals: the work list is a read and always there; noting follow-ups exists only while
+# RENEWAL_TRACKING_AGENT_WRITES_ENABLED is on.
+from crm_app.renewal_mcp_tools import sync as _sync_renewal_tools
+
+_sync_renewal_tools(mcp_server)
+
+
 logger.info("BMAsia CRM MCP tools registered successfully.")

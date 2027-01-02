@@ -782,6 +782,7 @@ ACTION_RULES = {
 VIEW_RULES = {
     'cara-touches': 'rule: Cara credential, switch', 'cara-care-summary': 'rule: Cara credential, switch',
     'cara-cases': 'rule: Cara credential, switch',
+    'renewal-tracking': 'rule: person on the website, version check',
     'auth_login': 'own-account', 'auth_refresh': 'own-account', 'auth_logout': 'own-account',
     'jwt_token_obtain_pair': 'own-account', 'jwt_token_refresh': 'own-account', 'jwt_token_verify': 'read',
     'api_token_auth': 'own-account',

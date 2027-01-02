@@ -1,4 +1,4 @@
-import type { RenewalRow, RenewalStateKey } from '../services/renewals';
+import type { RenewalRow, RenewalStateKey, RenewalTracking } from '../services/renewals';
 
 /**
  * Filtering, sorting, totals and CSV for the Renewals page. Display only: the renewal
@@ -291,6 +291,7 @@ export const CSV_HEADER = [
   'Needs attention',
   'Renewal contract',
   'Renewal status',
+  'Renewal contract sent',
   'Renewal link',
   'Renewal start',
   'Gap before renewal (days)',
@@ -303,7 +304,24 @@ export const CSV_HEADER = [
   'Billing entity',
   'Contract status',
   'Auto-renew',
+  'Auto-renewal reminder',
+  'Follow-up 1',
+  'Follow-up 2',
+  'Follow-up 3',
+  'Follow-up 4',
+  'Music off',
+  'Remark',
 ];
+
+/** The latest contact noted for a term: the highest follow-up, else the auto-renewal reminder. */
+export const lastContact = (t: RenewalTracking): { label: string; date: string } | null => {
+  const followUps = [t.followup_1_on, t.followup_2_on, t.followup_3_on, t.followup_4_on];
+  for (let n = followUps.length; n > 0; n -= 1) {
+    const date = followUps[n - 1];
+    if (date) return { label: `Follow-up ${n}`, date };
+  }
+  return t.reminder_sent_on ? { label: 'Reminder', date: t.reminder_sent_on } : null;
+};
 
 export function rowsToCsv(rows: RenewalRow[]): string {
   const lines = [CSV_HEADER.map(csvCell).join(',')];
@@ -331,6 +349,7 @@ export function rowsToCsv(rows: RenewalRow[]): string {
         r.renewal.attention_label,
         s?.contract_number,
         s?.status,
+        s?.sent_date,
         s?.link,
         s?.start_date,
         s?.gap_days,
@@ -343,6 +362,13 @@ export function rowsToCsv(rows: RenewalRow[]): string {
         r.entity ? ENTITY_NAMES[r.entity] : '',
         r.status,
         r.auto_renew,
+        r.tracking?.reminder_sent_on,
+        r.tracking?.followup_1_on,
+        r.tracking?.followup_2_on,
+        r.tracking?.followup_3_on,
+        r.tracking?.followup_4_on,
+        r.tracking?.music_off_on,
+        r.tracking?.remark,
       ]
         .map(csvCell)
         .join(',')

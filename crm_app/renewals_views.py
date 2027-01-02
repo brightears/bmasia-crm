@@ -1,4 +1,4 @@
-"""Read-only REST surface for the Renewals page (/renewals in the app).
+"""REST surface for the Renewals page (/renewals in the app).
 
 GET /api/v1/renewals/?year=2026&month=11[&entity=th|hk][&basis=funnel|calendar]
 GET /api/v1/renewals/?view=open&year=2026[&entity=th|hk][&basis=funnel|calendar]
@@ -6,9 +6,13 @@ GET /api/v1/renewals/?view=open&year=2026[&entity=th|hk][&basis=funnel|calendar]
 basis=funnel (default): the tab for month N holds terms ending from the last day
 of N-1 to the day before the last day of N, as the renewal funnel sheets do.
 
-Signed-in users only (the project default). It reads; it never writes. The
-Renewal Book endpoint and MCP tool are unchanged; each row here embeds the
-Renewal Book row for the term. See ``services/renewals_page_service.py``.
+PATCH /api/v1/renewals/<contract id>/tracking/ {"version": ..., "followup_1_on": "2027-01-05", "remark": ...}
+
+Signed-in users only (the project default). The list only reads. ``tracking`` notes the
+follow-up dates, the music-off date and the remark of one term, for a person signed in to the
+website; it changes no contract (``services/renewal_tracking.py``). The Renewal Book
+endpoint and MCP tool are unchanged; each row here embeds the Renewal Book row for the
+term. See ``services/renewals_page_service.py``.
 """
 import re
 
@@ -17,6 +21,11 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from agent_inbox.validation import ServiceError
+from crm_app.models import AuditLog
+from crm_app.permissions import PersonSignedInToWebsite
+from crm_app.services.mcp_audit import _client_ip
+from crm_app.services.renewal_tracking import save_tracking
 from crm_app.services.renewals_page_service import build_renewals_view
 
 
@@ -54,3 +63,29 @@ class RenewalsView(APIView):
             {'error': message, 'example': '/api/v1/renewals/?year=2026&month=11&entity=th'},
             status=status.HTTP_400_BAD_REQUEST,
         )
+
+
+class PersonNotesRenewals(PersonSignedInToWebsite):
+    message = 'Renewal notes are edited here by people signed in to the website; the agent has its own tool.'
+
+
+class RenewalTrackingView(APIView):
+    permission_classes = [PersonNotesRenewals]
+
+    def patch(self, request, contract_id):
+        def audit(changes, created):
+            AuditLog.objects.create(
+                user=request.user, action='CREATE' if created else 'UPDATE', model_name='RenewalTracking',
+                record_id=str(contract_id),
+                ip_address=_client_ip(request.META),
+                user_agent=request.META.get('HTTP_USER_AGENT', ''), changes=changes,
+                additional_data={'timestamp': timezone.now().isoformat(), 'view': 'RenewalTrackingView'},
+            )
+
+        if not isinstance(request.data, dict):
+            return Response({'detail': 'Body must be a JSON object', 'code': 'invalid'}, status=400)
+        try:
+            tracking, changed = save_tracking(request.user, contract_id, dict(request.data), by_agent=False, audit=audit)
+        except ServiceError as exc:
+            return Response(exc.body(), status=exc.status)
+        return Response({'contract_id': str(contract_id), 'changed': changed, 'tracking': tracking})

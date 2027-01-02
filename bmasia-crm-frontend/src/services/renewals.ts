@@ -1,7 +1,8 @@
 import { authApi } from './authService';
 
 /**
- * The Renewals page API (GET /api/v1/renewals/). Read-only.
+ * The Renewals page API (GET /api/v1/renewals/), and the follow-up dates and remark of a term
+ * (PATCH /api/v1/renewals/<contract>/tracking/), the only thing the page changes.
  * The renewal state of each row, the total it counts in and whether it counts in the
  * renewal rate are decided on the server (renewals_page_service.py); the page only shows them.
  */
@@ -61,6 +62,21 @@ export interface RenewalSuccessor {
   other_company: boolean;
 }
 
+/** What was noted about contact with the customer for a term. `version` goes back with a change. */
+export interface RenewalTracking {
+  reminder_sent_on: string | null;
+  followup_1_on: string | null;
+  followup_2_on: string | null;
+  followup_3_on: string | null;
+  followup_4_on: string | null;
+  music_off_on: string | null;
+  remark: string;
+  updated_at: string | null;
+  updated_by: string;
+  version: string;
+}
+export type RenewalTrackingField = Exclude<keyof RenewalTracking, 'updated_at' | 'updated_by' | 'version'>;
+
 export interface RenewalRow {
   // The Renewal Book row for the term (same fields as /contracts/renewal-book/, except the
   // book's own view of the renewal, which is under `book` and is not shown as the renewal).
@@ -105,6 +121,8 @@ export interface RenewalRow {
   never_activated: boolean;
   /** One of the 2025 placeholder terms (1 Jan - 31 Dec 2025): last year's record, never churn. */
   term_2025_placeholder: boolean;
+  /** Missing when the server is older than this page. */
+  tracking?: RenewalTracking;
   renewal: {
     state: RenewalStateKey;
     label: string;
@@ -177,4 +195,17 @@ export async function getRenewals(query: RenewalsQuery): Promise<RenewalsRespons
   if (query.basis === 'calendar') params.basis = 'calendar';
   const response = await authApi.get<RenewalsResponse>('/renewals/', { params });
   return response.data;
+}
+
+/** Saves the given fields; the others stay. Returns what is stored now. */
+export async function saveRenewalTracking(
+  contractId: string,
+  version: string,
+  changes: Partial<Record<RenewalTrackingField, string | null>>
+): Promise<RenewalTracking> {
+  const response = await authApi.patch<{ tracking: RenewalTracking }>(`/renewals/${contractId}/tracking/`, {
+    version,
+    ...changes,
+  });
+  return response.data.tracking;
 }

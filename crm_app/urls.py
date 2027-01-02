@@ -12,7 +12,7 @@ from .cara_care_writes import CaraCareSummaryView, CaraTouchCreateView
 from .cara_cases import CaraCasesView
 from .music_assistant_api import COLLECTIONS, MusicAssistantCapabilitiesView, MusicAssistantCollectionView
 from .timeline_views import CompanyTimelineView
-from .renewals_views import RenewalsView
+from .renewals_views import RenewalsView, RenewalTrackingView
 from .sales_overview_views import SalesDealsView, SalesOverviewView
 from .winback_views import ChurnInsightReportViewSet, WinBackCandidateViewSet
 from .data_quality_views import DataQualityCheckView, DataQualitySummaryView
@@ -150,6 +150,8 @@ urlpatterns = [
     ),
     # Renewals page (read-only); see renewals_views.py.
     path('v1/renewals/', RenewalsView.as_view(), name='renewals'),
+    # Follow-up dates and remark of one term, by people only.
+    path('v1/renewals/<uuid:contract_id>/tracking/', RenewalTrackingView.as_view(), name='renewal-tracking'),
     # Read-only data-quality checks (Today's "Needs fixing" card and page).
     path('v1/data-quality/', DataQualitySummaryView.as_view(), name='data-quality'),
     path('v1/data-quality/<slug:key>/', DataQualityCheckView.as_view(), name='data-quality-check'),
