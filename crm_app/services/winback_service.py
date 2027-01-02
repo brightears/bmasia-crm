@@ -353,7 +353,7 @@ def build_context(candidate):
         'contact_title': contact.title if contact else '',
         'contact_language': contact.get_preferred_language_display() if contact else 'English',
         'sender_name': getattr(settings, 'WINBACK_SENDER_NAME', '') or 'Norbert',
-        'sender_title': getattr(settings, 'WINBACK_SENDER_TITLE', '') or 'Director of Operations, BMAsia',
+        'sender_title': getattr(settings, 'WINBACK_SENDER_TITLE', '') or 'General Manager, BMAsia',
     }
 
 
@@ -478,7 +478,7 @@ _FEEDBACK_SCHEMA = {
     'additionalProperties': False,
 }
 
-_INSIGHTS_SYSTEM = """You are a customer-retention analyst for BMAsia, a B2B background music company (Beat Breeze and Soundtrack Your Brand) serving hotels, restaurants, retail and QSR in Asia-Pacific. You get aggregated churn data and the customers' own reasons. Be specific and evidence-led: cite counts, name patterns, separate what the data shows from what you infer, and say plainly when the sample is too small to conclude. Write for the Director of Operations: short, structured, no filler."""
+_INSIGHTS_SYSTEM = """You are a customer-retention analyst for BMAsia, a B2B background music company (Beat Breeze and Soundtrack Your Brand) serving hotels, restaurants, retail and QSR in Asia-Pacific. You get aggregated churn data and the customers' own reasons. Be specific and evidence-led: cite counts, name patterns, separate what the data shows from what you infer, and say plainly when the sample is too small to conclude. Write for the General Manager: short, structured, no filler."""
 
 _INSIGHTS_SCHEMA = {
     'type': 'object',
@@ -768,7 +768,7 @@ SESSION_RULES = """Win-back session rules (from the CRM, follow them exactly):
 def _sender():
     return {
         'name': getattr(settings, 'WINBACK_SENDER_NAME', '') or 'Norbert',
-        'title': getattr(settings, 'WINBACK_SENDER_TITLE', '') or 'Director of Operations, BMAsia',
+        'title': getattr(settings, 'WINBACK_SENDER_TITLE', '') or 'General Manager, BMAsia',
     }
 
 

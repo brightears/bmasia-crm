@@ -461,6 +461,16 @@ def submitted(candidate, agent):
     return candidate
 
 
+@pytest.mark.parametrize('stored, title', [
+    (None, 'General Manager, BMAsia'), ('', 'General Manager, BMAsia'), ('Account Lead, BMAsia', 'Account Lead, BMAsia'),
+])
+def test_drafts_carry_the_sender_title(settings, session_mode, identified, stored, title):
+    if stored is not None:
+        settings.WINBACK_SENDER_TITLE = stored
+    assert winback_service.build_context(identified)['sender_title'] == title
+    assert winback_service.session_queue()['sender']['title'] == title
+
+
 def test_session_mode_never_calls_claude_from_the_crm(session_mode, identified):
     with mock.patch.object(winback_service, '_client') as client:
         with pytest.raises(WinBackError):
