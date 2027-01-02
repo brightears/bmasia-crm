@@ -17,7 +17,13 @@
 Writers: the invoice serializer (REST create/update, the agents' create_record/update_record,
 bulk update_status), the send endpoint and EmailService.send_invoice_email, the payment
 reminder sender (Sent → Overdue), and the Django admin change form.
+
+The number: invoices are numbered in QuickBooks (for example HK260181). The invoice form fills in a
+number of the CRM's own so that a Draft can be saved; it is temporary, and an invoice that still
+carries one is never emailed (number_refusal). The form recognises the same numbers
+(bmasia-crm-frontend/src/utils/invoiceNumber.ts).
 """
+import re
 
 PLAIN_UPDATE_MOVES = {
     'Draft': frozenset({'Sent', 'Overdue', 'Cancelled', 'Refunded'}),
@@ -65,6 +71,46 @@ def send_refusal(current):
     if current == 'Cancelled':
         reason += ' Reopen it first if it was cancelled by mistake (admin: "Reopen selected cancelled invoices").'
     return reason
+
+
+# DRAFT-0001, INV-TH-2027-0001 (next-number and the form's fallback) and INV-20260212-264 (the old form).
+TEMPORARY_NUMBER = re.compile(r'DRAFT\b.*|INV-(TH|HK)-\d{4}-\d+|INV-\d{8}-\d+', re.IGNORECASE)
+
+
+def number_refusal(number):
+    """None when the invoice carries a real number, else why it is not emailed to the customer."""
+    number = (number or '').strip()
+    if number and not TEMPORARY_NUMBER.fullmatch(number):
+        return None
+    return (f'{number or "The empty number"} is a temporary number of the CRM, so the invoice was not sent. Issue the '
+            'invoice in QuickBooks, put the QuickBooks number in "Invoice Number" (Edit), then send it.')
+
+
+class InvoiceNotCancellable(Exception):
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.message, self.status = message, status
+
+
+def cancel_invoice(pk):
+    """Cancel a Draft, Sent or Overdue invoice. Returns (invoice, old_status).
+
+    The row is locked, so a payment recorded at the same moment is never overwritten.
+    """
+    from django.db import transaction
+    from crm_app.models import Invoice, RevenueRecognitionSchedule
+    with transaction.atomic():
+        invoice = Invoice.objects.select_for_update().get(pk=pk)
+        old_status = invoice.status
+        if old_status == 'Cancelled':
+            raise InvoiceNotCancellable('This invoice is already cancelled.', old_status)
+        if 'Cancelled' not in PLAIN_UPDATE_MOVES.get(old_status, ()):
+            raise InvoiceNotCancellable(f'A {old_status.lower()} invoice cannot be cancelled.', old_status)
+        invoice.status = 'Cancelled'
+        invoice.save(update_fields=['status', 'updated_at'])
+        # Kept for the record, counted nowhere: no revenue from a cancelled invoice.
+        RevenueRecognitionSchedule.objects.filter(invoice=invoice).update(status='cancelled')
+    return invoice, old_status
 
 
 def record_send(invoice):

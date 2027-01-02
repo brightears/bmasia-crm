@@ -79,7 +79,7 @@ def contract_list_queryset(queryset):
         .annotate(
             _list_paid_invoices_count=count_of(Invoice, 'contract', status='Paid'),
             _list_outstanding_amount=sum_of(Invoice, 'contract', 'total_amount',
-                                            exclude={'status': 'Paid'}),
+                                            exclude={'status__in': ('Paid', 'Cancelled')}),
             _list_active_zone_link_count=count_of(ContractZone, 'contract', is_active=True),
             _list_participation_agreements_count=count_of(Contract, 'master_contract'),
             _list_renewal_count=count_of(Contract, 'renewed_from'),
@@ -102,7 +102,7 @@ def company_list_queryset(queryset):
     from crm_app.models import Contact, Contract, Opportunity, Zone
 
     zones = Zone.objects.select_related('device').prefetch_related(zone_links_prefetch())
-    active_contracts = Contract.objects.filter(is_active=True).only(
+    active_contracts = Contract.objects.filter(Contract.counts_as_active()).only(
         'id', 'company_id', 'contract_type', 'currency', 'value', 'start_date',
     ).annotate(
         # The rank of the contract's currency in the database's own ORDER BY currency
@@ -125,6 +125,7 @@ def company_list_queryset(queryset):
         )
         .annotate(
             _list_open_opportunities_count=count_of(Opportunity.objects.open(), 'company'),
-            _list_total_contract_value=sum_of(Contract, 'company', 'value', is_active=True),
+            _list_total_contract_value=sum_of(Contract, 'company', 'value', is_active=True,
+                                              exclude={'status': 'Cancelled'}),
         )
     )

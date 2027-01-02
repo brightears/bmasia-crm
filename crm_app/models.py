@@ -327,7 +327,7 @@ class Company(TimestampedModel):
         """
         if hasattr(self, '_list_total_contract_value'):
             return self._list_total_contract_value or 0
-        return self.contracts.filter(is_active=True).aggregate(
+        return self.contracts.filter(Contract.counts_as_active()).aggregate(
             total=models.Sum('value')
         )['total'] or 0
 
@@ -335,7 +335,7 @@ class Company(TimestampedModel):
     def active_contract_value_by_currency(self):
         """Value of active contracts per currency; never adds different currencies together.
 
-        Same contracts as total_contract_value (is_active=True). Returns a list sorted by
+        Same contracts as total_contract_value (Contract.counts_as_active). Returns a list sorted by
         currency, e.g. [{'currency': 'THB', 'total': '108000.00'}, {'currency': 'USD', 'total': '2160.00'}].
         The company list prefetches the active contracts (services/list_querysets.py); they
         are grouped here the way the query below groups them, and sorted by the rank the
@@ -355,7 +355,7 @@ class Company(TimestampedModel):
                 for currency in sorted(totals, key=rank.__getitem__)
             ]
         rows = (
-            self.contracts.filter(is_active=True)
+            self.contracts.filter(Contract.counts_as_active())
             .values('currency')
             .annotate(total=models.Sum('value'))
             .order_by('currency')
@@ -1322,6 +1322,12 @@ class Contract(TimestampedModel):
     def __str__(self):
         return f"{self.contract_number} - {self.company.name}"
 
+    @staticmethod
+    def counts_as_active():
+        """The contracts in "active contract value" and its count. Cancelling a contract on screen
+        leaves is_active as it was, so the status decides for a cancelled one."""
+        return models.Q(is_active=True) & ~models.Q(status='Cancelled')
+
     @property
     def days_until_expiry(self):
         """Calculate days until contract expires"""
@@ -1905,7 +1911,7 @@ class Invoice(TimestampedModel):
     @property
     def days_overdue(self):
         """Calculate days overdue"""
-        if self.status != 'Paid' and self.due_date and self.due_date < business_today():
+        if self.status not in ('Paid', 'Cancelled') and self.due_date and self.due_date < business_today():
             return (business_today() - self.due_date).days
         return 0
     

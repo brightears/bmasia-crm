@@ -461,8 +461,8 @@ class CompanyAdmin(admin.ModelAdmin):
             'contacts', 'contracts'
         ).annotate(
             contact_count=Count('contacts', filter=Q(contacts__is_active=True)),
-            active_contract_count=Count('contracts', filter=Q(contracts__is_active=True)),
-            total_contract_value=Sum('contracts__value', filter=Q(contracts__is_active=True))
+            active_contract_count=Count('contracts', filter=Q(contracts__is_active=True) & ~Q(contracts__status='Cancelled')),
+            total_contract_value=Sum('contracts__value', filter=Q(contracts__is_active=True) & ~Q(contracts__status='Cancelled'))
         )
 
         for company in companies:
@@ -520,8 +520,8 @@ class CompanyAdmin(admin.ModelAdmin):
             'contacts', 'contracts'
         ).annotate(
             contact_count=Count('contacts', filter=Q(contacts__is_active=True)),
-            active_contract_count=Count('contracts', filter=Q(contracts__is_active=True)),
-            total_contract_value=Sum('contracts__value', filter=Q(contracts__is_active=True))
+            active_contract_count=Count('contracts', filter=Q(contracts__is_active=True) & ~Q(contracts__status='Cancelled')),
+            total_contract_value=Sum('contracts__value', filter=Q(contracts__is_active=True) & ~Q(contracts__status='Cancelled'))
         )
 
         for row, company in enumerate(companies, 2):
@@ -1421,6 +1421,8 @@ class InvoiceAdmin(admin.ModelAdmin):
         moved = list(queryset.filter(status='Cancelled').values_list('pk', flat=True))
         updated_count = queryset.model.objects.filter(pk__in=moved, status='Cancelled').update(
             status='Sent', updated_at=timezone.now())
+        from crm_app.models import RevenueRecognitionSchedule
+        RevenueRecognitionSchedule.objects.filter(invoice__in=moved, status='cancelled').update(status='active')
         self._audit_status_moves(request, moved, 'Cancelled', 'Sent', 'Reopened (admin)')
         self.message_user(request, f'Reopened {updated_count} cancelled invoice(s) as Sent.')
         if skipped:
